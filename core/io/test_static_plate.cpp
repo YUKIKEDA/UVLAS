@@ -1,6 +1,7 @@
 #include "app/catalog.hpp"
 #include "app/flutter.hpp"
 #include "coupled/advance_j1.hpp"
+#include "coupled/test_original_columns.hpp"
 #include "io/branch_corrector.hpp"
 #include "io/branch_plane.hpp"
 #include "io/case_history.hpp"
@@ -1283,6 +1284,107 @@ TEST_CASE("Case speed uses each wind component's own SI bounds", "[CS-02][J1-D04
     const StaticInputLimits input{{13}, {14}, docs, docs, limits, cap, prep, 500000000};
     speed_test::verify_axis(source, std::move(side), input);
 }
+constexpr std::size_t speed_history_order = 908;
+auto extract_pair_at_two_speeds(const char* case_file, const char* si_file, CandidateVisitor& sink,
+                                uvlas::numeric::ActionQuota& quota,
+                                std::optional<uvlas::numeric::ArnoldiFailure>& failure) {
+    const auto source = file(case_file), side = file(si_file);
+    constexpr InputLimits docs{
+        1048576, 128, 100000, 50000, 1024, 256, 500000, Admission::EstimateAdmission, 500000000};
+    const StaticInputLimits input{{13}, {14}, docs, docs, limits, cap, prep, 500000000};
+    auto cfg = run_limits();
+    cfg.wake_intervals = 2;
+    const auto initial = prescribed_limits(cfg);
+    j1::TransientControls controls{initial.transient, {1ULL << 26, 90, 100}, 1e-12, .25, 8, 10};
+    controls.endpoint.projection = initial.work;
+    controls.endpoint.projection->bytes = 24ULL << 30;
+    controls.endpoint.plate.integration.bytes = 24ULL << 30;
+    controls.endpoint.value.reduced = controls.endpoint.derivative.reduced =
+        Rational(controls.force_tolerance) * Rational(controls.linear_fraction) / 8;
+    constexpr std::size_t n = speed_history_order;
+    std::vector<double> d(n, 1), seed(n);
+    // 72 PG columns, two bound panels at two times; perturb the
+    // previous x coordinate of the first retained material point.
+    constexpr auto material = 12 * 72 + 4;
+    constexpr auto previous_x = material + 3 * 6 + 3;
+    seed[previous_x] = 0x1p-7;
+    d[previous_x] = .25;
+    d[material] = 2;
+    const Rational width(1, boost::multiprecision::cpp_int(1) << 80);
+    const j1::HistoryScaling scales{d, 3, width, width, width, trace};
+    const SpeedExtraction policy{
+        scales, 1e-12, 1, 2, 3, 4, 5, 1, 8, 6, 1e-10, seed, {n, 2, 8, 6, 1 << 20, 1 << 22}};
+    ExtractAtSpeed visitor(policy, quota, sink);
+    const std::array<Rational, 2> speeds{6, 8};
+    const auto result =
+        run_case_speeds(std::as_bytes(std::span{source}), std::as_bytes(std::span{side}), input,
+                        {speeds, 2}, {3, 4, 1, 5, 6}, cfg, controls, visitor);
+    failure = visitor.failure();
+    return result;
+}
+TEST_CASE("Case speed extraction preserves failures before the first Arnoldi action",
+          "[CS-02][J1-D04][J1-D05][N4-07][N4-08]") {
+    namespace num = uvlas::numeric;
+    std::optional<num::ArnoldiFailure> failure;
+    struct Reject final : CandidateVisitor {
+        unsigned calls = 0;
+        num::Result<void> accept(const Rational&, CaseHistory&, num::ArnoldiCandidates&&,
+                                 const std::stop_token&) noexcept override {
+            ++calls;
+            return std::unexpected(num::Failure(Code::InvalidInput, "test.unexpected"));
+        }
+    } sink;
+    num::ActionQuota quota{9, 9};
+    const auto result = extract_pair_at_two_speeds(
+        "solve-start-free-zero.json", "solve-start-free-zero.si", sink, quota, failure);
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().code == Code::ResourceExceeded);
+    REQUIRE(failure);
+    REQUIRE(failure->cause.code == result.error().code);
+    REQUIRE(failure->diagnostics.actions == 0);
+    REQUIRE(failure->diagnostics.attempts == 0);
+    REQUIRE(quota.used == 9);
+    REQUIRE(sink.calls == 0);
+}
+TEST_CASE("Case speeds extract full history candidates with one shared action quota",
+          "[.][CS-02][J1-D04][J1-D05][N4-07][N4-08]") {
+    namespace num = uvlas::numeric;
+    std::optional<num::ArnoldiFailure> failure;
+    struct Samples final : CandidateVisitor {
+        std::array<std::optional<num::ArnoldiCandidates>, 2> values;
+        std::size_t used{};
+        num::Result<void> accept(const Rational& speed, CaseHistory& point,
+                                 num::ArnoldiCandidates&& batch,
+                                 const std::stop_token&) noexcept override {
+            if (used >= 2 || speed != (used == 0 ? 6 : 8) || point.order() != speed_history_order ||
+                batch.stamp.generation != point.endpoint_key().generation)
+                return std::unexpected(num::Failure(Code::InvalidInput, "test.point"));
+            values[used++].emplace(std::move(batch));
+            return {};
+        }
+    } sink;
+    num::ActionQuota quota{128, 0};
+    const auto result = extract_pair_at_two_speeds(
+        "solve-start-free-plus.json", "solve-start-free-plus.si", sink, quota, failure);
+    CAPTURE(quota.used, sink.used);
+    if (!result)
+        FAIL(result.error().operation.data() << " code " << static_cast<int>(result.error().code));
+    REQUIRE_FALSE(failure);
+    REQUIRE(sink.used == 2);
+    std::uint64_t actions = 0;
+    for (std::size_t i = 0; i < sink.used; ++i) {
+        const auto& batch = *sink.values[i];
+        REQUIRE(batch.stamp.generation == 4 + i);
+        REQUIRE_FALSE(batch.candidates.empty());
+        actions += batch.diagnostics.actions;
+        for (const auto& item : batch.candidates) {
+            CAPTURE(i, item.value, item.added_conjugate, batch.diagnostics.actions,
+                    batch.diagnostics.backend_iterations.value_or(0));
+            REQUIRE(item.vector.size() == speed_history_order);
+        }
+    }
+    REQUIRE(actions == quota.used);
+}
 TEST_CASE("Case speeds drive independent loaded equilibrium history actions",
           "[CS-02][J1-D04][J1-D05][N4-08]") {
     const auto source = file("solve-start-free-plus.json"), side = file("solve-start-free-plus.si");
@@ -1343,6 +1445,135 @@ TEST_CASE("Case history rejects a different transport or insufficient budget bef
     controls.endpoint.flow.growth.material_points = 6;
     controls.endpoint.plate.integration.bytes = 1;
     rejected(label, Code::ResourceExceeded);
+}
+TEST_CASE("Case history extracts Ritz candidates at a free operating point",
+          "[.][CS-02][J1-D04][J1-D05][N4-07]") {
+    auto cfg = run_limits();
+    cfg.wake_intervals = 2;
+    const auto initial = prescribed_limits(cfg);
+    j1::TransientControls controls{initial.transient, {1ULL << 26, 90, 100}, 1e-12, .25, 8, 10};
+    controls.endpoint.projection = initial.work;
+    controls.endpoint.projection->bytes = 24ULL << 30;
+    controls.endpoint.plate.integration.bytes = 24ULL << 30;
+    controls.endpoint.value.reduced = controls.endpoint.derivative.reduced =
+        Rational(controls.force_tolerance) * Rational(controls.linear_fraction) / 8;
+    const uvlas::coupled::transfer::Key key{3, 4, 1, 5, 6};
+    auto input = prescribed_case("solve-start-free-plus");
+    REQUIRE(input);
+    const auto count = input->equilibrium().plate().seed().values.size();
+    const auto material = 12 * count + 4;
+    const auto history = CaseHistory::prepare(std::move(*input), key, cfg, controls);
+    if (!history)
+        FAIL(history.error().operation.data()
+             << " code " << static_cast<int>(history.error().code));
+    auto& op = **history;
+    namespace num = uvlas::numeric;
+    const auto k = op.endpoint_key();
+    const auto n = op.order();
+    REQUIRE(n == 908);
+    std::vector<double> d(n, 1), seed(n);
+    seed[material + 21] = 0x1p-7;
+    d[material + 21] = .25;
+    d[material] = 2;
+    const auto width = Rational(1, boost::multiprecision::cpp_int(1) << 80);
+    const j1::HistoryScaling scales{d, 3, width, width, width, trace};
+    num::ArnoldiRequest request{
+        {k.model, k.trial, k.generation, 1, 2, 3, 4, 5}, 1, 8, 6, 1e-10, seed};
+    num::ActionQuota quota{64, 0};
+    const auto run = [&](const std::stop_token& stop = {}) {
+        return op.extract(scales, 1e-12, request, {n, 2, 8, 6, 1 << 20, 1 << 22}, quota, stop);
+    };
+    std::stop_source cancel;
+    cancel.request_stop();
+    const auto stopped = run(cancel.get_token());
+    REQUIRE_FALSE(stopped);
+    REQUIRE(stopped.error().cause.code == Code::Cancelled);
+    --request.stamp.trial;
+    const auto stale = run();
+    REQUIRE_FALSE(stale);
+    REQUIRE(stale.error().cause.code == Code::StaleGeneration);
+    ++request.stamp.trial;
+    auto invalid = scales;
+    invalid.diagonal = std::span{d}.first(n - 1);
+    const auto wrong = op.extract(invalid, 1e-12, request, {n, 2, 8, 6, 1 << 20, 1 << 22}, quota);
+    REQUIRE_FALSE(wrong);
+    REQUIRE(wrong.error().cause.code == Code::InvalidInput);
+    REQUIRE(quota.used == 0);
+    auto result = run();
+    CAPTURE(quota.used);
+    if (!result) {
+        const auto& e = result.error();
+        FAIL(e.cause.operation.data()
+             << " code " << static_cast<int>(e.cause.code) << " attempts " << e.diagnostics.attempts
+             << " convergence " << e.diagnostics.converged.value_or(999));
+    }
+    REQUIRE(result->stamp == request.stamp);
+    REQUIRE(result->diagnostics.actions == quota.used);
+    REQUIRE_FALSE(result->candidates.empty());
+    for (const auto& item : result->candidates) {
+        CAPTURE(item.value, item.added_conjugate,
+                result->diagnostics.backend_iterations.value_or(0));
+        REQUIRE(item.vector.size() == n);
+    }
+    REQUIRE(op.execution());
+}
+TEST_CASE("Two-panel Case original coefficients and mapping inputs",
+          "[.case-matrix][CS-02][J1-D04][J1-D05][UW-D04]") {
+    auto cfg = run_limits();
+    cfg.wake_intervals = 2;
+    const auto initial = prescribed_limits(cfg);
+    j1::TransientControls controls{initial.transient, {1ULL << 26, 90, 100}, 1e-12, .25, 8, 10};
+    controls.endpoint.projection = initial.work;
+    controls.endpoint.projection->bytes = 24ULL << 30;
+    controls.endpoint.plate.integration.bytes = 24ULL << 30;
+    controls.endpoint.value.reduced = controls.endpoint.derivative.reduced =
+        Rational(controls.force_tolerance) * Rational(controls.linear_fraction) / 8;
+    const uvlas::coupled::transfer::Key key{3, 4, 1, 5, 6};
+    auto input = prescribed_case("solve-start-free-plus");
+    REQUIRE(input);
+    const auto count = input->equilibrium().plate().seed().values.size();
+    const auto material = 12 * count + 4;
+    const auto history = CaseHistory::prepare(std::move(*input), key, cfg, controls);
+    if (!history)
+        FAIL(history.error().operation.data()
+             << " code " << static_cast<int>(history.error().code));
+    auto& op = **history;
+    std::vector<uvlas::numeric::WordPair> direction(material + 6 * 6 + 4);
+    REQUIRE(op.order() == direction.size());
+    direction[material + 3 * 6 + 3].hi = 0x1p-9;
+    const auto width = Rational(1, boost::multiprecision::cpp_int(1) << 80);
+    REQUIRE(op.order() == 908);
+    struct ColumnCase {
+        const j1::TransientModel& model;
+        pg::PgTraceId id;
+        pg::PgValues zero, u;
+    };
+    const ColumnCase t{op.model(), op.input().plate().seed().id,
+                       pg::PgValues(op.input().plate().reference().size()), pg::PgValues(count)};
+    const auto& x = op.endpoint();
+    const auto& e = op.limits();
+    SECTION("residual") {
+        const auto product = j1::column_test::take(op.apply(direction, width));
+        j1::column_test::export_mapping(t, x, e, product);
+        const auto rows = j1::column_test::take(
+            j1::history_residuals(t.model, product.step, e.plate.integration));
+        REQUIRE(rows.size() == 452);
+        for (const auto& row : rows) {
+            if (row.equation != j1::HistoryEquation::KinematicSpeed)
+                std::cout << "residual " << row.output << " " << row.center << " " << row.radius
+                          << "\n";
+        }
+        REQUIRE(std::cout.good());
+    }
+    for (unsigned part = 0; part < 6; ++part) {
+        DYNAMIC_SECTION("matrix-" << part) {
+            pg::shell::Bdf2Point point;
+            for (unsigned col = part; col < 236; col += 6) {
+                CAPTURE(col);
+                j1::column_test::write_column(t, x, e, point, col);
+            }
+        }
+    }
 }
 TEST_CASE("Case equilibrium drives the complete fixed-age history action",
           "[CS-02][J1-D04][J1-D05][UW-D04]") {

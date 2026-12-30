@@ -91,6 +91,10 @@ struct PgChartData {
 struct PgDual {
     PgValues free_force, lambda;
 };
+struct PgReactions {
+    PgDual dual;
+    PgValues support;
+};
 class PgSparseChart {
 public:
     // Preparation transfers the original equations only on success. Every
@@ -113,6 +117,10 @@ public:
                                                  const std::stop_token& stop = {}) const noexcept;
     [[nodiscard]] numeric::Result<PgDual>
     transpose(PgChartInput, PgTraceLimits, const std::stop_token& stop = {}) const noexcept;
+    // Reconstruct C^T lambda from the original constraints, sharing
+    // scratch with the dual reduction. Each transpose has its own cap.
+    [[nodiscard]] numeric::Result<PgReactions>
+    reactions(PgChartInput, PgTraceLimits, const std::stop_token& stop = {}) const noexcept;
     PgSparseChart(PgSparseChart&&) noexcept = default;
     PgSparseChart& operator=(PgSparseChart&&) noexcept = default;
 

@@ -7,13 +7,19 @@
 #include "coupled/ritz_history.hpp"
 #include "coupled/scaled_history.hpp"
 #include "coupled/steady_parent.hpp"
+#include "coupled/test_original_columns.hpp"
 #include "coupled/test_recovery_trial.hpp"
 #include "structure/pg_stiffness.hpp"
 
 #include <Eigen/Cholesky>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <cmath>
+#include <complex>
+#include <iomanip>
+#include <iostream>
 #include <limits>
+#include <sstream>
 
 namespace {
 using Parent = j1::TransientParent::Owner;
@@ -455,6 +461,182 @@ void loaded_window(F run) {
                          {}};
     run(t, model, parent, x, c, a, e);
 }
+TEST_CASE("Mapping radii cover both endpoints of a loaded fixed-age birth",
+          "[.mapping-parent][J1-D05][N4-07]") {
+    loaded_window([](const Trial& t, const auto& model, const auto& parent, const auto& x,
+                     const auto& c, const auto&, const auto& e) {
+        const auto& w = *parent->wake();
+        j1::StepVariation history{};
+        history.owner = parent;
+        history.current = {t.id, parent->current().time, t.u, t.zero, parent->current().origin};
+        history.earlier = {t.id, parent->earlier().time, t.u, t.zero, parent->earlier().origin};
+        for (const auto& g : w.circulation())
+            history.circulation.push_back({g.face, {0x1p-11, 0x1p-95}});
+        for (const auto& g : w.prior_circulation())
+            history.prior.push_back({g.face, {-0x1p-10, 0x1p-100}});
+        for (const auto& r : w.rows())
+            history.material.push_back({r.id, xyz(0, 0, 0x1p-10), xyz(0x1p-12, 0, 0)});
+        for (const auto& b : w.bands())
+            if (b.epoch != w.material_epoch())
+                history.released.push_back({b.trailing, b.epoch, {0x1p-8, 0x1p-90}});
+        for (auto& r : history.current.position)
+            r[2] = Q(1, 32768);
+        const auto step = take(j1::apply_fixed_age_linearization(model, x, history, {2}, c));
+        const auto& trial = model.plate.trial;
+        auto grid = model.grid;
+        grid.key = x.key;
+        const auto q = take(trial.chart.position(x.structure.position, e.plate.chart));
+        const auto v = take(trial.chart.tangent(x.structure.velocity, e.plate.chart));
+        const auto& state = step.next.current;
+        const auto dq = take(trial.chart.tangent({t.id, state.position}, e.plate.chart));
+        auto measured = take(j1::mapping::measured_wing(
+            trial.patch, grid, {x.key, q, v, {1}}, {x.key, dq, state.velocity, {1}}, e.mapping));
+        std::vector<Position> positions;
+        for (const auto& p : step.next.material)
+            positions.push_back(p.position);
+        auto radii = [&](std::uint64_t actions, std::stop_token stop = {}) {
+            return j1::mapping::endpoint_radii(model, x, e, measured, step.action.flow, positions,
+                                               &history, {1, 131072, actions}, stop);
+        };
+        const auto result = take(radii(1000000));
+        REQUIRE(result.vertex_force.size() == 4);
+        REQUIRE(result.normal_speed.size() == 1);
+        REQUIRE(result.transport.size() == 4);
+        for (const auto* group : {&result.vertex_force, &result.normal_speed, &result.transport})
+            for (const auto& radius : *group)
+                REQUIRE(radius > 0);
+        REQUIRE(radii(result.actions));
+        auto reject = [](const auto& r, Code code) {
+            REQUIRE_FALSE(r);
+            REQUIRE(r.error().code == code);
+        };
+        reject(radii(result.actions - 1), Code::ResourceExceeded);
+        reject(j1::mapping::endpoint_radii(model, x, e, measured, step.action.flow, positions,
+                                           nullptr, {1, 131072, result.actions}),
+               Code::StaleGeneration);
+        history.prior.front().delta.hi += 1;
+        reject(radii(result.actions), Code::StaleGeneration);
+        history.prior.front().delta.hi -= 1;
+        // A perturbation to the oldest release only enters the
+        // parent velocity at birth; its band leaves the current sheet.
+        const auto saved = history.released.front().mu;
+        history.released.front().mu = {0x1p12, 0};
+        const auto amplified = take(radii(result.actions));
+        REQUIRE(amplified.vertex_force == result.vertex_force);
+        REQUIRE(amplified.normal_speed == result.normal_speed);
+        for (std::size_t i = 0; i < 2; ++i) {
+            REQUIRE(amplified.transport[i] == result.transport[i]);
+            REQUIRE(amplified.transport[i + 2] > result.transport[i + 2]);
+        }
+        history.released.front().mu = saved;
+        std::stop_source source;
+        source.request_stop();
+        reject(radii(result.actions, source.get_token()), Code::Cancelled);
+        ++history.material.front().id.epoch.value;
+        reject(radii(result.actions), Code::StaleGeneration);
+        --history.material.front().id.epoch.value;
+        ++measured.motion.value.key.generation;
+        reject(radii(result.actions), Code::StaleGeneration);
+        --measured.motion.value.key.generation;
+        positions.pop_back();
+        reject(radii(result.actions), Code::InvalidInput);
+    });
+}
+using j1::column_test::original_column;
+// Extended diagnostic only. Redirect stdout to preserve exact rationals.
+TEST_CASE("Uncondensed fixed-window matrix with per-site input errors",
+          "[.g4-matrix][J1-D04][J1-D05][UW-D04]") {
+    SECTION("residual") {
+        loaded_window([](const Trial& t, const auto& model, const auto&, const auto& x,
+                         const auto& c, const auto&, const auto& e) {
+            std::vector<W> values(892);
+            values[881].hi = 0x1p-9;
+            const auto product = take(j1::apply_history_vector(model, x, {2}, values, width, c));
+            j1::column_test::export_mapping(t, x, e, product);
+            const auto rows = take(j1::history_residuals(model, product.step, e.plate.integration));
+            REQUIRE(rows.size() == 445);
+            for (const auto& row : rows) {
+                if (row.equation != j1::HistoryEquation::KinematicSpeed)
+                    std::cout << "residual " << row.output << " " << row.center << " " << row.radius
+                              << "\n";
+            }
+            REQUIRE(std::cout.good());
+        });
+    }
+    for (unsigned part = 0; part < 5; ++part) {
+        DYNAMIC_SECTION("matrix-" << part) {
+            loaded_window([part](const Trial& t, const auto&, const auto&, const auto& x,
+                                 const auto&, const auto&, const auto& e) {
+                shell::Bdf2Point point;
+                for (unsigned j = part; j < 229; j += 5) {
+                    j1::column_test::write_column(t, x, e, point, j);
+                }
+            });
+        }
+    }
+}
+TEST_CASE("Original fixed-window columns reproduce the condensed tangent at packed inputs",
+          "[J1-D04][J1-D05][UW-D04]") {
+    loaded_window([](const Trial& t, const auto& model, const auto& parent, const auto& x,
+                     const auto&, const auto&, const auto& e) {
+        shell::Bdf2Point point;
+        const auto p = original_column(t, x, e, point, 2);
+        const auto g = original_column(t, x, e, point, 216);
+        const auto z = original_column(t, x, e, point, 219);
+        REQUIRE(abs(p.rows[216].first) > p.rows[216].second);
+        REQUIRE(abs(g.rows[216].first) > g.rows[216].second);
+        REQUIRE(abs(z.rows[216].first) > z.rows[216].second);
+        // A low-order circulation term must change the uncondensed
+        // normal equation even when binary64 rounds it away.
+        constexpr double low = 0x1p-60;
+        const auto both = original_column(t, x, e, point, 216, low);
+        const auto& [cg0, wg0] = g.rows[216];
+        const auto& [cg1, wg1] = both.rows[216];
+        REQUIRE(abs(cg1 - cg0) > wg1 + wg0);
+        REQUIRE(abs(cg1 - (1 + Q(low)) * cg0) <= wg1 + (1 + Q(low)) * wg0);
+        auto dr = t.u, du = t.u;
+        dr.front()[2] = 1;
+        du.front()[2] = 3 / (2 * model.plate.step);
+        std::vector<flow::MaterialPosition> d;
+        for (const auto& pos : x.positions)
+            d.push_back({pos.id, {}});
+        d.front().position[2].hi = 1;
+        const j1::TransientDirection dx{parent, x.key, {{t.id, dr}, {t.id, du}, {t.id, t.zero}},
+                                        d,      {},    {}};
+        const auto a =
+            take(j1::transient_action(model, x, dx, e, {}, nullptr, nullptr, flow::FixedAge{2}));
+        const auto& eq = a.flow.rows.front().equation;
+        const Q dg = Q(eq.circulation.hi) + Q(eq.circulation.lo);
+        REQUIRE(dg != 0);
+        std::size_t index{};
+        auto compare = [&](const Q& value, const Q& radius) {
+            CAPTURE(index);
+            const auto& [cp, wp] = p.rows.at(index);
+            const auto& [cg, wg] = g.rows.at(index);
+            const auto& [cz, wz] = z.rows.at(index++);
+            REQUIRE(wp >= 0);
+            REQUIRE(wg >= 0);
+            REQUIRE(wz >= 0);
+            const Q allowed = wp + abs(dg) * wg + wz + radius;
+            REQUIRE(abs(cp + cg * dg + cz - value) <= allowed);
+            if (index == 217)
+                REQUIRE(abs(cp + cz - value) > allowed);
+        };
+        const auto& force = a.structure.derivative.balance.dual.free_force;
+        for (std::size_t i = 0; i < force.size(); ++i)
+            for (unsigned k = 0; k < 3; ++k)
+                compare(force[i][k], a.derivative_width.at(i)[k]);
+        auto check = [&](const auto& r) {
+            const auto [c, w] = j1::grid::read(r);
+            compare(c, w);
+        };
+        check(eq.residual);
+        for (const auto& r : a.flow.transport)
+            for (const auto& v : r.residual)
+                check(v);
+        REQUIRE(index == 229);
+    });
+}
 TEST_CASE("First real Arnoldi cycle rejects incomplete coverage at the loaded equilibrium",
           "[.][J1-D04][J1-D05][N4-07]") {
     loaded_window([](const auto& t, const auto& model, const auto& parent, const auto& x,
@@ -482,6 +664,198 @@ TEST_CASE("First real Arnoldi cycle rejects incomplete coverage at the loaded eq
         REQUIRE(d.diagnostics.actions == quota.used);
         REQUIRE(quota.used == 6);
     });
+}
+TEST_CASE("Loaded Ritz pair is reapplied to the full physical J1 history",
+          "[.][J1-D04][J1-D05][N4-07]") {
+    loaded_window([](const auto& t, const auto& model, const auto& parent, const auto& x,
+                     const auto& c, const auto&, const auto&) {
+        namespace num = uvlas::numeric;
+        const auto n = take(j1::history_dimension(model, parent));
+        const auto material = 12 * t.r.size() + 2;
+        const auto source = material + 15;
+        std::vector<double> direction(n), diagonal(n, 1);
+        direction[source] = 0x1p-7;
+        diagonal[source] = .25;
+        diagonal[material] = 2;
+        const j1::HistoryScaling policy{diagonal, 3, width, width, width, cap};
+        const num::EigenStamp stamp{x.key.model, x.key.trial, x.key.generation, 1, 2, 3, 4, 5};
+        const j1::RitzHistory op({model, x, {2}, policy, c, stamp, nullptr}, 1e-12);
+        const num::ArnoldiRequest request{stamp, 1, 8, 6, 1e-10, direction};
+        num::ActionQuota quota{64, 0};
+        const auto found =
+            num::largest_magnitude(op, request, {n, 2, 8, 6, 1 << 20, 1 << 22}, quota);
+        CAPTURE(n, quota.used);
+        REQUIRE(found.has_value());
+        REQUIRE(found->candidates.size() == 2);
+        const auto& a = found->candidates.front();
+        const auto& b = found->candidates.back();
+        REQUIRE(a.value.imag() != 0);
+        REQUIRE(b.value == std::conj(a.value));
+        REQUIRE(a.added_conjugate != b.added_conjugate);
+        REQUIRE(a.vector.size() == n);
+        REQUIRE(b.vector.size() == n);
+        std::vector<W> real(n), imag(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            REQUIRE(b.vector[i] == std::conj(a.vector[i]));
+            real[i] = take(num::two_product(diagonal[i], a.vector[i].real()));
+            imag[i] = take(num::two_product(diagonal[i], a.vector[i].imag()));
+        }
+        // P is real. One independent physical action per column checks both conjugates.
+        j1::FixedAgeWorkspace fresh;
+        const auto yr =
+            take(j1::apply_history_vector(model, x, {2}, real, width, c, {}, nullptr, &fresh));
+        const auto yi =
+            take(j1::apply_history_vector(model, x, {2}, imag, width, c, {}, nullptr, &fresh));
+        REQUIRE(yr.values.size() == n);
+        REQUIRE(yi.values.size() == n);
+        const auto unpack = [](W v) -> Q { return Q(v.hi) + Q(v.lo); };
+        const Q u(a.value.real()), v(a.value.imag());
+        Q peak = 0, scale = 0;
+        std::size_t row = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            const Q r(a.vector[i].real()), s(a.vector[i].imag()), d = Q(diagonal[i]) * 3;
+            const Q dr = unpack(yr.values[i]) / d - (u * r - v * s);
+            const Q di = unpack(yi.values[i]) / d - (v * r + u * s);
+            const Q square = dr * dr + di * di;
+            if (square > peak) {
+                peak = square;
+                row = i;
+            }
+            const Q magnitude = r * r + s * s;
+            if (magnitude > scale)
+                scale = magnitude;
+        }
+        REQUIRE(scale > 0);
+        const Q ratio = peak / scale;
+        const double residual = std::sqrt(ratio.convert_to<double>());
+        std::ostringstream report;
+        report << std::setprecision(17) << "mu=" << a.value << " lambda=" << 3.0 * a.value
+               << " row=" << row << " residual=" << residual;
+        CAPTURE(report.str(), found->diagnostics.backend_iterations.value_or(0));
+        // Observed residual only. This does not bound the physical action error.
+        REQUIRE(std::isfinite(residual));
+        REQUIRE(ratio <= Q(request.tolerance) * Q(request.tolerance));
+    });
+}
+void check_history_bounds(const j1::HistoryProduct& product, std::size_t columns) {
+    const std::size_t current = 6 * columns;
+    const auto material = 2 * current + 2;
+    const auto& errors = product.component_error;
+    REQUIRE(errors.size() == material + 26);
+    REQUIRE(errors.size() == product.values.size());
+    std::size_t shifts{}, births{}, unresolved{};
+    for (std::size_t i = 0; i < errors.size(); ++i) {
+        CAPTURE(i);
+        const bool old_position = i >= material && i < material + 24 && (i - material) % 6 >= 3;
+        if (old_position && i >= material + 12) {
+            ++births;
+            REQUIRE(errors[i].has_value());
+            const auto& gap = product.step.parent_mapping_error.metres;
+            REQUIRE(Q(*errors[i]) >= gap);
+            if (*errors[i] > 0)
+                REQUIRE(Q(std::nextafter(*errors[i], 0.)) < gap);
+        } else if ((i >= current && i < 2 * current) || i == material - 1 || old_position ||
+                   i >= material + 24) {
+            ++shifts;
+            REQUIRE(errors[i] == 0.);
+        } else {
+            ++unresolved;
+            REQUIRE_FALSE(errors[i].has_value());
+        }
+    }
+    REQUIRE(shifts == current + 9);
+    REQUIRE(births == 6);
+    REQUIRE(unresolved == current + 13);
+    const auto qualified = product.require_complete();
+    REQUIRE_FALSE(qualified);
+    REQUIRE(qualified.error().code == Code::PrecisionUnresolved);
+}
+void check_history_equations(const j1::HistoryProduct& product, const j1::TransientModel& model,
+                             const j1::TransientControls& c) {
+    using Kind = j1::HistoryEquation;
+    const auto& step = product.step;
+    const auto& a = step.action;
+    auto row_cap = c.endpoint.plate.integration;
+    row_cap.rows = 445;
+    const auto rows = take(j1::history_residuals(model, step, row_cap));
+    REQUIRE(rows.size() == 445);
+    const auto& free = model.plate.trial.chart.data().free_columns;
+    REQUIRE(free.size() == 72);
+    const auto& balance = a.structure.derivative.balance;
+    const auto& g = c.endpoint.flow.growth;
+    Q scaled{};
+    const auto score = [&](const j1::HistoryResidual& row, double scale) {
+        scaled = std::max(scaled, Q((abs(row.center) + row.radius) / Q(scale)));
+    };
+    // Compare with the original two words and signed exponents, without
+    // first adding in binary64 or using the implementation's decoder.
+    const auto enclosure = [](const j1::HistoryResidual& row, const P1Enclosure& e) {
+        Q unit = 1;
+        for (int i = 0; i < e.exponent; ++i)
+            unit *= 2;
+        for (int i = 0; i > e.exponent; --i)
+            unit /= 2;
+        REQUIRE(row.center == unit * (Q(e.center.hi) + Q(e.center.lo)));
+        REQUIRE(row.radius == unit * Q(e.radius));
+    };
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        CAPTURE(i);
+        const auto& r = rows[i];
+        REQUIRE_FALSE(product.component_error.at(r.output).has_value());
+        if (i < 216) {
+            REQUIRE(r.equation == Kind::BalanceN);
+            REQUIRE(r.output == i);
+            const auto col = free[i / 3];
+            REQUIRE(r.center == balance.original[col][i % 3] - balance.support[col][i % 3]);
+            REQUIRE(r.radius == a.derivative_width[i / 3][i % 3]);
+            score(r, c.force_tolerance);
+        } else if (i < 432) {
+            REQUIRE(r.output == i);
+            REQUIRE(r.equation == Kind::KinematicSpeed);
+            REQUIRE(r.center == 0);
+            REQUIRE(r.radius == 0);
+        } else if (i == 432) {
+            REQUIRE(r.output == 864);
+            REQUIRE(r.equation == Kind::NormalSpeed);
+            enclosure(r, a.flow.rows.front().equation.residual);
+            REQUIRE(abs(r.center) + r.radius <= Q(1e-11) * Q(c.endpoint.tangent_residual_scale));
+        } else {
+            const auto point = (i - 433) / 3, axis = (i - 433) % 3;
+            REQUIRE(r.output == 866 + 6 * point + axis);
+            REQUIRE(r.equation == (point < 2 ? Kind::Bdf2Speed : Kind::BirthDistance));
+            enclosure(r, a.flow.transport[point].residual[axis]);
+            score(r, point < 2 ? g.history_tolerance : g.birth_tolerance);
+        }
+    }
+    REQUIRE(scaled == step.maximum_scaled);
+    REQUIRE_FALSE(product.require_complete());
+    const auto reject = [](const auto& result, Code code) {
+        REQUIRE_FALSE(result);
+        REQUIRE(result.error().code == code);
+    };
+    for (const auto limit : {&PgTraceLimits::rows, &PgTraceLimits::integer_bits,
+                             &PgTraceLimits::actions, &PgTraceLimits::bytes}) {
+        auto small = row_cap;
+        small.*limit = limit == &PgTraceLimits::rows ? 444 : 1;
+        reject(j1::history_residuals(model, step, small), Code::ResourceExceeded);
+    }
+    std::stop_source cancel;
+    cancel.request_stop();
+    reject(j1::history_residuals(model, step, row_cap, cancel.get_token()), Code::Cancelled);
+    auto altered = step;
+    auto& equation = altered.action.flow.rows.front().equation;
+    ++equation.face.value;
+    reject(j1::history_residuals(model, altered, row_cap), Code::StaleGeneration);
+    --equation.face.value;
+    auto& transport = altered.action.flow.transport;
+    std::swap(transport[0], transport[1]);
+    reject(j1::history_residuals(model, altered, row_cap), Code::StaleGeneration);
+    std::swap(transport[0], transport[1]);
+    equation.residual = {{1., 0x1p-80}, 0x1p-88, -12};
+    const auto mutated = take(j1::history_residuals(model, altered, row_cap));
+    enclosure(mutated[432], equation.residual);
+    equation.residual.radius = -1;
+    reject(j1::history_residuals(model, altered, row_cap), Code::PrecisionUnresolved);
 }
 TEST_CASE("A loaded free age equilibrium holds its closed material window for one J1 step",
           "[J1-D04][J1-D05][UW-D04]") {
@@ -511,6 +885,9 @@ TEST_CASE("A loaded free age equilibrium holds its closed material window for on
         const j1::HistoryScaling policy{diagonal, 3, width, width, width, cap};
         const auto mapped = take(j1::apply_scaled_history(model, x, {2}, input, policy, c));
         const auto& product = mapped.physical;
+        REQUIRE(product.values.size() == 892);
+        check_history_bounds(product, t.r.size());
+        check_history_equations(product, model, c);
         REQUIRE(mapped.input_gap == 0);
         REQUIRE(mapped.output_gap <= width);
         REQUIRE(mapped.values.size() == input.size());
@@ -723,15 +1100,53 @@ TEST_CASE("Fixed age retires a complete strip and shifts material history by bir
     const auto n = 3 * t.r.size();
     active[0] = {0x1p-24, 0x1p-90};
     active[n + 1].hi = -0x1p-23;
-    active[plate].hi = 0x1p-22;
+    active[plate] = {0x1p-22, -0x1p-88};
     active[plate + 1].hi = -0x1p-21;
-    active.back().hi = 0x1p-20;
+    active.back() = {0x1p-20, 0x1p-87};
     const auto advanced = take(product(active));
-    REQUIRE(advanced.values[2 * n].hi == active[0].hi);
-    REQUIRE(advanced.values[2 * n].lo == active[0].lo);
-    REQUIRE(advanced.values[3 * n + 1].hi == active[n + 1].hi);
-    REQUIRE(advanced.values[plate + 1].hi == active[plate].hi);
-    REQUIRE(advanced.values[size - 2].hi == active.back().hi);
+    check_history_bounds(advanced, t.r.size());
+    check_history_equations(advanced, t.model, c);
+    CAPTURE(advanced.step.parent_mapping_error.metres);
+    REQUIRE(advanced.step.parent_mapping_error.metres > 0);
+    const auto exact = [](W word) -> Q { return Q(word.hi) + Q(word.lo); };
+    for (std::size_t i = 0; i < 2 * n; ++i)
+        REQUIRE(exact(advanced.values[2 * n + i]) == exact(active[i]));
+    REQUIRE(exact(advanced.values[plate + 1]) == exact(active[plate]));
+    for (std::size_t i = 0; i < 2; ++i)
+        for (std::size_t k = 0; k < 3; ++k)
+            REQUIRE(exact(advanced.values[material + 6 * i + 3 + k]) ==
+                    exact(active[material + 6 * (i + 2) + k]));
+    REQUIRE(exact(advanced.values[size - 2]) == exact(active.back()));
+    const auto& edge = p->wake()->geometry()->topology().trailing().front();
+    REQUIRE(exact(advanced.values.back()) == edge.transfer * exact(active[plate]));
+    // Apply the rational PG rows directly, bypassing the two-word map,
+    // to bound the previous position of each newly released point.
+    const auto& trial = t.model.plate.trial;
+    const auto& mapping = c.endpoint.mapping;
+    const std::stop_token token;
+    j1::grid::Work work{mapping.actions, token};
+    const auto mesh = j1::grid::build(trial.patch, p->grid(), 0, mapping, work);
+    const auto field = take(
+        trial.chart.tangent({t.id, advanced.step.next.earlier.position}, c.endpoint.plate.chart));
+    for (std::size_t i = 2; i < 4; ++i) {
+        const auto id = advanced.step.next.material[i].id.point;
+        const auto it = std::ranges::find_if(mesh.sites, [&](const auto& site) {
+            return site.kind == uvlas::coupled::transfer::Kind::Vertex && site.id == id.value;
+        });
+        REQUIRE(it != mesh.sites.end());
+        const auto site = static_cast<std::size_t>(it - mesh.sites.begin());
+        REQUIRE(mesh.rows.geometry.at(site).g == 1);
+        for (std::size_t k = 0; k < 3; ++k) {
+            Q value{};
+            for (std::size_t j = 0; j < field.size(); ++j) {
+                const auto& basis = mesh.rows.shapes.at(site * field.size() + j).value;
+                value += (basis.a + basis.b) * field[j][k];
+            }
+            const auto row = material + 6 * i + 3 + k;
+            REQUIRE(abs(value - exact(advanced.values[row])) <=
+                    Q(advanced.component_error.at(row).value()));
+        }
+    }
     std::stop_source cancelled;
     cancelled.request_stop();
     const auto interrupted = product(input, cancelled.get_token());

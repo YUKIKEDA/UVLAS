@@ -120,6 +120,23 @@ aero::Position speed_detail::project(PlateFields& fields, const FieldCatalog& ca
     fields.speed = speed;
     return result;
 }
+numeric::Result<void> ExtractAtSpeed::visit(const Rational& speed, const structure::PgTriple&,
+                                            CaseHistory& point,
+                                            const std::stop_token& stop) noexcept {
+    failure_.reset();
+    const auto k = point.endpoint_key();
+    const auto& p = policy_;
+    const numeric::EigenStamp stamp{k.model,    k.trial,     k.generation, p.layout,
+                                    p.scale_id, p.precision, p.transform,  p.backend};
+    auto batch = point.extract(p.scales, p.projection_limit,
+                               {stamp, p.nev, p.ncv, p.iterations, p.tolerance, p.initial},
+                               p.limits, quota_, stop);
+    if (!batch) {
+        failure_ = batch.error();
+        return std::unexpected(failure_->cause);
+    }
+    return sink_.accept(speed, point, std::move(*batch), stop);
+}
 numeric::Result<numeric::ExecutionRecord>
 run_case_speeds(std::span<const std::byte> source, std::span<const std::byte> si,
                 const StaticInputLimits& input, SpeedGrid grid, coupled::transfer::Key first,
