@@ -44,6 +44,7 @@ struct WingMass {
     MassMoments skin, web, spar;
     std::vector<MassMoments> ribs;
     MassMoments total;
+    Scalar root_split{}; // r at the junction of original and trimmed web root faces
     Scalar root_cut_volume{}, tip_cut_volume{}; // excluded from web
 };
 // Fixed-order reference geometry integration for tapered quadratic skins.

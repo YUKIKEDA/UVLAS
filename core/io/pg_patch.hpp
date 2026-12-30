@@ -98,12 +98,15 @@ struct PgWebLayout {
 struct PgWebMass {
     std::uint64_t member;
     structure::shell::MassMoments moments;
+    std::optional<structure::shell::WingRib> rib;
 };
 struct PgCaseWeb {
     PgCaseSpar spar;
     std::uint64_t material;
     structure::shell::Isotropic law;
     structure::shell::Scalar density;
+    structure::shell::WebSection section;
+    structure::shell::Scalar root_split;
     std::vector<PgWebMass> members; // excludes skins and beam
 };
 [[nodiscard]] numeric::Result<PgCaseWeb>

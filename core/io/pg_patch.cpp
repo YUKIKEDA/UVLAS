@@ -410,15 +410,17 @@ struct Local {
         const auto moments = take(pg_tiled_wing_mass(front.profile, grid, box, stop));
         std::vector<PgWebMass> members;
         members.reserve(ids.size());
-        members.push_back({ids.front(), moments.web});
+        members.push_back({ids.front(), moments.web, std::nullopt});
         for (Size i = 0; i < moments.ribs.size(); ++i) {
             step();
-            members.push_back({ids[i + 1], moments.ribs[i]});
+            members.push_back({ids[i + 1], moments.ribs[i], layout.ribs[i]});
         }
         return {std::move(assembly),
                 layout.material,
                 {S(young), S(poisson)},
                 S(rho),
+                {box.web_fraction, box.thickness, box.depth},
+                moments.root_split,
                 std::move(members)};
     }
     PgCasePatch prepare(U id, InputDocument::Identity request) {
