@@ -15,7 +15,7 @@ struct Identity {
     }
     template <class Integer>
     void integer(const Integer& x) {
-        const auto& storage = x.backend();
+        const auto& limb_storage = x.backend();
         word(x < 0 ? 1 : 0);
         if (x == 0) {
             word(0);
@@ -24,11 +24,11 @@ struct Identity {
         const auto size = boost::multiprecision::msb(abs(x)) / 8 + 1;
         word(size);
         work.charge(size);
-        constexpr unsigned width = sizeof(boost::multiprecision::limb_type);
+        constexpr unsigned limb_bytes = sizeof(boost::multiprecision::limb_type);
         for (auto i = size; i > 0; --i) {
             const auto j = i - 1;
-            const auto octet =
-                static_cast<unsigned char>(storage.limbs()[j / width] >> (8 * (j % width)));
+            const auto octet = static_cast<unsigned char>(limb_storage.limbs()[j / limb_bytes] >>
+                                                          (8 * (j % limb_bytes)));
             hash.update(&octet, 1);
         }
     }
