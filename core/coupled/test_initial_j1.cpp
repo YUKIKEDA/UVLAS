@@ -1,4 +1,4 @@
-#include "coupled/initial_j1.hpp"
+#include "coupled/fixed_start.hpp"
 #include "structure/pg_test_cantilever.hpp"
 
 #include <Eigen/LU>
@@ -92,7 +92,7 @@ std::array<double, 11> powers(double x) {
     return a;
 }
 template <unsigned Order>
-Reference oracle(const Plate& p) {
+Reference oracle(const Plate& p, double influence = bound<32>()) {
     using G = boost::math::quadrature::gauss<double, Order>;
     const auto n = static_cast<Idx>(p.reference.size());
     const auto rank = static_cast<Idx>(p.chart.data().pivots.size());
@@ -149,7 +149,7 @@ Reference oracle(const Plate& p) {
         1.25 * .125 *
         (2 * stations.row(0) + stations.row(1) + 2 * stations.row(2) + stations.row(3)).transpose();
     const VecD response = a.partialPivLu().solve(pressure);
-    const double rate = -.25 / (bound<32>() - stations.row(4).dot(response.head(n)));
+    const double rate = -.25 / (influence - stations.row(4).dot(response.head(n)));
     const VecD reaction = -a.topRightCorner(n, rank) * response.tail(rank);
     return {rate, rate * response.head(n), rate * pressure.head(n), rate * reaction};
 }
@@ -185,6 +185,128 @@ TEST_CASE("Empty wake solves the nonzero PG added mass problem and retains its a
     REQUIRE(output.usage.steps > 0);
     REQUIRE(output.flow_residual.size() == 1);
     REQUIRE(abs(output.flow_residual[0]) + output.flow_radius[0] < Q(1, 100000000000LL));
+}
+// Only the first age interval follows the attached circulation rate.
+// Integrate its linear shape in the physical plane, without using scatter.
+template <unsigned N>
+double front() {
+    using G = boost::math::quadrature::gauss<double, N>;
+    return G::integrate(
+        [](double x) {
+            return G::integrate(
+                [&](double y) {
+                    constexpr double core = .75 * .75;
+                    const double rr = x * x + y * y;
+                    return (y + 1.25) * (rr - 2 * core) /
+                           (4 * std::numbers::pi * std::pow(rr + core, 2.5));
+                },
+                -1.25, -.25);
+        },
+        -.5, .5);
+}
+TEST_CASE("Fixed-age startup includes the front trace exactly once in PG added mass",
+          "[J1-D03][SH-D03][UW-D03]") {
+    Problem p;
+    auto& model = p.model;
+    model.growth.transport = flow::Transport::Prescribed;
+    const auto& trial = model.plate.trial;
+    const auto& config = limits.transient.mapping;
+    const j1::Limits steady{plan,
+                            config.reference,
+                            config.bytes,
+                            config.actions,
+                            config.conversion,
+                            config.contact,
+                            {{128ULL << 20, 16ULL << 20, 2000, 10000000, 2000000, 40000000},
+                             flow::Admission::Estimate,
+                             1e-9,
+                             20.,
+                             1e-6}};
+    const j1::NewtonLimits cfg{{steady, limits.transient.flow.growth.scatter, 20, 1e-12},
+                               {64ULL << 20},
+                               {10000, 1000000, 6000000000ULL, 2000000000, 16384},
+                               {36, 9},
+                               {37, 10},
+                               cap,
+                               10,
+                               1,
+                               1e-10,
+                               1e-11,
+                               1e-10};
+    const auto forcing = p.input();
+    j1::Conditions a{model.grid.key,      1,    1, Q(1, 2), {0, -2, 0}, forcing.wind, {},
+                     model.growth.radius, 1.25, 2};
+    const auto eq = take(j1::solve(trial, forcing.structure.position, a, cfg));
+    model.grid.key.trial = eq.conditions.key.trial + 1;
+    const auto increments = std::array{
+        take(initial_increment(trial.patch, PgPolynomialField{}, PgPolynomialField{}, cap))};
+    auto budget = limits;
+    budget.linear.max_transport_entries = 14;
+    auto run = [&](const auto& state) {
+        return j1::initialize_fixed(model, state, increments, {}, forcing.structure.load,
+                                    forcing.wind_rate, steady, budget);
+    };
+    const auto result = take(run(eq));
+    REQUIRE(result.rates.size() == 1);
+    REQUIRE(std::abs(front<32>() - front<48>()) < 1e-14);
+    const auto ref = oracle<12>(p.p, bound<32>() + front<32>());
+    const auto rate = result.rates.front().rate.hi;
+    CAPTURE(rate, ref.rate, front<32>());
+    REQUIRE(std::abs(rate - ref.rate) < 1e-10);
+    REQUIRE(std::abs(rate - oracle<12>(p.p).rate) > 1e-5);
+    REQUIRE(abs(result.flow_residual[0]) + result.flow_radius[0] < Q(1, 100000000000LL));
+    const auto& balance = result.plate.balance;
+    REQUIRE(balance.dual.free_force == PgValues(p.r.size()));
+    for (Idx i = 0; i < ref.acceleration.size(); ++i) {
+        const auto j = static_cast<std::size_t>(i);
+        REQUIRE(std::abs(balance.acceleration[j][2].convert_to<double>() - ref.acceleration[i]) <
+                1e-10);
+        REQUIRE(std::abs(result.total_force[j][2].convert_to<double>() - ref.force[i]) < 1e-10);
+        REQUIRE(std::abs(balance.support[j][2].convert_to<double>() - ref.support[i]) < 1e-10);
+    }
+    // With a nonzero inherited circulation, an unperturbed equilibrium
+    // must retain its steady support loads without creating a startup gust.
+    auto loaded_model = model;
+    loaded_model.plate.trial.material.young = 10000000;
+    auto loaded_flow = a;
+    loaded_flow.wind[2] = {.025, 0};
+    const auto loaded =
+        take(j1::solve(loaded_model.plate.trial, forcing.structure.position, loaded_flow, cfg));
+    REQUIRE(std::abs(loaded.solution.wing.rows[0].circulation) > 1e-4);
+    loaded_model.grid.key.trial = loaded.conditions.key.trial + 1;
+    auto loaded_limits = budget;
+    // The deformed equilibrium needs wider exact KKT intermediates than the flat plate.
+    loaded_limits.work.integer_bits = 131072;
+    loaded_limits.transient.plate.chart = loaded_limits.work;
+    loaded_limits.transient.plate.integration = loaded_limits.work;
+    loaded_limits.scales.force = cfg.force_scale;
+    const Q force_limit = Q(cfg.force_scale) / 10000000000LL;
+    loaded_limits.transient.value = {force_limit, 0};
+    const auto insufficient = j1::initialize_fixed(
+        loaded_model, loaded, increments, {}, forcing.structure.load, {}, steady, loaded_limits);
+    REQUIRE_FALSE(insufficient);
+    REQUIRE(insufficient.error().code == Code::PrecisionUnresolved);
+    loaded_limits.transient.value.reduced = force_limit;
+    auto steady_start = take(j1::initialize_fixed(
+        loaded_model, loaded, increments, {}, forcing.structure.load, {}, steady, loaded_limits));
+    REQUIRE(steady_start.inherited.flow.rows.front().circulation ==
+            loaded.solution.wing.rows[0].circulation);
+    CAPTURE(steady_start.rates[0].rate.hi);
+    REQUIRE(std::abs(steady_start.rates[0].rate.hi) < 1e-8);
+    Q support{};
+    for (std::size_t i = 0; i < p.p.reference.size(); ++i)
+        support += p.p.translation[i] * steady_start.plate.balance.support[i][2];
+    const auto& lift = loaded.solution.wing.force[2];
+    REQUIRE(std::abs(support.convert_to<double>() +
+                     std::ldexp(lift.center.hi + lift.center.lo, lift.exponent)) < 1e-8);
+    auto short_wake = eq;
+    short_wake.conditions.intervals = 1;
+    REQUIRE_FALSE(run(short_wake));
+    budget.linear.max_transport_entries = 13;
+    REQUIRE_FALSE(run(eq));
+    budget.linear.max_transport_entries = 14;
+    model.growth.transport = flow::Transport::Free;
+    REQUIRE_FALSE(run(eq));
 }
 TEST_CASE("A moving PG normal cancels the imposed wind derivative while an axial load accelerates "
           "the plate",

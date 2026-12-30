@@ -76,7 +76,25 @@ TEST_CASE("Static J1 Schur action agrees with both explicit blocks and perturbed
           "[J1-D02][J1-D04][UW-D06]") {
     namespace ad = uvlas::aero::detail;
     const auto p = make_plate(Q(1, 8));
-    const auto a = conditions(1);
+    auto a = conditions(1);
+    SECTION("one interval") {}
+    SECTION("two age intervals") {
+        a.intervals = 2;
+        a.step /= 2;
+        const auto one = take(run(p, p.reference, conditions(1)));
+        const auto two = take(run(p, p.reference, a));
+        const auto points = two.wing.mapping->topology().input().points;
+        REQUIRE(points.size() == 12);
+        for (unsigned j = 0; j < 3; ++j) {
+            REQUIRE(points[6 + j].current[1].hi == points[3 + j].current[1].hi - 2);
+            REQUIRE(points[9 + j].current[1].hi == points[3 + j].current[1].hi - 4);
+        }
+        for (unsigned k = 0; k < 3; ++k)
+            REQUIRE(std::abs(center(one.wing.force[k]) - center(two.wing.force[k])) < 1e-10);
+        auto empty = a;
+        empty.intervals = 0;
+        REQUIRE_FALSE(run(p, p.reference, empty));
+    }
     auto q = p.reference;
     p.mode(q, 0, 2, Q(1, 32));
     PgValues dq(q.size());

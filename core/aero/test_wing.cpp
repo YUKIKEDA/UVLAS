@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <numbers>
 
@@ -112,20 +113,136 @@ TEST_CASE("Steady closed contours reproduce independent 75-digit circulation and
         REQUIRE(result.rows.size() == 8);
         REQUIRE(result.edges.size() == 18);
         REQUIRE(result.vertices.size() == 15);
+        auto fixed = result.rows;
         for (Ord i = 0; i < 8; ++i) {
             const double gamma = data.at("circulation_m2_s").at(i).get<double>();
             const auto& row = result.rows[i];
+            fixed[i].circulation = gamma;
             CHECK(std::abs(gamma - row.circulation) < 2.e-10);
             CHECK(std::abs(center(row.residual)) + row.residual.radius < 2.e-10);
         }
+        const auto replay = retained_loads(wing.input(1, .001), fixed, limits);
+        REQUIRE(replay);
         for (Ord i = 0; i < 3; ++i) {
             const double force = data.at("force_N").at(i).get<double>();
             const double moment = data.at("moment_Nm").at(i).get<double>();
+            CHECK(std::abs(center(replay->force[i]) - force) < 1e-11 * 1.2 * 400 * 8.4);
+            CHECK(std::abs(center(replay->moment[i]) - moment) <
+                  1e-11 * 1.2 * 400 * 8.4 * 1.114285714285714);
             CHECK(std::abs(center(result.force[i]) - force) < 1e-11 * 1.2 * 400 * 8.4);
             CHECK(std::abs(center(result.moment[i]) - moment) <
                   1e-11 * 1.2 * 400 * 8.4 * 1.114285714285714);
         }
     }
+}
+TEST_CASE("Inherited circulation drives the current edge loads and kinematic transpose without LU",
+          "[J1-D03][UW-D05][UW-D06][N4-08]") {
+    Wing wing;
+    // Split the prescribed wake at 16 m. Equal strengths must cancel
+    // the internal spanwise vortex; do not add another trailing edge.
+    wing.mesh(2, 4, 5, 16.);
+    const auto front = wing.points.size() - 5;
+    for (Ord j = 0; j < 5; ++j) {
+        auto p = wing.points[front + j];
+        p.id = PointId{2000 + j};
+        p.current[0].hi += 16;
+        p.reference = p.current;
+        wing.points.push_back(p);
+    }
+    for (Ord j = 0; j < 4; ++j) {
+        const auto a = wing.points[front + j].id, b = wing.points[front + j + 1].id;
+        const auto c = wing.points[front + j + 6].id, d = wing.points[front + j + 5].id;
+        const Quad q{{FacetId{2000 + 2 * j}, FacetId{2001 + 2 * j}},
+                     {a, b, c, d},
+                     {wing.edge(a, b), wing.edge(b, c), wing.edge(c, d), wing.edge(d, a)},
+                     wing.edge(a, c)};
+        wing.faces.push_back({FaceId{2000 + j}, Wake{{j}}, q});
+    }
+    wing.prepare(true);
+    const auto in = wing.input(3, .001);
+    const auto eq = solved(in);
+    const auto plan = plan_retained_loads(in);
+    REQUIRE(plan);
+    auto budget = limits;
+    budget.capacity = *plan;
+    REQUIRE(budget.capacity.dense_work == 0);
+    REQUIRE_FALSE(solve_wing(in, budget));
+    const auto loaded = retained_loads(in, eq.rows, budget);
+    REQUIRE(loaded);
+    REQUIRE(loaded->mapping == in.mapping);
+    REQUIRE(loaded->geometry == in.geometry);
+    REQUIRE(loaded->usage.dense_work == 0);
+    REQUIRE(loaded->usage.queries == eq.rows.size() + eq.edges.size());
+    auto same = [](P1Enclosure a, P1Enclosure b) {
+        CHECK(a.center.hi == b.center.hi);
+        CHECK(a.center.lo == b.center.lo);
+        CHECK(a.radius == b.radius);
+        CHECK(a.exponent == b.exponent);
+    };
+    REQUIRE(loaded->edges.size() == eq.edges.size());
+    REQUIRE(loaded->vertices.size() == eq.vertices.size());
+    REQUIRE(loaded->generalized.size() == 1);
+    for (Ord k = 0; k < 3; ++k) {
+        same(loaded->force[k], eq.force[k]);
+        same(loaded->moment[k], eq.moment[k]);
+        for (Ord i = 0; i < eq.edges.size(); ++i) {
+            CHECK(loaded->edges[i].edge == eq.edges[i].edge);
+            same(loaded->edges[i].force[k], eq.edges[i].force[k]);
+        }
+        for (Ord i = 0; i < eq.vertices.size(); ++i) {
+            CHECK(loaded->vertices[i].point == eq.vertices[i].point);
+            same(loaded->vertices[i].force[k], eq.vertices[i].force[k]);
+        }
+    }
+    REQUIRE(eq.generalized.size() == 1);
+    same(loaded->generalized.front().force, eq.generalized.front().force);
+    Wing single;
+    single.mesh(2, 4, 5, 32.);
+    single.prepare(true);
+    const auto unsplit = solved(single.input(3, .001));
+    for (Ord k = 0; k < 3; ++k)
+        CHECK(std::abs(center(unsplit.force[k]) - center(loaded->force[k])) < 1e-9);
+    same(loaded->power, eq.power);
+    same(loaded->explicit_power, eq.explicit_power);
+
+    // Keep the strengths but change the relative wind. The normal residual
+    // must survive, and reversing incidence must not reverse the inherited Gamma.
+    const auto altered = wing.input(-3, .001);
+    const auto moved = retained_loads(altered, eq.rows, budget);
+    REQUIRE(moved);
+    const auto rows = retained_residual(altered, eq.rows, budget);
+    REQUIRE(rows);
+    REQUIRE(rows->rows.size() == eq.rows.size());
+    REQUIRE(moved->rows.size() == eq.rows.size());
+    for (Ord i = 0; i < eq.rows.size(); ++i) {
+        CHECK(moved->rows[i].circulation == eq.rows[i].circulation);
+        same(moved->rows[i].residual, rows->rows[i].residual);
+        CHECK(std::abs(center(moved->rows[i].residual)) > 1.);
+    }
+    REQUIRE(moved->generalized.size() == 1);
+    CHECK(std::abs(center(moved->force[0]) - center(eq.force[0])) > 1.);
+    const auto load = center(moved->generalized.front().force);
+    CHECK(moved->generalized.front().coordinate.value == 101);
+    CHECK(std::abs(load - 2 * center(moved->force[2])) < 1e-9);
+    CHECK(std::abs(center(moved->power) - .125 * center(moved->force[0]) - .25 * load) < 1e-9);
+    auto reject = [](const auto& result, Code code) {
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code == code);
+    };
+    auto bad = eq.rows;
+    std::swap(bad.front(), bad.back());
+    reject(retained_loads(in, bad, budget), Code::StaleGeneration);
+    bad = eq.rows;
+    bad.front().circulation = std::numeric_limits<double>::quiet_NaN();
+    reject(retained_loads(in, bad, budget), Code::Nonfinite);
+    bad.pop_back();
+    reject(retained_loads(in, bad, budget), Code::StaleGeneration);
+    std::stop_source source;
+    source.request_stop();
+    reject(retained_loads(in, eq.rows, budget, source.get_token()), Code::Cancelled);
+    budget.capacity.queries = eq.rows.size();
+    REQUIRE(retained_residual(in, eq.rows, budget));
+    reject(retained_loads(in, eq.rows, budget), Code::ResourceExceeded);
 }
 TEST_CASE("Two interacting wings conserve nodal and generalized work under translation",
           "[AE-02][AE-03][UW-D05][UW-D06][V-MULTI]") {

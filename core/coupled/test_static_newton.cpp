@@ -43,6 +43,57 @@ void inherit(const PlateTrial& trial, const j1::Equilibrium& eq, int angle) {
         if (angle != 0)
             REQUIRE(base.rows[i].circulation != 0);
     }
+    if (eq.conditions.intervals > 1) {
+        REQUIRE(result.fixed_age);
+        const auto& age = *result.fixed_age;
+        REQUIRE(age.strengths.size() == 2 * (1 + eq.conditions.intervals));
+        REQUIRE(age.traces.size() == age.strengths.size());
+        REQUIRE(age.motions.size() == 3 * (2 + eq.conditions.intervals));
+        for (const auto& edge : result.wing.contact->topology().trailing()) {
+            const auto j = edge.bound_face.value;
+            ad::SignedStrength prior{{j}, edge.transfer};
+            for (unsigned r = 1; r <= eq.conditions.intervals; ++r) {
+                const auto index = 2 * r + j;
+                const auto& trace = std::get<ad::WakeColumns>(age.traces[index].columns);
+                REQUIRE(trace.left == prior);
+                REQUIRE(trace.right == ad::SignedStrength{{index}, 1});
+                REQUIRE(age.strengths[index].id == trace.right.id);
+                REQUIRE(age.strengths[index].value.real.hi ==
+                        edge.transfer * base.rows[j].circulation);
+                REQUIRE(age.strengths[index].direction.real.hi == 0);
+                prior = trace.right;
+            }
+        }
+        if (!angle) {
+            const auto& station = result.wing.stations.front();
+            auto strengths = age.strengths;
+            strengths.front().direction.real = {1, 0};
+            ad::ScatterInput input{result.wing.contact,
+                                   {0},
+                                   ad::FreePoint{station.location},
+                                   eq.conditions.core_radius,
+                                   age.traces,
+                                   strengths,
+                                   age.motions,
+                                   Position{},
+                                   ad::FixedRadius{},
+                                   {}};
+            input.station = ad::MappedStation{station.face, limits.wing.capacity.query_steps};
+            input.dual[2].real = {1, 0};
+            const auto response = take(ad::scatter_p1(input, settings().tangent.induction));
+            const auto influence = center(response.jvp[2].real);
+            REQUIRE(std::abs(influence) > 1e-4);
+            REQUIRE(std::abs(influence - center(response.strengths.front().gradient.real)) < 1e-12);
+            // A steady strength perturbation would also move every old row.
+            // The initial coefficient must not include these free columns.
+            for (std::size_t r = 2; r < strengths.size(); r += 2)
+                strengths[r].direction.real = {
+                    static_cast<double>(std::get<ad::WakeColumns>(age.traces[2].columns).left.sign),
+                    0};
+            const auto steady = take(ad::scatter_p1(input, settings().tangent.induction));
+            REQUIRE(std::abs(influence - center(steady.jvp[2].real)) > 1e-5);
+        }
+    }
     PgPolynomialField normal;
     normal.r.push_back({{2, 0}, {0, 0, Q(1, 64)}});
     const auto incompatible = check(change({}, normal), bounded);
@@ -69,7 +120,27 @@ void inherit(const PlateTrial& trial, const j1::Equilibrium& eq, int angle) {
     const auto moved = take(check(motion, bounded));
     const auto raw = moved.wing.contact->topology().input();
     const auto old = base.geometry->topology().input();
-    REQUIRE(raw.points.size() == 9);
+    REQUIRE(raw.points.size() == 3 * (2 + eq.conditions.intervals));
+    if (eq.conditions.intervals == 1) {
+        REQUIRE_FALSE(moved.fixed_age);
+    } else {
+        REQUIRE(result.fixed_age);
+        REQUIRE(moved.fixed_age);
+        for (const auto& v : result.fixed_age->velocity)
+            REQUIRE(v == PgTriple{});
+        const auto& speed = moved.fixed_age->velocity;
+        REQUIRE(speed.size() == 12);
+        for (unsigned j = 0; j < 3; ++j) {
+            const Q dz(j * j, 256);
+            REQUIRE(speed[j][0] == 0);
+            REQUIRE(speed[j][2] == 0);
+            REQUIRE(abs(speed[j][1] - 2 * dz) <= moved.wing.error.speed);
+            REQUIRE(moved.wing.error.speed <= width);
+            REQUIRE(speed[3 + j] == PgTriple{0, 0, dz});
+            REQUIRE(speed[6 + j] == PgTriple{0, 0, -dz});
+            REQUIRE(speed[9 + j] == PgTriple{});
+        }
+    }
     for (std::size_t j = 0; j < 3; ++j) {
         REQUIRE(raw.points[3 + j].current[2].hi == static_cast<double>(j * j) / 256);
         REQUIRE(old.points[3 + j].current[2].hi == 0);
@@ -143,10 +214,17 @@ TEST_CASE("Static Newton solves zero and opposite incidence with the same full s
     REQUIRE(zero.history.size() == 1);
     REQUIRE(zero.free == seed);
     inherit(trial, zero, 0);
+    auto multi = conditions(0);
+    multi.intervals = 3;
+    const auto extended = take(j1::solve(trial, {id, seed}, multi, cfg));
+    inherit(trial, extended, 0);
     double first_lift = 0, first_tip = 0;
     for (int angle : {1, -1}) {
         CAPTURE(angle);
-        const auto result = take(j1::solve(trial, {id, seed}, conditions(angle), cfg));
+        auto signed_flow = conditions(angle);
+        signed_flow.intervals = 2;
+        signed_flow.step /= 2;
+        const auto result = take(j1::solve(trial, {id, seed}, signed_flow, cfg));
         inherit(trial, result, angle);
         const auto& state = result.solution;
         const auto& last = result.history.back();

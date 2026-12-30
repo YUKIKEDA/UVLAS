@@ -1,5 +1,6 @@
 #include "coupled/transient_j1.hpp"
 
+#include "coupled/force_assembly.hpp"
 #include "structure/pg_chart_detail.hpp"
 
 #include <bit>
@@ -47,53 +48,8 @@ bool same(transfer::Key a, transfer::Key b) {
     a.trial = b.trial;
     return a == b;
 }
-void cap(const ForceCaps& c, Work& work) {
-    work.check(c.original);
-    work.check(c.reduced);
-    if (c.original < 0 || c.reduced < 0)
-        throw Failure(Code::InvalidInput, "j1.force_cap");
-}
-struct Assembled {
-    PgValues total, width;
-};
-// Outward propagation through the actual sparse U^-T operation. The
-// subsequent L^-T solves for original multipliers only, not free loads.
-// Absolute factors may overestimate uncertainty but cannot cancel it.
-Assembled assemble(const PgSparseChart& chart, PgChartInput external, const PlateForces& air,
-                   const ForceCaps& caps, Work& work, const Rational& internal_width = 0) {
-    const auto& d = chart.data();
-    const auto n = chart.equations().data().columns;
-    validate(external, d.id, n, work);
-    validate({d.id, air.width}, d.id, n, work);
-    validate({d.id, air.force}, d.id, n, work);
-    storage<PgTriple>(work, 2ULL * n + d.free_columns.size(), 3);
-    auto widths = air.width;
-    auto force = air.force;
-    for (std::size_t i = 0; i < n; ++i) {
-        add(force[i], external.values[i], 1, work);
-        for (auto& x : widths[i])
-            x += internal_width;
-        for (const auto& x : widths[i])
-            if (x < 0 || x > caps.original)
-                throw Failure(Code::PrecisionUnresolved, "j1.force_width");
-    }
-    for (const auto& p : d.pivots) {
-        const Rational pivot = abs(p.upper[p.diagonal].weight);
-        for (const auto& t : p.upper)
-            if (t.column != p.column)
-                add(widths[t.column], widths[p.column], abs(t.weight) / pivot, work);
-    }
-    PgValues reduced;
-    reduced.reserve(d.free_columns.size());
-    for (const auto i : d.free_columns) {
-        work.charge();
-        for (const auto& x : widths[i])
-            if (x > caps.reduced)
-                throw Failure(Code::PrecisionUnresolved, "j1.reduced_width");
-        reduced.push_back(std::move(widths[i]));
-    }
-    return {std::move(force), std::move(reduced)};
-}
+using force_detail::assemble;
+using force_detail::cap;
 } // namespace
 struct FrameBuilder {
     static Owner make(const TransientModel& model, transfer::Key key, flow::WakeGrowth::Owner wake,

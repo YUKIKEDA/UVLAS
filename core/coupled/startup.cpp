@@ -188,6 +188,30 @@ Vector solve(const StartupBlock& b, const StartupSolution& out, Index size, std:
     validate(answer, size);
     return answer;
 }
+StartupSolution finish(const StartupBlock& b, const Scales& scales, StartupSolution result,
+                       Index size, std::stop_token stop) {
+    const auto n = b.mass.rows(), m = b.bound.rows(), c = b.constraint.rows();
+    validate(result.rate_operator, m, m);
+    validate(result.known_rate, m);
+    const auto x = solve(b, result, size, stop);
+    result.acceleration = x.head(n);
+    result.circulation_rate = x.segment(n, m);
+    result.reaction = x.tail(c);
+    // Check the original physical equations independently of the sparse assembly.
+    result.scaled_force_error =
+        residual(b.mass * result.acceleration - b.noncirculatory * result.circulation_rate +
+                     b.constraint.transpose() * result.reaction - b.applied,
+                 scales.force, 1e-10, Code::LinearUnconverged);
+    result.scaled_flow_rate_error =
+        residual(b.velocity_derivative * result.acceleration +
+                     result.rate_operator * result.circulation_rate + result.known_rate,
+                 scales.flow_rate, 1e-11, Code::LinearUnconverged);
+    result.scaled_acceleration_error =
+        residual(b.constraint * result.acceleration - b.constraint_rhs, scales.acceleration, 1e-11,
+                 Code::LinearUnconverged);
+    poll(stop);
+    return result;
+}
 } // namespace
 numeric::Result<StartupSolution> solve_startup(const StartupBlock& b, const Scales& scales,
                                                const InitialWake& wake, const Transport& transport,
@@ -196,7 +220,6 @@ numeric::Result<StartupSolution> solve_startup(const StartupBlock& b, const Scal
     try {
         poll(stop);
         const auto size = size_of(b, scales, limits);
-        const auto n = b.mass.rows(), m = b.bound.rows(), c = b.constraint.rows();
         auto free = std::get_if<Free>(&transport);
         const auto& velocity =
             free ? free->known_and_induced : std::get<Prescribed>(transport).velocity;
@@ -220,26 +243,7 @@ numeric::Result<StartupSolution> solve_startup(const StartupBlock& b, const Scal
             require(std::holds_alternative<EmptyWake>(wake) && velocity.size() == 0 &&
                     b.circulation.isZero(0));
         }
-        validate(result.rate_operator, m, m);
-        validate(result.known_rate, m);
-        const auto x = solve(b, result, size, stop);
-        result.acceleration = x.head(n);
-        result.circulation_rate = x.segment(n, m);
-        result.reaction = x.tail(c);
-        // Check the original physical equations independently of the sparse assembly.
-        result.scaled_force_error =
-            residual(b.mass * result.acceleration - b.noncirculatory * result.circulation_rate +
-                         b.constraint.transpose() * result.reaction - b.applied,
-                     scales.force, 1e-10, Code::LinearUnconverged);
-        result.scaled_flow_rate_error =
-            residual(b.velocity_derivative * result.acceleration +
-                         result.rate_operator * result.circulation_rate + result.known_rate,
-                     scales.flow_rate, 1e-11, Code::LinearUnconverged);
-        result.scaled_acceleration_error =
-            residual(b.constraint * result.acceleration - b.constraint_rhs, scales.acceleration,
-                     1e-11, Code::LinearUnconverged);
-        poll(stop);
-        return result;
+        return finish(b, scales, std::move(result), size, stop);
     } catch (Code code) {
         return std::unexpected(numeric::Failure(code, "J1 startup"));
     } catch (const std::bad_alloc&) {
@@ -247,5 +251,21 @@ numeric::Result<StartupSolution> solve_startup(const StartupBlock& b, const Scal
     } catch (...) {
         return std::unexpected(numeric::Failure(Code::FactorizationFailed, "J1 startup"));
     }
+}
+numeric::Result<StartupSolution> j1::initial::solve_fixed_block(const StartupBlock& b,
+                                                                const Scales& scales,
+                                                                StartupLimits limits,
+                                                                std::stop_token stop) noexcept try {
+    poll(stop);
+    const auto size = size_of(b, scales, limits);
+    return finish(b, scales,
+                  {Source::Age, Policy::Prescribed, {}, {}, {}, b.bound, b.direct, {}, {}, {}},
+                  size, stop);
+} catch (Code code) {
+    return std::unexpected(numeric::Failure(code, "J1 fixed age"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(numeric::Failure(Code::ResourceExceeded, "J1 fixed age"));
+} catch (...) {
+    return std::unexpected(numeric::Failure(Code::FactorizationFailed, "J1 fixed age"));
 }
 } // namespace uvlas::coupled
