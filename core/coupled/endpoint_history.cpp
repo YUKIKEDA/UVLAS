@@ -359,12 +359,18 @@ numeric::Result<ReplayedEndpoint> restore_endpoint(const TransientModel& m, tran
                                                    r.transient, limits.start.blocks, stop));
         }
         const auto& sheet = parent->wake()->prescribed_sheet();
-        require(sheet.has_value() == static_cast<bool>(policy.material), incompatible);
-        if (sheet) {
-            // After epoch one there is no t=0 block. A caller can pass
-            // an unrelated Case when sealing a later accepted stencil.
-            const auto& c = policy.material->equilibrium.conditions;
-            require(sheet->intervals == c.intervals, incompatible);
+        // After epoch one there is no t=0 block. A caller can pass
+        // an unrelated Case when sealing a later accepted stencil.
+        const auto free_rows = parent->wake()->free_intervals();
+        require((sheet || free_rows) == static_cast<bool>(policy.material), incompatible);
+        if (free_rows) {
+            const auto* free = std::get_if<FreeEquilibrium>(&policy.material->equilibrium);
+            require(free && !sheet && free_rows == free->branch.conditions.intervals, incompatible);
+        } else if (sheet) {
+            const auto* prescribed = std::get_if<Equilibrium>(&policy.material->equilibrium);
+            require(prescribed && sheet->intervals == prescribed->conditions.intervals,
+                    incompatible);
+            const auto& c = prescribed->conditions;
             Rational error{};
             for (unsigned k = 0; k < 3; ++k) {
                 const auto v = grid::pack(c.transport[k], error,

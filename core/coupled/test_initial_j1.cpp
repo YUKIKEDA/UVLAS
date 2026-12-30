@@ -325,7 +325,7 @@ TEST_CASE("Prescribed material startup retains all rows through restart",
     REQUIRE_FALSE(empty);
     REQUIRE(empty.error().code == Code::CheckpointIncompatible);
     auto wrong = *source;
-    wrong.equilibrium.conditions.transport[1] += width;
+    std::get<j1::Equilibrium>(wrong.equilibrium).conditions.transport[1] += width;
     auto incompatible = j1::restore_material_history(model, init, wrong, initial, history.start);
     REQUIRE_FALSE(incompatible);
     REQUIRE(incompatible.error().code == Code::StaleGeneration);
