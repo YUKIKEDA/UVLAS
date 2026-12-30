@@ -3,7 +3,7 @@
 #include "aero/scatter.hpp"
 
 namespace uvlas::aero::detail {
-// The physical clock starts at t=0. A prescribed initial sheet can
+// The physical clock starts at t=0. An initial sheet can
 // already hold material rows. Their release numbers precede the t=0
 // trailing edge and do not count as accepted physical time steps.
 enum class Transport { Prescribed, Free };
@@ -80,6 +80,11 @@ public:
                                                                  std::span<const MaterialPosition>,
                                                                  GrowthLimits,
                                                                  std::stop_token = {}) noexcept;
+    // Free-sheet velocities are the field of this very bound/TE solution.
+    // Do not accept precomputed or prescribed convection in their place.
+    [[nodiscard]] static numeric::Result<Owner>
+    start_free(GrowthModel, BoundFrame, std::uint64_t intervals, std::span<const MaterialPosition>,
+               GrowthLimits, std::stop_token = {}) noexcept;
     [[nodiscard]] numeric::Result<Owner> trial(BoundFrame, std::span<const MaterialPosition>,
                                                GrowthLimits, std::stop_token = {}) const noexcept;
     WakeGrowth(const WakeGrowth&) = delete;
@@ -92,6 +97,9 @@ public:
     }
     ReleaseEpoch material_epoch() const noexcept {
         return material_epoch_;
+    }
+    std::uint64_t free_intervals() const noexcept {
+        return free_intervals_;
     }
     const std::optional<PrescribedSheet>& prescribed_sheet() const& noexcept {
         return sheet_;
@@ -144,11 +152,13 @@ private:
     };
     static numeric::Result<Owner> evaluate(const Prior*, GrowthModel, BoundFrame,
                                            std::span<const MaterialPosition>, GrowthLimits,
-                                           std::stop_token,
-                                           std::optional<PrescribedSheet> = {}) noexcept;
+                                           std::stop_token, std::optional<PrescribedSheet> = {},
+                                           std::uint64_t free_intervals = 0) noexcept;
     GrowthModel model_{};
     ReleaseEpoch epoch_{}, material_epoch_{};
     std::optional<PrescribedSheet> sheet_;
+    std::uint64_t free_intervals_{};
+    std::vector<TransportVector> initial_velocities_; // retained, first free interval only
     Contact::Owner bound_, geometry_;
     Position wind_{};
     std::vector<FrontNode> front_;

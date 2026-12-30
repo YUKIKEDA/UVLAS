@@ -20,6 +20,9 @@ constexpr U magic = 0x0131454b41575655ULL;
 // Preserve the original wire format for empty starts. A prescribed
 // initial sheet also owns its row offset and transport velocity.
 constexpr U sheet_magic = 0x0231454b41575655ULL;
+// A free sheet stores the interval offset and, only for the first step,
+// the pre-step material velocities consumed by the trapezoid.
+constexpr U free_magic = 0x0331454b41575655ULL;
 constexpr auto incompatible = Code::CheckpointIncompatible;
 constexpr auto stale = Code::StaleGeneration;
 constexpr auto corrupt = Code::CheckpointCorrupt;
@@ -223,7 +226,7 @@ std::vector<BoundStrength> columns(Reader& in, const Topology& top, bool present
 struct WakeHistoryCodec {
     static void encode(Writer& out, const WakeGrowth& s, numeric::Generation generation) {
         const auto& model = s.model_;
-        out.word(s.sheet_ ? sheet_magic : magic);
+        out.word(s.free_intervals_ ? free_magic : s.sheet_ ? sheet_magic : magic);
         out.word(generation.value);
         out.word(model.id.value);
         out.word(model.input_revision);
@@ -236,6 +239,8 @@ struct WakeHistoryCodec {
             out.word(s.sheet_->intervals);
             out.point(s.sheet_->velocity);
         }
+        if (s.free_intervals_)
+            out.word(s.free_intervals_);
         columns(out, s.gamma_);
         columns(out, s.prior_);
         out.word(s.bands_.size());
@@ -258,6 +263,11 @@ struct WakeHistoryCodec {
         out.word(s.birth_velocities_.size());
         for (const auto& v : s.birth_velocities_)
             out.vector(v);
+        if (s.free_intervals_ && s.epoch_.value == 1) {
+            out.word(s.initial_velocities_.size());
+            for (const auto& v : s.initial_velocities_)
+                out.vector(v);
+        }
         // Re-evaluate these fields on restore, then compare, never assign.
         out.bound(s.bound_->topology());
         for (const auto& x : s.front_) {
@@ -276,7 +286,7 @@ struct WakeHistoryCodec {
         const auto& model = key.model;
         const auto epoch = key.epoch.value;
         const auto version = in.word();
-        check(version == magic || version == sheet_magic, incompatible);
+        check(version == magic || version == sheet_magic || version == free_magic, incompatible);
         check(in.word() == key.generation.value && in.word() == model.id.value &&
                   in.word() == model.input_revision && in.word() == epoch,
               stale);
@@ -290,7 +300,14 @@ struct WakeHistoryCodec {
             sheet = PrescribedSheet{in.word(), in.point()};
             check(sheet->intervals > 0);
         }
-        const auto released = p1::checked_add(epoch, sheet ? sheet->intervals : 0);
+        U free_intervals{};
+        if (version == free_magic) {
+            check(model.transport == Transport::Free, incompatible);
+            free_intervals = in.word();
+            check(free_intervals > 0);
+        }
+        const auto inherited = sheet ? sheet->intervals : free_intervals;
+        const auto released = p1::checked_add(epoch, inherited);
         const auto& top = bound->topology();
         auto gamma = columns(in, top, true);
         auto prior = columns(in, top, epoch != 0);
@@ -311,7 +328,7 @@ struct WakeHistoryCodec {
             auto mu = in.pair();
             if (i >= strips)
                 continue; // signed current columns are regenerated below
-            if (sheet && i / m && i / m <= sheet->intervals)
+            if (inherited && i / m && i / m <= inherited)
                 check(same(bands[i % m].mu, mu));
             if (epoch && i / m == released - 1) {
                 auto x = old.at(edge.bound_face);
@@ -342,7 +359,7 @@ struct WakeHistoryCodec {
                 check(in.word() == static_cast<U>(Stencil::Birth));
                 front.push_back({{id.point}, parent, {}});
             } else {
-                const bool restart = sheet && epoch == 1;
+                const bool restart = inherited && epoch == 1;
                 check(in.word() == static_cast<U>(restart ? Stencil::Trapezoid : Stencil::Bdf2));
                 TransportRow row{};
                 row.id = id;
@@ -355,6 +372,11 @@ struct WakeHistoryCodec {
         in.count(front.size(), 96);
         for (auto& node : front)
             node.velocity = in.vector();
+        if (free_intervals && epoch == 1) {
+            in.count(previous.size(), 96);
+            for (auto& row : previous)
+                row.velocity = in.vector();
+        }
         // The physical model is fixed; only the endpoint bound geometry is
         // used. The predecessor view contains exactly the consumed stencil.
         const WakeGrowth::Prior history{
@@ -362,7 +384,7 @@ struct WakeHistoryCodec {
         auto rebuilt =
             WakeGrowth::evaluate(epoch ? &history : nullptr, model,
                                  {bound, gamma, wind, key.epoch, model.id, model.input_revision},
-                                 proposal, limits, stop, sheet);
+                                 proposal, limits, stop, sheet, free_intervals);
         if (!rebuilt) {
             const auto code = rebuilt.error().code;
             throw code == limit || code == Code::Cancelled || code == Code::Unsupported ? code
