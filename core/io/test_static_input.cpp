@@ -2,9 +2,11 @@
 #include "io/branch_metric.hpp"
 #include "io/checkpoint_fields.hpp"
 #include "io/flutter_queue.hpp"
+#include "io/flutter_queue_chunk.hpp"
 #include "io/reference_native.hpp"
 #include "io/static_files.hpp"
 
+#include <boost/hash2/sha2.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -171,6 +173,8 @@ TEST_CASE("Flutter queue advances only by corrected same-branch steps", "[CS-02]
         REQUIRE(next);
         REQUIRE_FALSE(next->has_value());
     };
+    constexpr uvlas::structure::PgTraceLimits codec{128, 1000, 1U << 24, 1000000, 256};
+    constexpr std::uint64_t capacity = 8192;
     auto all_cuts = [&](const FlutterQueue& original) {
         const auto journal = original.journal();
         auto running = FlutterQueue::make(*search, allowed);
@@ -184,6 +188,16 @@ TEST_CASE("Flutter queue advances only by corrected same-branch steps", "[CS-02]
                                                   running->ranges(), spectra, pending);
             REQUIRE(restored);
             REQUIRE(restored->journal().size() == n);
+            auto chunk = flutter_queue_chunk(*running, codec, capacity);
+            REQUIRE(chunk);
+            REQUIRE(chunk->dtype == ChunkType::U64);
+            REQUIRE(chunk->name == "flutter_queue_v1");
+            auto loaded = resume_flutter_queue(*search, allowed, spectra, *chunk, codec, capacity);
+            REQUIRE(loaded);
+            auto again = flutter_queue_chunk(*loaded, codec, chunk->bytes.size());
+            REQUIRE(again);
+            REQUIRE(*again == *chunk);
+            restored = std::move(loaded);
             for (const auto& entry : journal.subspan(n)) {
                 auto trial = restored->next();
                 REQUIRE(trial);
@@ -208,6 +222,78 @@ TEST_CASE("Flutter queue advances only by corrected same-branch steps", "[CS-02]
                 spectra.push_back(journal[n].trial);
         }
     };
+    SECTION("checkpoint replay checks shape, canonical encoding and semantics after rehash") {
+        auto q = FlutterQueue::make(*search, allowed);
+        REQUIRE(q);
+        run(*q, 2, 6, R::Seed);
+        const std::array keys{q->journal().front().trial};
+        const auto encoded = flutter_queue_chunk(*q, codec, capacity);
+        REQUIRE(encoded);
+        const auto& good = *encoded;
+        auto hash = [](CheckpointChunk& chunk) {
+            boost::hash2::sha2_256 h;
+            h.update(chunk.bytes.data(), chunk.bytes.size());
+            std::ranges::copy(h.result(), chunk.sha256.begin());
+        };
+        auto reject = [&](const CheckpointChunk& bad, Code expected = Code::CheckpointCorrupt) {
+            auto restored = resume_flutter_queue(*search, allowed, keys, bad, codec, capacity);
+            REQUIRE_FALSE(restored);
+            REQUIRE(restored.error().code == expected);
+        };
+        auto bad = good;
+        bad.bytes[0] ^= 1;
+        reject(bad);
+        hash(bad);
+        reject(bad, Code::CheckpointIncompatible);
+        bad = good;
+        ++bad.shape.front();
+        reject(bad);
+        bad = good;
+        bad.bytes.resize(bad.bytes.size() + 8, 0);
+        ++bad.shape.front();
+        hash(bad);
+        reject(bad);
+        bad = good;
+        bad.bytes.resize(bad.bytes.size() - 8);
+        --bad.shape.front();
+        hash(bad);
+        reject(bad);
+        bad = good;
+        bad.bytes[16] = '-';
+        hash(bad);
+        reject(bad);
+        // version, step (one digit per integer), count, report, branch.
+        REQUIRE(numerator(search->step) < 10);
+        REQUIRE(denominator(search->step) < 10);
+        REQUIRE(good.bytes.at(34) == 0);
+        REQUIRE(good.bytes.at(42) == 2);
+        for (auto offset : {34U, 42U, 50U, 58U, 66U}) {
+            bad = good;
+            bad.bytes[offset] = 42;
+            hash(bad);
+            reject(bad);
+        }
+        bad = good;
+        bad.bytes.at(26) = 255;
+        hash(bad);
+        reject(bad, Code::ResourceExceeded);
+        REQUIRE_FALSE(flutter_queue_chunk(*q, codec, good.bytes.size() - 1));
+        REQUIRE_FALSE(
+            resume_flutter_queue(*search, allowed, keys, good, codec, good.bytes.size() - 1));
+        std::stop_source cancel;
+        cancel.request_stop();
+        REQUIRE_FALSE(flutter_queue_chunk(*q, codec, capacity, cancel.get_token()));
+        REQUIRE_FALSE(resume_flutter_queue(*search, allowed, keys, good, codec, capacity,
+                                           cancel.get_token()));
+        auto& relocated = *search;
+        relocated.source.digest[0] ^= 1;
+        auto moved = keys;
+        moved.front().source = relocated.source.digest;
+        auto rebound = resume_flutter_queue(relocated, allowed, moved, good, codec, capacity);
+        REQUIRE(rebound);
+        REQUIRE(rebound->journal().front().trial.source == relocated.source.digest);
+        REQUIRE_FALSE(resume_flutter_queue(relocated, allowed, keys, good, codec, capacity));
+    }
     SECTION("queue replay rejects a missing or stale spectrum and a changed next trial") {
         auto q = FlutterQueue::make(*search, allowed);
         REQUIRE(q);
