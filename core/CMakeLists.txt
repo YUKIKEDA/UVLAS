@@ -74,6 +74,7 @@ add_library(uvlas_operators STATIC
     io/case_speeds.cpp
     io/flutter_search.cpp
     io/flutter_queue.cpp
+    io/critical_intervals.cpp
     io/branch_metric.cpp
     io/flutter_arnoldi.cpp
     io/flutter_extraction.cpp
@@ -232,6 +233,7 @@ operator_test(endpoint_chunks io/test_endpoint_chunks.cpp)
 operator_test(endpoint_history coupled/test_endpoint_history.cpp)
 operator_test(known_spectrum numeric/test_known_spectrum.cpp)
 operator_test(multiplier_rates numeric/test_multiplier_rates.cpp)
+operator_test(critical_intervals io/test_critical_intervals.cpp)
 operator_test(subspace_angle numeric/test_subspace_angle.cpp)
 operator_test(eigenpair numeric/test_eigenpair.cpp)
 operator_test(verified_comparison numeric/test_verified_comparison.cpp)
