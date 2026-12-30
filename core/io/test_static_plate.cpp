@@ -1,3 +1,4 @@
+#include "io/pg_patch.hpp"
 #include "io/prepare_static_plate.hpp"
 #include "io/static_execution.hpp"
 #include "io/static_numerics.hpp"
@@ -55,6 +56,156 @@ FieldCatalog scan(Text source) {
 constexpr StaticPlateLimits cap{{tokens, 10000, 2048, 1000000, 100000000, 10000000, 10000000, 512},
                                 {tokens, {16384, 100000}, 100000},
                                 1000000};
+PgPatchLimits patch_limits() {
+    return {cap.match,
+            cap.each,
+            1000000,
+            {21, 933, 10000000, 1000000, 2000000000},
+            {16, 1000, 100000000000ULL, 128, 4, uvlas::structure::PgRank::denominator_bytes()},
+            {200, 5000, 5000, 100000, 10000000, 4096, 128}};
+}
+auto patch(const std::string& label, std::uint64_t id = 1) {
+    auto catalog = scan(file(label + ".json"));
+    auto request = read(file(label + ".si"), Envelope::SiRequirements);
+    DocumentBudget budget{500000000};
+    std::optional<PgPatchIssue> issue;
+    auto result = prepare_pg_patch(catalog, request, id, patch_limits(), budget, {}, issue);
+    if (issue && issue->requirements) {
+        const auto& d = *issue->requirements;
+        FAIL(static_cast<int>(d.field)
+             << " " << d.target.value_or(999999) << " " << Text(d.path.get(), d.length));
+    }
+    REQUIRE(issue.has_value() == !result.has_value());
+    return result;
+}
+TEST_CASE("PG Case geometry and eight layers survive the input lifetime", "[CS-02][SH-D05]") {
+    auto result = patch("patch-valid");
+    if (!result)
+        FAIL(result.error().operation.data() << " " << static_cast<int>(result.error().code));
+    const auto& rank = result->rank.data();
+    REQUIRE(result->frame.length == Rational(3, 40));
+    REQUIRE(rank.graph.sweep == Rational(0x1.74b49cf3902d4p-2));
+    REQUIRE(rank.graph.width == Rational(4, 3));
+    REQUIRE(rank.graph.height.size() == 4);
+    REQUIRE(rank.graph.height.at({1, 0}) == Rational(8, 75));
+    REQUIRE(rank.graph.height.at({0, 1}) == Rational(1, 25));
+    REQUIRE(rank.graph.height.at({2, 0}) == Rational(-2, 75));
+    REQUIRE(rank.graph.height.at({1, 1}) == Rational(-1, 300));
+    REQUIRE(rank.domain[2].s == Rational(31, 32));
+    const auto& partition = result->partition.data();
+    REQUIRE(partition.mesh.layers.size() == 8);
+    REQUIRE(partition.mesh.layers[5].upper == Rational(1, 2));
+    REQUIRE(partition.mesh.thickness[0] == Rational(1, 1000));
+    REQUIRE(partition.mesh.nodes == rank.domain);
+    REQUIRE(partition.volumes.size() == 8 * partition.triangles.size());
+    REQUIRE_FALSE(partition.volumes.empty());
+    for (auto name : {"zero", "millimetres"}) {
+        auto flat = patch(name);
+        REQUIRE(flat);
+        REQUIRE(flat->frame.length == 1);
+        REQUIRE(flat->partition.data().mesh.thickness.front() == Rational(1, 50));
+    }
+    auto other = patch("shifted", 81);
+    REQUIRE(other);
+    REQUIRE(other->frame.origin[1] == -3);
+    REQUIRE(other->rank.data().graph.x0 == Rational(-1, 2));
+}
+TEST_CASE("PG Case rejects inconsistent geometry and exhausted stages", "[CS-03][SH-D05]") {
+    for (auto name : {"patch-degree", "patch-duplicate", "patch-index", "patch-frame"}) {
+        CAPTURE(name);
+        auto result = patch(name);
+        REQUIRE_FALSE(result);
+        REQUIRE(result.error().code ==
+                (Text(name) == "patch-frame" ? Code::GeometryInvalid : Code::InvalidInput));
+    }
+    REQUIRE_FALSE(patch("shifted", 1));
+    auto catalog = scan(file("zero.json"));
+    auto request = read(file("zero.si"), Envelope::SiRequirements);
+    std::optional<PgPatchIssue> issue;
+    auto check = [&](const InputDocument& si, PgPatchLimits l, std::stop_token stop = {}) {
+        DocumentBudget budget{500000000};
+        return prepare_pg_patch(catalog, si, 1, l, budget, stop, issue);
+    };
+    auto l = patch_limits();
+    REQUIRE_FALSE(check(read(file("plus.si"), Envelope::SiRequirements), l));
+    REQUIRE(issue->requirements);
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    const auto stopped = check(request, l, cancelled.get_token());
+    REQUIRE_FALSE(stopped);
+    REQUIRE(stopped.error().code == Code::Cancelled);
+    for (unsigned stage = 0; stage < 4; ++stage) {
+        auto small = l;
+        if (stage == 0)
+            small.actions = 0;
+        if (stage == 1)
+            small.dictionary.terms = 0;
+        if (stage == 2)
+            small.rank.actions = 0;
+        if (stage == 3)
+            small.partition.visits = 0;
+        const auto denied = check(request, small);
+        REQUIRE_FALSE(denied);
+        REQUIRE(denied.error().code == Code::ResourceExceeded);
+    }
+    REQUIRE(check(request, l));
+    REQUIRE_FALSE(issue);
+}
+void check_column(unsigned j) {
+    for (unsigned row = 0; row < 23; ++row) {
+        const bool tail = row >= 16;
+        const unsigned i = tail ? row - 16 : row;
+        const auto name = std::string(tail ? "skin-tail-" : "skin-main-") + std::to_string(i) +
+                          "-" + std::to_string(j);
+        CAPTURE(name);
+        auto result = patch(name);
+        if (!result)
+            FAIL(result.error().operation.data() << " " << static_cast<int>(result.error().code));
+        const auto& rank = result->rank.data();
+        // Compare with the stored 92-patch local recovery, plus the A5-04
+        // physical equations at an independent set of interior points.
+        REQUIRE(rank.basis.size() == (j ? 325 : 295));
+        const auto& mesh = result->partition.data().mesh;
+        REQUIRE(mesh.layers.size() == 8);
+        REQUIRE(mesh.thickness.front() == (tail ? Rational(3, 5000) : Rational(1, 1000)));
+        const Rational dy = tail ? Rational(1, 14) : Rational(3, 40);
+        const Rational slope = tail ? Rational(12, 125) : Rational(1, 6);
+        const Rational c = (tail ? Rational(4, 25) : Rational(2, 5)) - dy * i * slope;
+        const Rational shear =
+            tail ? Rational(0x1.665a8349d55e1p-4) : Rational(0x1.74b49cf3902d4p-2);
+        const Rational a0 = c * j / 4;
+        REQUIRE(rank.domain[2].s == 1 - dy * slope / c);
+        for (unsigned k = 1; k < 5; ++k) {
+            const Rational t(k, 5), fraction(5 - k, 5), chord = c - slope * dy * t;
+            const Rational a = chord * (j + fraction) / 4, s = fraction * chord / c;
+            const auto& g = rank.graph;
+            REQUIRE(dy * (g.x0 + g.width * s + g.sweep * t) == shear * dy * t + a - a0);
+            Rational height{};
+            for (const auto& [powers, value] : g.height) {
+                Rational term = value;
+                for (unsigned r = 0; r < powers.first; ++r)
+                    term *= s;
+                for (unsigned r = 0; r < powers.second; ++r)
+                    term *= t;
+                height += term;
+            }
+            REQUIRE(dy * height == (tail ? Rational(0) : Rational(dy * t / 25)) +
+                                       (a * (chord - a) - a0 * (c - a0)) / (tail ? 10 : 5));
+        }
+    }
+}
+TEST_CASE("A5 skin input strip 0", "[.skin-input][CS-02][SH-D05]") {
+    check_column(0);
+}
+TEST_CASE("A5 skin input strip 1", "[.skin-input][CS-02][SH-D05]") {
+    check_column(1);
+}
+TEST_CASE("A5 skin input strip 2", "[.skin-input][CS-02][SH-D05]") {
+    check_column(2);
+}
+TEST_CASE("A5 skin input strip 3", "[.skin-input][CS-02][SH-D05]") {
+    check_column(3);
+}
 auto load(std::string name) {
     CAPTURE(name);
     auto catalog = scan(file(name + ".json"));

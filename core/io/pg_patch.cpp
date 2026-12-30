@@ -1,0 +1,210 @@
+#include "io/pg_patch.hpp"
+
+#include "io/external_detail.hpp"
+
+#include <algorithm>
+#include <limits>
+#include <utility>
+
+namespace uvlas::io {
+namespace {
+using namespace external_detail;
+using namespace structure;
+template <class T>
+T take(numeric::Result<T> x) {
+    if (!x)
+        throw x.error();
+    return std::move(*x);
+}
+struct Local {
+    const FieldCatalog& catalog;
+    const SiRows& rows;
+    PgPatchLimits limits;
+    DocumentBudget& budget;
+    std::stop_token stop;
+    PgPatchIssue& issue;
+    void step(U n = 1) {
+        if (stop.stop_requested())
+            throw Code::Cancelled;
+        admit(limits.actions >= n);
+        limits.actions -= n;
+    }
+    NodeView here(NodeView x) {
+        step();
+        issue.node = x.ordinal();
+        return x;
+    }
+    template <class T>
+    void charge(U count) {
+        admit(budget.charged <= budget.capacity &&
+              count <= (budget.capacity - budget.charged) / sizeof(T));
+        budget.charged += count * sizeof(T);
+    }
+    template <class T>
+    void reserve(std::vector<T>& values, NodeView list) {
+        charge<T>(list.size());
+        admit(list.size() <= values.max_size());
+        values.reserve(list.size());
+    }
+    NodeView find(NodeView list, U id) {
+        for (auto p = list.first(); p; p = p->next())
+            if (identifier(here(*p), "id") == id)
+                return *p;
+        throw Code::InvalidInput;
+    }
+    Rational value(NodeView x) {
+        here(x);
+        // convert() verifies the document and the quantity's matched ordinal.
+        // Budget its entire linear lookup even if this field occurs early.
+        step(rows.rows().size());
+        auto converted = take(catalog.convert(rows, x, limits.quantity, stop));
+        return take(converted.original.materialize(limits.quantity.exact));
+    }
+    PgPoint point(NodeView x) {
+        return {value(at(x, 0)), value(at(x, 1))};
+    }
+    PgTriple triple(NodeView x) {
+        return {value(at(x, 0)), value(at(x, 1)), value(at(x, 2))};
+    }
+    PgFrame frame(NodeView pg) {
+        auto f = field(pg, "frame");
+        PgFrame out{};
+        out.length = value(field(pg, "reference_length"));
+        check(out.length > 0);
+        out.origin = triple(field(f, "origin"));
+        auto& q = out.rotation;
+        for (Size i = 0; i < 3; ++i)
+            q[i] = triple(at(field(f, "rotation"), i));
+        for (Size i = 0; i < 3; ++i) {
+            Rational norm = 0;
+            for (const auto& x : q[i])
+                norm += x * x;
+            const Size j = (i + 1) % 3, k = (i + 2) % 3;
+            if (norm != 1 || q[0][j] * q[1][k] - q[0][k] * q[1][j] != q[2][i])
+                throw Code::GeometryInvalid;
+        }
+        return out;
+    }
+    unsigned degree(NodeView x) {
+        auto d = integer(here(x));
+        check(d >= 0 && d <= 4);
+        return static_cast<unsigned>(d);
+    }
+    Power pair(NodeView x) {
+        return {degree(at(x, 0)), degree(at(x, 1))};
+    }
+    PgGraph graph(NodeView pg) {
+        auto n = integer(here(field(pg, "n")));
+        check(n == 1 || n == 2 || n == 4);
+        PgGraph g{static_cast<unsigned>(n),
+                  value(field(pg, "x0")),
+                  value(field(pg, "width")),
+                  value(field(pg, "skew")),
+                  {}};
+        check(g.width > 0);
+        const auto declared = pair(field(pg, "degree"));
+        auto terms = field(pg, "coefficients");
+        check(terms.size() <= 15);
+        charge<Coefficients::value_type>(terms.size());
+        for (auto t = terms.first(); t; t = t->next()) {
+            const auto p = pair(field(*t, "powers"));
+            check(p.first <= declared.first && p.second <= declared.second &&
+                  p.first + p.second <= 4);
+            check(g.height.emplace(p, value(field(*t, "coefficient"))).second);
+        }
+        // Zero terms are legal and still participate in duplicate detection.
+        std::erase_if(g.height, [](const auto& item) { return item.second == 0; });
+        return g;
+    }
+    std::vector<PgPoint> points(NodeView list) {
+        std::vector<PgPoint> out;
+        reserve(out, list);
+        for (auto vertex = list.first(); vertex; vertex = vertex->next())
+            out.push_back(point(*vertex));
+        return out;
+    }
+    PgMesh mesh(NodeView pg, NodeView shell) {
+        PgMesh m;
+        auto h = field(pg, "thickness"), values = field(h, "values"),
+             triangles = field(h, "triangles");
+        m.nodes = points(field(h, "vertices"));
+        reserve(m.thickness, values);
+        for (auto v = values.first(); v; v = v->next()) {
+            m.thickness.push_back(value(*v));
+            check(m.thickness.back() > 0);
+        }
+        reserve(m.triangles, triangles);
+        for (auto t = triangles.first(); t; t = t->next()) {
+            std::array<Size, 3> vertices{};
+            for (Size i = 0; i < 3; ++i) {
+                const auto index = take(read_index(here(at(*t, i))));
+                check(index >= 0 && static_cast<U>(index) < m.nodes.size());
+                vertices[i] = static_cast<Size>(index);
+            }
+            m.triangles.push_back(vertices);
+        }
+        const auto boundaries = field(pg, "boundaries");
+        reserve(m.boundaries, boundaries);
+        for (auto b = boundaries.first(); b; b = b->next()) {
+            const auto name = tag(here(*b), "name");
+            check(!name.empty() && !name.contains(char{}));
+            const auto line = field(*b, "vertices");
+            supported(line.size() == 2);
+            for (const auto& previous : m.boundaries) {
+                step();
+                check(previous.name != name);
+            }
+            charge<char>(name.size());
+            m.boundaries.push_back({std::string(name), point(at(line, 0)), point(at(line, 1))});
+        }
+        const auto layers = field(shell, "layers");
+        reserve(m.layers, layers);
+        for (auto l = layers.first(); l; l = l->next()) {
+            auto interval = field(*l, "interval");
+            m.layers.push_back(
+                {identifier(here(*l), "id"), value(at(interval, 0)), value(at(interval, 1))});
+        }
+        return m;
+    }
+    PgCasePatch prepare(U id, InputDocument::Identity request) {
+        auto model = field(ExternalAccess::root(catalog), "model");
+        const auto shell = find(field(model, "shells"), id);
+        const auto geometry = identifier(shell, "geometry");
+        const auto pg = find(field(model, "geometry"), geometry);
+        supported(tag(pg) == "pg");
+        auto physical = frame(pg);
+        auto g = graph(pg);
+        auto domain = points(field(pg, "domain"));
+        auto material = mesh(pg, shell);
+        auto rank = [&] {
+            auto d = take(PgDictionary::make(g, limits.dictionary, stop));
+            return take(PgRank::make(d, domain, limits.rank, stop));
+        }();
+        auto partition = take(PgPartition::make(rank, material, limits.partition, stop));
+        step();
+        return {*catalog.identity(), request, id, geometry, std::move(physical), std::move(rank),
+                std::move(partition)};
+    }
+};
+} // namespace
+numeric::Result<PgCasePatch> prepare_pg_patch(const FieldCatalog& catalog,
+                                              const InputDocument& requirements, U shell,
+                                              PgPatchLimits limits, DocumentBudget& budget,
+                                              std::stop_token stop,
+                                              std::optional<PgPatchIssue>& issue) noexcept try {
+    auto& report = issue.emplace();
+    auto rows = take(catalog.match(requirements, limits.match, budget, stop, report.requirements));
+    auto result =
+        Local{catalog, rows, limits, budget, stop, report}.prepare(shell, *requirements.identity());
+    issue.reset();
+    return result;
+} catch (const numeric::Failure& f) {
+    return std::unexpected(f);
+} catch (numeric::Code code) {
+    return std::unexpected(numeric::Failure{code, "pg.case"});
+} catch (const std::bad_alloc&) {
+    return std::unexpected(numeric::Failure{numeric::Code::ResourceExceeded, "pg.case"});
+} catch (...) {
+    return std::unexpected(numeric::Failure{numeric::Code::InvalidInput, "pg.case"});
+}
+} // namespace uvlas::io
