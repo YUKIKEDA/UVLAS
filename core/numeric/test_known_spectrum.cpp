@@ -1,4 +1,5 @@
 #include "numeric/known_spectrum.hpp"
+#include "numeric/mass_mac.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -212,5 +213,63 @@ TEST_CASE("Close oscillatory multipliers around +1 retain both signs and multipl
     REQUIRE(result->diagnostics[0].kind == RootKind::Oscillatory);
     REQUIRE_FALSE(result->diagnostics[0].at_static_boundary);
     rejects({plus, minus}, {value(1), value(1)}, Code::EigenCoverageUnresolved, {1, 1, 0});
+}
+TEST_CASE("Common material mass MAC follows shapes through frequency crossings",
+          "[J1-D08][CS-02]") {
+    using Q = boost::multiprecision::cpp_rational;
+    std::array<WordPair, 2> mass{{{3, 0}, {1, 0}}};
+    Known a{root(1), root(0, 1)}, b{root(1), root(0, -3)};
+    Known x{root(0, -2), root(-6)}, y{root(0, 4), root(-4)};
+    std::array<ModeSamples, 2> from{{{9, a}, {9, b}}}, to{{{9, x}, {9, y}}};
+    auto run = [&](const Q& threshold, SearchLimits cap = limits, std::stop_token token = {}) {
+        return mass_mac_groups(from, to, 9, mass, threshold, cap, token);
+    };
+    SECTION("complex phase, scale and order do not identify the mode") {
+        auto match = run(1);
+        REQUIRE(match);
+        REQUIRE(match->size() == 2);
+        for (const auto& g : *match) {
+            REQUIRE(g.reference.size() == 1);
+            REQUIRE(g.observed.size() == 1);
+            REQUIRE(g.observed[0] == 1 - g.reference[0]);
+        }
+    }
+    SECTION("an ambiguous rotation is a group, not two arbitrary labels") {
+        x = {root(1), root(0)};
+        y = {root(0), root(1)};
+        auto match = run(Q(1, 4));
+        REQUIRE(match);
+        REQUIRE(match->size() == 1);
+        REQUIRE(match->front().reference.size() == 2);
+        REQUIRE(match->front().observed.size() == 2);
+        match = run(Q(1, 4) + Q(1, boost::multiprecision::cpp_int(1) << 100));
+        REQUIRE(match);
+        REQUIRE(match->size() == 2);
+        REQUIRE(match->front().observed.front() == 0);
+        REQUIRE_FALSE(run(Q(4, 5)));
+        mass[0].lo = -0x1p-80;
+        REQUIRE_FALSE(run(Q(3, 4)));
+    }
+    SECTION("reject stale layouts, zero modes, invalid masses and exhaustion") {
+        auto reject = [](const auto& result, Code code) {
+            REQUIRE_FALSE(result);
+            REQUIRE(result.error().code == code);
+        };
+        std::stop_source cancelled;
+        cancelled.request_stop();
+        reject(run(1, limits, cancelled.get_token()), Code::Cancelled);
+        reject(run(1, {2, 9}), Code::ResourceExceeded);
+        reject(run(Q(11, 10)), Code::InvalidInput);
+        to[1].layout = 10;
+        reject(run(1), Code::StaleGeneration);
+        to[1].layout = 9;
+        mass[1].hi = 0;
+        reject(run(1), Code::InvalidInput);
+        mass[1].hi = 1;
+        x = {root(0), root(0)};
+        reject(run(1), Code::EigenCoverageUnresolved);
+        x[0].imag.lo = std::numeric_limits<double>::infinity();
+        reject(run(1), Code::Nonfinite);
+    }
 }
 } // namespace
