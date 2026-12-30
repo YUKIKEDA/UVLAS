@@ -1,6 +1,6 @@
 #include "structure/pg_initial.hpp"
 
-#include "structure/pg_trace_detail.hpp"
+#include "structure/pg_trace_hash.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -226,6 +226,22 @@ numeric::Result<PgInitialIncrement> initial_increment(const PgTransform& transfo
             }
         }
         return out;
+    });
+}
+numeric::Result<PgPatchIncrement> initial_increment(const PgGlobalPatch& patch,
+                                                    const PgInitialField& displacement,
+                                                    const PgInitialField& velocity,
+                                                    PgTraceLimits cap,
+                                                    const std::stop_token& stop) noexcept {
+    return attempt([&] {
+        Work work{cap, stop};
+        const auto id = identity({patch.transform, patch.partition, patch.frame, {}, {}}, work);
+        cap.actions -= work.actions;
+        cap.bytes -= work.bytes;
+        auto result = initial_increment(patch.transform, displacement, velocity, cap, stop);
+        if (!result)
+            throw result.error();
+        return PgPatchIncrement{patch.physical, id, std::move(*result)};
     });
 }
 } // namespace uvlas::structure

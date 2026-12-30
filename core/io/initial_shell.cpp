@@ -100,7 +100,7 @@ struct Reader {
         }
         return cells;
     }
-    PgInitialIncrement run(U shell, const PgTransform& transform) {
+    std::vector<PgPatchIncrement> run(std::span<const PgGlobalPatch> patches) {
         tick();
         const auto root = ExternalAccess::root(catalog);
         const auto input = field(field(root, "resources"), "input");
@@ -119,32 +119,54 @@ struct Reader {
         supported(tag(initial) == "equilibrium");
         const auto change = here(field(initial, "perturbation"));
         supported(tag(change) == "physical");
-        std::optional<NodeView> selected;
-        for (auto item = array(change, "shells").first(); item; item = item->next()) {
-            if (identifier(here(*item), "shell") == shell) {
-                check(!selected);
-                selected = *item;
-            }
+        const auto shells = here(array(change, "shells"));
+        check(shells.size() == patches.size());
+        struct Entry {
+            U id;
+            NodeView source;
+            bool used;
+        };
+        std::vector<Entry> index_by_id;
+        reserve(index_by_id, shells.size());
+        for (auto item = shells.first(); item; item = item->next())
+            index_by_id.push_back({identifier(here(*item), "shell"), *item, false});
+        auto less = [&](U x, U y) {
+            tick();
+            return x < y;
+        };
+        std::ranges::sort(index_by_id, less, &Entry::id);
+        std::vector<PgPatchIncrement> result;
+        reserve(result, patches.size());
+        for (const auto& patch : patches) {
+            const auto entry =
+                std::ranges::lower_bound(index_by_id, patch.physical, less, &Entry::id);
+            check(entry != index_by_id.end() && entry->id == patch.physical && !entry->used);
+            entry->used = true;
+            const auto selected = here(entry->source);
+            auto d = full(field(selected, "displacement"), dimension("L"));
+            auto v = full(field(selected, "velocity"), dimension("L/T"));
+            here(selected);
+            const auto n = patch.transform.basis().selected.size();
+            admit(budget.charged <= budget.capacity &&
+                  n <= (budget.capacity - budget.charged) / 2 / sizeof(PgTriple));
+            budget.charged += 2 * n * sizeof(PgTriple);
+            auto item = initial_increment(patch, d, v, limits.coefficients, stop);
+            if (!item)
+                throw item.error();
+            result.push_back(std::move(*item));
         }
-        check(selected.has_value());
-        auto d = full(field(*selected, "displacement"), dimension("L"));
-        auto v = full(field(*selected, "velocity"), dimension("L/T"));
-        here(*selected);
-        auto result = initial_increment(transform, d, v, limits.coefficients, stop);
-        if (!result)
-            throw result.error();
         node.reset();
-        return std::move(*result);
+        return result;
     }
 };
 } // namespace
-numeric::Result<structure::PgInitialIncrement>
-read_initial_shell(const FieldCatalog& catalog, const SiRows& rows, U shell,
-                   const structure::PgTransform& transform, InitialShellLimits limits,
-                   DocumentBudget& budget, std::optional<std::int64_t>& node,
-                   const std::stop_token& stop) noexcept try {
+numeric::Result<std::vector<structure::PgPatchIncrement>>
+read_initial_shells(const FieldCatalog& catalog, const SiRows& rows,
+                    std::span<const structure::PgGlobalPatch> patches, InitialShellLimits limits,
+                    DocumentBudget& budget, std::optional<std::int64_t>& node,
+                    const std::stop_token& stop) noexcept try {
     node.reset();
-    return Reader{catalog, rows, limits, budget, node, stop, 0, 0}.run(shell, transform);
+    return Reader{catalog, rows, limits, budget, node, stop, 0, 0}.run(patches);
 } catch (const numeric::Failure& e) {
     return std::unexpected(e);
 } catch (numeric::Code code) {

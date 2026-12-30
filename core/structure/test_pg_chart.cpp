@@ -1,4 +1,5 @@
 #include "structure/pg_chart.hpp"
+#include "structure/pg_initial.hpp"
 #include "structure/pg_test_patch.hpp"
 
 #include <tuple>
@@ -312,5 +313,113 @@ TEST_CASE("PG chart checks factor bounds and cancellation without consuming inpu
     const auto retry = prepare(exact);
     REQUIRE(retry);
     REQUIRE(retry->data().id == d.id);
+}
+TEST_CASE("Initial PG increments preserve every joint and fixed support without projection",
+          "[pg][FD-08][SH-D05][SH-D06]") {
+    const auto chart = PgSparseChart::prepare(cycle(), limits);
+    REQUIRE(chart);
+    const auto& d = chart->data();
+    const auto& g = chart->equations().data();
+    const auto a = patch(false), b = patch(true);
+    const Patches patches{block(42, b), block(77, a), block(9, b), block(1, a)};
+    const auto r = coordinates(d.free_columns.size());
+    auto u = r;
+    for (auto& x : u)
+        x[2] *= -3;
+    const auto q = chart->position({d.id, r}, budget);
+    const auto v = chart->tangent({d.id, u}, budget);
+    REQUIRE(q);
+    REQUIRE(v);
+    std::vector<PgPatchIncrement> changes;
+    PgPolynomialField shift;
+    shift.r.push_back({{0, 0}, {1, 0, 0}});
+    for (const auto& p : patches) {
+        PgPolynomialField field;
+        // Both sides vanish at the common edge, including the fixed trace.
+        field.r.push_back({{1, 0}, {0, 1, 0}});
+        if (p.physical == 77 || p.physical == 1)
+            field.r.push_back({{0, 0}, {0, -1, 0}});
+        auto change = initial_increment(p, field, field, budget);
+        REQUIRE(change);
+        changes.push_back(std::move(*change));
+    }
+    auto build = [&](const auto& fields, PgTraceLimits cap = budget, std::stop_token stop = {}) {
+        return initial_on_chart(*chart, {d.id, r}, {d.id, u}, fields, cap, stop);
+    };
+    const auto out = build(changes);
+    REQUIRE(out);
+    REQUIRE(out->position != *q);
+    REQUIRE(out->velocity != *v);
+    REQUIRE(out->free_position == free_part(d, out->position));
+    REQUIRE(out->free_velocity == free_part(d, out->velocity));
+    for (std::size_t i = 0; i < changes.size(); ++i) {
+        const auto& segment = g.blocks[i];
+        for (unsigned j = 0; j < segment.columns; ++j) {
+            const auto k = segment.offset + j;
+            for (unsigned axis = 0; axis < 3; ++axis) {
+                REQUIRE(out->position[k][axis] - q->at(k)[axis] ==
+                        changes[i].field.displacement[j][axis]);
+                REQUIRE(out->velocity[k][axis] - v->at(k)[axis] ==
+                        changes[i].field.velocity[j][axis]);
+            }
+        }
+    }
+    all_zero(chart->equations().residual({g.id, out->position}, budget));
+    all_zero(chart->equations().apply({g.id, out->velocity}, budget));
+    auto reject = [](const auto& result, Code expected) {
+        REQUIRE_FALSE(result);
+        REQUIRE(result.error().code == expected);
+    };
+    auto bad = changes;
+    bad.pop_back();
+    reject(build(bad), Code::InvalidInput);
+    bad = changes;
+    bad[0] = bad[2];
+    reject(build(bad), Code::InvalidInput);
+    bad = changes;
+    bad[0].basis[0] ^= 1;
+    reject(build(bad), Code::StaleGeneration);
+    reject(initial_on_chart(*chart, {g.id, r}, {d.id, u}, changes, budget), Code::StaleGeneration);
+    bad = changes;
+    const auto col = d.pivots.front().column;
+    for (std::size_t j = 0; j < g.blocks.size(); ++j) {
+        const auto& p = g.blocks[j];
+        if (col >= p.offset && col - p.offset < p.columns)
+            bad[j].field.velocity[col - p.offset][0] +=
+                Q(1, boost::multiprecision::cpp_int(1) << 200);
+    }
+    const auto drift = build(bad);
+    reject(drift, Code::InvalidInput);
+    REQUIRE(std::string_view(drift.error().operation.data()) == "initial.velocity");
+    bad.clear();
+    for (const auto& p : patches) {
+        auto item = initial_increment(p, shift, PgPolynomialField{}, budget);
+        REQUIRE(item);
+        bad.push_back(std::move(*item));
+    }
+    auto check_error = [&](bool joint) {
+        const auto mismatch = build(bad);
+        reject(mismatch, Code::InvalidInput);
+        const auto& e = mismatch.error();
+        REQUIRE(std::string_view(e.operation.data()) == "initial.position");
+        REQUIRE(e.id);
+        REQUIRE(e.component);
+        const auto& row = g.original.at(static_cast<std::size_t>(*e.component));
+        REQUIRE(row.physical == e.id->value);
+        REQUIRE(row.right.has_value() == joint);
+    };
+    check_error(false);
+    bad[0] = changes[0];
+    check_error(true);
+    auto small = budget;
+    small.bytes = 1;
+    reject(build(changes, small), Code::ResourceExceeded);
+    std::stop_source stop;
+    stop.request_stop();
+    reject(build(changes, budget, stop.get_token()), Code::Cancelled);
+    const auto retry = build(changes);
+    REQUIRE(retry);
+    REQUIRE(retry->position == out->position);
+    REQUIRE(retry->velocity == out->velocity);
 }
 } // namespace

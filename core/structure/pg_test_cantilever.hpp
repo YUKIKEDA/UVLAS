@@ -28,7 +28,7 @@ struct Plate {
     PgValues reference;
     std::vector<Q> translation;
     [[nodiscard]] PlateTrial trial() const {
-        return {chart, {87, t, p, frame}, {12, 0}};
+        return {chart, {chart.equations().data().blocks.at(0).physical, t, p, frame}, {12, 0}};
     }
     [[nodiscard]] PgValues free(const PgValues& x) const {
         PgValues out;
@@ -52,7 +52,7 @@ struct Plate {
             v[x.column][axis] += scale * x.weight;
     }
 };
-inline Plate make_plate(const Q& h, bool split_tip = false) {
+inline Plate make_plate(const Q& h, bool split_tip = false, std::uint64_t physical = 87) {
     const auto dictionary =
         take(PgDictionary::make({1, 0, 1, 0, {}}, {21, 933, 10'000'000, 1'000'000, 2'000'000'000}));
     const std::array<PgPoint, 4> square{{{0, 0}, {1, 0}, {1, 1}, {0, 1}}};
@@ -85,7 +85,7 @@ inline Plate make_plate(const Q& h, bool split_tip = false) {
     REQUIRE(chain.size() == 2);
     const auto support = take(PgTrace::make({t, p, f, chain, {}}, nullptr, nullptr, cap));
     constexpr PgChartLimits chart_limits{cap, 1, 1, 1024, 1024, 1000000};
-    auto g = take(PgGlobalConstraints::prepare(std::array{PgGlobalPatch{87, t, p, f}},
+    auto g = take(PgGlobalConstraints::prepare(std::array{PgGlobalPatch{physical, t, p, f}},
                                                std::array{PgConstraintSource{38, support, 0, {}}},
                                                chart_limits));
     auto chart = take(PgSparseChart::prepare(std::move(g), chart_limits));

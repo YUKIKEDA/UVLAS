@@ -1,4 +1,5 @@
 #include "structure/pg_chart_detail.hpp"
+#include "structure/pg_initial.hpp"
 
 #include <chrono>
 #include <numeric>
@@ -177,6 +178,64 @@ PgValues solve(const PgGlobalData& g, const PgChartData& d, Mode mode, const PgC
     return q;
 }
 } // namespace
+numeric::Result<PgFixedInitial> initial_on_chart(const PgSparseChart& chart, PgChartInput position,
+                                                 PgChartInput velocity,
+                                                 std::span<const PgPatchIncrement> increments,
+                                                 PgTraceLimits cap,
+                                                 const std::stop_token& stop) noexcept {
+    return attempt([&] {
+        Work work{cap, stop};
+        const auto& g = chart.equations().data();
+        const auto& d = chart.data();
+        check(g, work);
+        if (increments.size() != g.blocks.size())
+            throw Code::InvalidInput;
+        for (std::size_t i = 0; i < increments.size(); ++i) {
+            const auto& block = g.blocks[i];
+            const auto& item = increments[i];
+            if (item.physical != block.physical)
+                throw Code::InvalidInput;
+            validate({item.basis, item.field.displacement}, block.basis, block.columns, work);
+            validate({item.basis, item.field.velocity}, block.basis, block.columns, work);
+        }
+        auto q = solve(g, d, Mode::Fixed, &position, nullptr, work);
+        auto v = solve(g, d, Mode::Homogeneous, &velocity, nullptr, work);
+        for (std::size_t i = 0; i < increments.size(); ++i) {
+            const auto& block = g.blocks[i];
+            const auto& field = increments[i].field;
+            for (unsigned j = 0; j < block.columns; ++j) {
+                add(q[block.offset + j], field.displacement[j], 1, work);
+                add(v[block.offset + j], field.velocity[j], 1, work);
+            }
+        }
+        // Check the supplied dependent components before extracting free
+        // coordinates. Solving again from just the free entries would hide errors.
+        for (std::size_t i = 0; i < g.original.size(); ++i) {
+            const auto& row = g.original[i];
+            const bool bad_position = product(g, i, q, work) != row.row.rhs;
+            if (bad_position || product(g, i, v, work) != PgTriple{}) {
+                Failure failure(Code::InvalidInput,
+                                bad_position ? "initial.position" : "initial.velocity");
+                failure.id = numeric::PhysicalId{row.physical};
+                failure.component = static_cast<numeric::Index>(i);
+                throw failure;
+            }
+        }
+        auto extract = [&](const PgValues& x) {
+            storage<PgTriple>(work, d.free_columns.size(), 3);
+            PgValues result;
+            result.reserve(d.free_columns.size());
+            for (auto j : d.free_columns) {
+                work.charge();
+                result.push_back(x[j]);
+            }
+            return result;
+        };
+        auto r = extract(q), u = extract(v);
+        work.charge(0);
+        return PgFixedInitial{d.id, std::move(q), std::move(v), std::move(r), std::move(u)};
+    });
+}
 numeric::Result<PgSparseChart> PgSparseChart::prepare(PgGlobalConstraints&& input,
                                                       PgChartLimits limits,
                                                       const std::stop_token& stop) noexcept {
