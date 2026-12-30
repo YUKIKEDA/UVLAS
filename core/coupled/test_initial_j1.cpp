@@ -325,7 +325,7 @@ TEST_CASE("Prescribed material startup retains all rows through restart",
     REQUIRE_FALSE(empty);
     REQUIRE(empty.error().code == Code::CheckpointIncompatible);
     auto wrong = *source;
-    wrong.equilibrium.conditions.transport[1] += width;
+    std::get<j1::Equilibrium>(wrong.equilibrium).conditions.transport[1] += width;
     auto incompatible = j1::restore_material_history(model, init, wrong, initial, history.start);
     REQUIRE_FALSE(incompatible);
     REQUIRE(incompatible.error().code == Code::StaleGeneration);
@@ -538,7 +538,7 @@ TEST_CASE("Free material startup carries the steady induced transport",
         wake.push_back({{i}, pts[i].current});
     const Q v(2, 10000000000LL);
     const auto eq = take(j1::solve_free(model.plate.trial, f.structure.position, a, wake,
-                                        {{2, 2, 2}, {v, v, v}}, cfg));
+                                        {{2, 2, 2}, {v, v, v}, {1, 1, 1}}, cfg));
     const auto increments = std::array{take(
         initial_increment(model.plate.trial.patch, PgPolynomialField{}, PgPolynomialField{}, cap))};
     model.grid.key.trial = a.key.trial + 1;

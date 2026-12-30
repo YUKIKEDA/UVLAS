@@ -19,6 +19,29 @@ struct Equilibrium {
     TransientPoint point;
     std::shared_ptr<const Factorization> factor;
 };
+double search_residual(const structure::Rational& center, const structure::Rational& radius,
+                       double scale, double linear_fraction) {
+    using Q = structure::Rational;
+    using numeric::Code;
+    using numeric::Failure;
+    const Q bound = abs(center);
+    double value = bound.convert_to<double>();
+    if (!std::isfinite(value))
+        throw Code::PrecisionUnresolved;
+    if (Q(value) < bound)
+        value = std::nextafter(value, std::numeric_limits<double>::infinity());
+    if (!std::isfinite(value))
+        throw Code::PrecisionUnresolved;
+    const Q budget = Q(scale) * Q(linear_fraction) / 2;
+    if (radius > budget)
+        throw Failure(Code::PrecisionUnresolved, "j1.dynamic.width");
+    // Match the stopping comparison in gmres, including its division rounding.
+    // Far from convergence a large RHS can lose more than the absolute
+    // tolerance in conversion alone. Never use it as a converged residual.
+    if (value / scale <= linear_fraction / 2 && radius + abs(Q(value) - bound) > budget)
+        throw Failure(Code::PrecisionUnresolved, "j1.dynamic.width");
+    return center < 0 ? -value : value;
+}
 } // namespace step_detail
 namespace {
 using namespace structure;
@@ -113,6 +136,7 @@ struct System {
     std::vector<Q> residual, width;
     Vector scales;
     Q merit{};
+    bool zero_balanced = true;
     void append(const Q& value, const Q& radius, double scale) {
         residual.push_back(value);
         width.push_back(radius);
@@ -125,9 +149,18 @@ System collect(const TransientAction& a, const TransientControls& c, bool tangen
     System out;
     const auto& f = (tangent ? a.structure.derivative : a.structure.value).balance.dual.free_force;
     const auto& w = tangent ? a.derivative_width : a.reduced_width;
+    // The Case sets a positive original-force width budget in N. It
+    // supplies a search scale only, never an acceptance allowance.
+    const auto force =
+        c.force_tolerance == 0 ? c.endpoint.value.original.convert_to<double>() : c.force_tolerance;
+    if (!std::isfinite(force) || force <= 0)
+        throw Code::PrecisionUnresolved;
     for (std::size_t i = 0; i < f.size(); ++i)
-        for (unsigned k = 0; k < 3; ++k)
-            out.append(f[i][k], w.at(i)[k], c.force_tolerance);
+        for (unsigned k = 0; k < 3; ++k) {
+            out.append(f[i][k], w.at(i)[k], force);
+            if (c.force_tolerance == 0)
+                out.zero_balanced &= f[i][k] == 0 && w.at(i)[k] == 0;
+        }
     const auto rows = a.candidate->wake()->rows();
     const auto& g = c.endpoint.flow.growth;
     for (std::size_t i = 0; i < rows.size(); ++i) {
@@ -135,11 +168,16 @@ System collect(const TransientAction& a, const TransientControls& c, bool tangen
         if (tangent && a.flow.transport.at(i).id != row.id)
             throw Code::StaleGeneration;
         const auto& components = tangent ? a.flow.transport[i].residual : row.residual;
-        const double tolerance =
-            row.stencil != aero::detail::Stencil::Bdf2 ? g.birth_tolerance : g.history_tolerance;
-        for (const auto& z : components) {
-            const auto [value, radius] = grid::read(z);
-            out.append(value, radius, tolerance);
+        for (unsigned k = 0; k < 3; ++k) {
+            const auto [value, radius] = grid::read(components[k]);
+            const auto tolerance = g.tolerance(row.stencil, k);
+            // Only the linear search needs a positive divisor. The original
+            // interval must still pass WakeGrowth's componentwise zero gate.
+            const auto cap = row.stencil == aero::detail::Stencil::Bdf2 ? g.history_tolerance
+                                                                        : g.birth_tolerance;
+            out.append(value, radius, tolerance > 0 ? tolerance : cap);
+            if (tolerance == 0)
+                out.zero_balanced &= value == 0 && radius == 0;
         }
     }
     return out;
@@ -151,6 +189,7 @@ struct Linear final : numeric::KrylovOperator {
     Rows rows;
     TransientPoint& point;
     std::shared_ptr<const step_detail::Factorization> factorization;
+    const step_detail::MappedHistory* history;
     // Fixed structural right preconditioner for this Newton point only.
     // M acts independently in the three Cartesian components. Apply three
     // distinct scalar columns per pass and retain all K couplings. The
@@ -210,13 +249,15 @@ struct Linear final : numeric::KrylovOperator {
         factorization = std::move(prepared);
     }
     Linear(const Problem& problem, const State& state, const System& system, Rows r,
-           TransientPoint& local, std::shared_ptr<const step_detail::Factorization> retained = {})
+           TransientPoint& local, std::shared_ptr<const step_detail::Factorization> retained = {},
+           const step_detail::MappedHistory* variation = nullptr)
         : p(problem),
           y(state),
           base(system),
           rows(r),
           point(local),
-          factorization(std::move(retained)) {
+          factorization(std::move(retained)),
+          history(variation) {
         if (!factorization)
             factor();
     }
@@ -250,26 +291,23 @@ struct Linear final : numeric::KrylovOperator {
             System d;
             if (std::ranges::any_of(high, [](double v) { return v != 0; }) ||
                 std::ranges::any_of(low, [](double v) { return v != 0; }))
-                d = collect(p.evaluate(y, point, high, low), p.c, true);
+                d = collect(p.evaluate(y, point, high, low, history), p.c, true);
             Vector z;
             for (std::size_t i = 0; i < base.residual.size(); ++i) {
                 Q v = -base.residual[i], radius = base.width[i];
                 if (!d.residual.empty()) {
-                    v -= d.residual.at(i);
-                    radius += d.width.at(i);
+                    // The history term is already present in the combined
+                    // original action. Only Newton corrections use F + J dx.
+                    if (history) {
+                        v = -d.residual.at(i);
+                        radius = d.width.at(i);
+                    } else {
+                        v -= d.residual.at(i);
+                        radius += d.width.at(i);
+                    }
                 }
-                // Do not inject enclosure widths into the Arnoldi basis.
-                // Reserve half of each linear tolerance for propagation and conversion.
-                const Q bound = abs(v);
-                double value = bound.convert_to<double>();
-                if (!std::isfinite(value))
-                    throw Code::PrecisionUnresolved;
-                if (Q(value) < bound)
-                    value = std::nextafter(value, std::numeric_limits<double>::infinity());
-                if (2 * (radius + abs(Q(value) - bound)) >
-                    Q(base.scales[i]) * Q(p.c.linear_fraction))
-                    throw Failure(Code::PrecisionUnresolved, "j1.dynamic.width");
-                z.push_back(v < 0 ? -value : value);
+                z.push_back(
+                    step_detail::search_residual(v, radius, base.scales[i], p.c.linear_fraction));
             }
             return z;
         });
@@ -286,8 +324,9 @@ numeric::Result<TransientStep> solve_transient(const TransientModel& m, const Tr
         Work work{c.endpoint.plate.integration, stop};
         work.check(m.plate.step);
         const auto& g = c.endpoint.flow.growth;
-        for (double t :
-             {c.force_tolerance, c.linear_fraction, g.birth_tolerance, g.history_tolerance})
+        if (!std::isfinite(c.force_tolerance) || c.force_tolerance < 0)
+            throw Code::InvalidInput;
+        for (double t : {c.linear_fraction, g.birth_tolerance, g.history_tolerance})
             if (!std::isfinite(t) || t <= 0)
                 throw Code::InvalidInput;
         if (!seed.parent || m.plate.step <= 0 || c.linear_fraction >= 1 || !c.iterations ||
@@ -320,7 +359,8 @@ numeric::Result<TransientStep> solve_transient(const TransientModel& m, const Tr
         auto key = y.key;
         std::vector<double> fractions;
         std::uint64_t products = 0;
-        while (system.merit > 1 || !a.candidate->wake()->transport_converged()) {
+        while (!system.zero_balanced || system.merit > 1 ||
+               !a.candidate->wake()->transport_converged()) {
             if (fractions.size() >= c.iterations)
                 throw Failure(Code::NonlinearUnconverged, "j1.iterations");
             if (execution) {
@@ -539,8 +579,9 @@ apply_linearization(const TransientModel& m, const TransientInput& x, const Step
         work.check(m.plate.step);
         work.check(x.time);
         const auto& g = c.endpoint.flow.growth;
-        for (double t :
-             {c.force_tolerance, c.linear_fraction, g.birth_tolerance, g.history_tolerance})
+        if (!std::isfinite(c.force_tolerance) || c.force_tolerance < 0)
+            throw Code::InvalidInput;
+        for (double t : {c.linear_fraction, g.birth_tolerance, g.history_tolerance})
             if (!std::isfinite(t) || t <= 0)
                 throw Code::InvalidInput;
         if (m.plate.step <= 0 || c.linear_fraction >= 1 ||
@@ -601,7 +642,9 @@ apply_linearization(const TransientModel& m, const TransientInput& x, const Step
         // Evaluating the source verifies all saved structural inputs before
         // consulting the factor. Only the history variation changes.
         const auto source = problem.evaluate(y, local, {}, {}, &history);
-        if (!source.candidate->wake()->transport_converged() || collect(source, c, false).merit > 1)
+        const auto original = collect(source, c, false);
+        if (!source.candidate->wake()->transport_converged() || !original.zero_balanced ||
+            original.merit > 1)
             throw Failure(Code::NonlinearUnconverged, "j1.step.base");
         if (window)
             verify_fixed_point(source, work);
@@ -610,12 +653,13 @@ apply_linearization(const TransientModel& m, const TransientInput& x, const Step
         for (const auto& row : rows)
             y.x.push_back({row.id, row.position});
         const auto rhs = collect(source, c, true);
-        const Linear op(problem, y, rhs, rows, local, retained ? retained->factor : nullptr);
+        const Linear op(problem, y, rhs, rows, local, retained ? retained->factor : nullptr,
+                        &history);
         const auto solution =
             take(numeric::gmres(op, rhs.scales, c.linear_fraction / 2, c.linear, stop));
         auto action = problem.evaluate(y, local, solution.value, solution.low, &history);
         const auto residual = collect(action, c, true);
-        if (residual.merit > Q(c.linear_fraction) ||
+        if (!residual.zero_balanced || residual.merit > Q(c.linear_fraction) ||
             std::ranges::any_of(action.structure.derivative.kinematic,
                                 [](const auto& row) { return row != PgTriple{}; }))
             throw Failure(Code::LinearUnconverged, "j1.step.original");

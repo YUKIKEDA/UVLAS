@@ -239,8 +239,11 @@ numeric::Result<Fingerprints> j1_fingerprints(const J1RunView& run, PgTraceLimit
             f.scalar(recover.force);
             f.scalar(recover.acceleration_gap);
         });
+        const bool by_axis = initial.transient.flow.growth.transport ||
+                             solve.endpoint.flow.growth.transport ||
+                             recover.transient.flow.growth.transport;
         ids[5] = group(
-            work, Group::Precision, "j1-retained-v1",
+            work, Group::Precision, by_axis ? "j1-retained-v2" : "j1-retained-v1",
             [&](Fields& f) {
                 const auto& s = initial.scales;
                 for (auto x : {s.force, s.flow_rate, s.acceleration, s.flow, s.length, s.velocity})
@@ -248,6 +251,18 @@ numeric::Result<Fingerprints> j1_fingerprints(const J1RunView& run, PgTraceLimit
                 f.precision(initial.transient);
                 f.precision(solve.endpoint);
                 f.precision(recover.transient);
+                if (by_axis)
+                    for (const auto* t :
+                         {&initial.transient, &solve.endpoint, &recover.transient}) {
+                        const auto& allowance = t->flow.growth.transport;
+                        f.word(allowance ? 1 : 0);
+                        if (allowance)
+                            for (const auto* axis : {&allowance->trapezoid, &allowance->bdf2})
+                                for (double x : *axis) {
+                                    require(x >= 0);
+                                    f.real(x);
+                                }
+                    }
             },
             run.requirements);
         ids[6] = group(work, Group::Version, "j1-endpoint-v4", [&](Fields& f) {
@@ -255,7 +270,10 @@ numeric::Result<Fingerprints> j1_fingerprints(const J1RunView& run, PgTraceLimit
             f.frame("PG-BDF2/1");
             f.frame(run.replay.material ? "UVWAKE1/2" : "UVWAKE1/1");
             f.frame(run.replay.material ? "J1-MATL/1" : "J1-INIT/1");
-            f.frame(run.replay.material ? "J1-ENDP/2" : "J1-ENDP/1");
+            if (recover.transient.flow.growth.transport)
+                f.frame(run.replay.material ? "J1-ENDP/4" : "J1-ENDP/3");
+            else
+                f.frame(run.replay.material ? "J1-ENDP/2" : "J1-ENDP/1");
             f.frame("j1-output/1");
             f.frame("j1-stencil/1");
             f.frame("resume-budget-v1");

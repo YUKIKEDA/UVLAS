@@ -268,4 +268,53 @@ ResultSet largest_magnitude(const ScaledAction& op, const ArnoldiRequest& r, Arn
         return reject(Code::FactorizationFailed);
     }
 }
+Result<PairCheck> check_right_ritz(const PhysicalAction& op, const ArnoldiCandidates& batch,
+                                   std::size_t index, std::span<const double> diagonal,
+                                   double multiplier, PairAccuracy accuracy, PairLimits limits,
+                                   ActionQuota& quota, const std::stop_token& stop) noexcept try {
+    if (stop.stop_requested())
+        throw Code::Cancelled;
+    if (batch.stamp != op.stamp())
+        throw Code::StaleGeneration;
+    if (index >= batch.candidates.size())
+        throw Code::InvalidInput;
+    const auto& item = batch.candidates[index];
+    const auto n = item.vector.size();
+    if (n == 0 || op.order() != n || diagonal.size() != n)
+        throw Code::InvalidInput;
+    if (n > limits.order || n > limits.bytes / sizeof(Multiplier))
+        throw Code::ResourceExceeded;
+    limits.bytes -= n * sizeof(Multiplier);
+    const auto restore = [](Complex value, double scale) {
+        if (!(scale > 0) || !std::isfinite(scale))
+            throw Code::InvalidInput;
+        const auto real = two_product(value.real(), scale);
+        if (!real)
+            throw real.error();
+        const auto imag = two_product(value.imag(), scale);
+        if (!imag)
+            throw imag.error();
+        return Multiplier{*real, *imag};
+    };
+    const auto lambda = restore(item.value, multiplier);
+    std::vector<Multiplier> phi;
+    phi.reserve(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        if (stop.stop_requested())
+            throw Code::Cancelled;
+        phi.push_back(restore(item.vector[i], diagonal[i]));
+    }
+    return check_eigenpair(op, {batch.stamp, PairSide::Right, lambda, phi, diagonal, multiplier},
+                           accuracy, limits, quota, stop);
+} catch (const Failure& f) {
+    return std::unexpected(f);
+} catch (Code c) {
+    return std::unexpected(Failure(c, "ritz.restore"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "ritz.storage"));
+} catch (const std::length_error&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "ritz.size"));
+} catch (...) {
+    return std::unexpected(Failure(Code::PrecisionUnresolved, "ritz.restore"));
+}
 } // namespace uvlas::numeric

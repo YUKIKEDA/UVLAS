@@ -3,9 +3,11 @@
 #include "app/catalog.hpp"
 #include "app/static_output.hpp"
 #include "io/external_detail.hpp"
+#include "io/flutter_search.hpp"
 #include "io/prescribed_checkpoint.hpp"
 #include "io/static_files.hpp"
 #include "io/traction_execution.hpp"
+#include "io/transport_policy.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -47,6 +49,16 @@ constexpr io::StaticFileLimits files{
     {2 * source_bytes, 2 * (source_bytes + 1), 2 * (source_bytes + 1), 2 * source_bytes},
     256 * 1024};
 
+// Validate the search contract before attempting any output. The PG model,
+// eigen policy and physical coverage are separate gates.
+std::unexpected<numeric::Failure> flutter(const io::CheckedCase& source,
+                                          const std::filesystem::path& si,
+                                          const std::stop_token& stop) noexcept {
+    auto search = io::prepare_flutter_search(source, si, files, stop);
+    if (!search)
+        return std::unexpected(search.error());
+    return std::unexpected(numeric::Failure(numeric::Code::Unsupported, "flutter.solver"));
+}
 numeric::Result<void> certify(const io::PreparedStaticPlate& model,
                               const io::StaticNumerics& policy,
                               const std::stop_token& stop) noexcept {
@@ -69,6 +81,8 @@ numeric::Result<void> prepare(const io::CheckedCase& source, const std::filesyst
                               const std::stop_token& stop) noexcept try {
     using namespace io::schema_detail;
     const auto analysis = field(ExternalAccess::root(source.input().catalog()), "analysis");
+    if (tag(analysis) == "flutter")
+        return flutter(source, si, stop);
     if (tag(analysis) == "static" && tag(analysis, "physics") == "structural") {
         auto model = io::prepare_traction_files(source, si, files, stop);
         if (!model)
@@ -221,11 +235,14 @@ integrate(const io::CheckedCase& checked, const std::filesystem::path* resume,
     const auto flow = lower(scales.aero->aero_residual);
     const auto h = lower(requested);
     const io::Rational radius = io::Rational(force) / 10000000000LL;
+    const auto transport = io::material_transport(*policy, requested);
+    if (!transport)
+        return fail(transport.error());
     const coupled::j1::InitialLimits initial{
         {{exact, exact, std::min(20U, policy->maximum_subdivisions)},
          {steady.reference, steady.bytes, steady.actions, steady.conversion, steady.contact},
-         {{1000000, steady.contact, cfg.solver.tangent.induction, 1e-18, 1e-18, 1e-18, 1e-12,
-           1e-12},
+         {{1000000, steady.contact, cfg.solver.tangent.induction, 1e-18, 1e-18, 1e-18, 1e-12, 1e-12,
+           *transport},
           2000,
           10000000,
           1e-12,
@@ -239,15 +256,18 @@ integrate(const io::CheckedCase& checked, const std::filesystem::path* resume,
         exact};
     const io::Rational tolerance = policy->absolute * io::Rational(force);
     coupled::j1::AdvanceLimits controls{
-        {initial.transient, {64ULL << 20}, lower(tolerance), .25, 30, 12},
+        {initial.transient, {64ULL << 20}, tolerance == 0 ? 0. : lower(tolerance), .25, 30, 12},
         4096,
         exact,
         io::Rational(speed) / 1000};
     controls.solve.endpoint.projection = exact;
     controls.solve.endpoint.projection->bytes = 24ULL << 30;
     controls.solve.endpoint.plate.integration.bytes = 24ULL << 30;
-    const io::Rational allowance = io::Rational(controls.solve.force_tolerance) *
-                                   io::Rational(controls.solve.linear_fraction) / 8;
+    // A zero physical allowance still needs a positive search budget
+    // for derivatives. The primal force and its interval are checked
+    // separately against the exact zero bound in the Newton solve.
+    const auto search = tolerance == 0 ? radius : io::Rational(controls.solve.force_tolerance);
+    const io::Rational allowance = search * io::Rational(controls.solve.linear_fraction) / 8;
     controls.solve.endpoint.value.reduced = allowance;
     controls.solve.endpoint.derivative.reduced = allowance;
     Samples samples(*prepared, cfg.observations, stop, static_cast<std::uint64_t>(cadence));
@@ -317,6 +337,8 @@ numeric::Result<std::string> run_static(const io::CheckedCase& checked,
                            io::schema_detail::tag(analysis, "physics") == "coupled";
     if (resume && !transient)
         return std::unexpected(numeric::Failure(numeric::Code::Unsupported, "resume.analysis"));
+    if (io::schema_detail::tag(analysis) == "flutter")
+        return flutter(checked, si, stop);
     if (io::schema_detail::tag(analysis) == "static" &&
         io::schema_detail::tag(analysis, "physics") == "structural") {
         if (seconds)

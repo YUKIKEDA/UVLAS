@@ -6,6 +6,8 @@
 #include "io/static_observations.hpp"
 #include "io/static_policy.hpp"
 
+#include <variant>
+
 namespace uvlas::io {
 // All phase-specific capacities come from the caller. The validated case
 // may further restrict them. An age interval is not a wake row capacity.
@@ -17,7 +19,14 @@ struct StaticRunLimits {
 };
 struct StaticRun {
     Rational age_step;
-    coupled::j1::Equilibrium equilibrium;
+    using Solution = std::variant<coupled::j1::Equilibrium, coupled::j1::FreeEquilibrium>;
+    Solution equilibrium;
+    [[nodiscard]] const coupled::j1::EquilibriumState& branch() const& {
+        if (const auto* free = std::get_if<coupled::j1::FreeEquilibrium>(&equilibrium))
+            return free->branch;
+        return std::get<coupled::j1::Equilibrium>(equilibrium);
+    }
+    const coupled::j1::EquilibriumState& branch() const&& = delete;
     StaticObservations observations;
     numeric::ExecutionRecord execution;
 };

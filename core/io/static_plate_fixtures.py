@@ -86,6 +86,56 @@ def dimensions(case):
     if case["analysis"]["kind"] == "transient":
         for field in ("start", "end", "step"):
             add(f"/analysis/intervals/0/{field}", T)
+    elif case["analysis"]["kind"] == "flutter":
+        add("/analysis/step", T)
+        for endpoint in ("lower", "upper"):
+            add("/analysis/intervals/0/" + endpoint, V)
+        if case["analysis"]["wake"]["retention"]["kind"] == "closed_window":
+            for name, dim in (("duration", T), ("distance", L), ("error_budget", D)):
+                add("/analysis/wake/retention/" + name, dim)
+        rate = (0, 0, -1, 0)
+        add("/analysis/search/speed_absolute", V)
+        add("/analysis/search/speed_relative", D)
+        add("/analysis/search/growth_budget", rate)
+        association = "/analysis/search/mode_association/"
+        for name, dim in (
+            ("mac_minimum", D),
+            ("subspace_angle_maximum", A),
+            ("eigenvalue_absolute", rate),
+            ("eigenvalue_relative", D),
+        ):
+            add(association + name, dim)
+        branch = "/analysis/branches/0/continuation/"
+        for name in (
+            "initial_increment",
+            "minimum_increment",
+            "maximum_increment",
+            "arclength/speed_scale",
+        ):
+            add(branch + name, V)
+        for i, dim in enumerate((L, V, G, L, G)):
+            add(branch + f"arclength/state_scales/{i}/values", dim, 1 if i in (2, 4) else 3)
+        eigen = case["numerics"]["eigen"]
+        add("/numerics/eigen/eigenvalue_scale")
+        add("/numerics/eigen/backend_tolerance")
+        for part in ("real", "imaginary"):
+            if eigen["seed"]["kind"] == "uniform_nonzero":
+                add("/numerics/eigen/seed/value/" + part)
+            else:
+                for j in range(len(eigen["seed"]["values"])):
+                    add(f"/numerics/eigen/seed/values/{j}/" + part)
+            if eigen["selector"]["kind"] == "shift_invert":
+                add("/numerics/eigen/selector/shift/" + part)
+        if eigen["requirements"]["backward"]["kind"] == "required":
+            add("/numerics/eigen/requirements/backward/budget")
+        for name in (
+            "residual",
+            "normalization",
+            "orthogonality",
+            "association_absolute",
+            "association_relative",
+        ):
+            add("/numerics/eigen/requirements/" + name)
     else:
         add("/analysis/speed/value", V)
     for i, obs in enumerate(case["observations"]):
@@ -198,8 +248,15 @@ def make(output, label):
             independent_surface_degree=37,
             independent_thickness_points=10,
         )
-        if label not in ("solve-zero", "solve-start-zero", "solve-start-steps", "solve-start-rows"):
-            sign = 1 if label in ("solve-plus", "solve-start") else -1
+        if not label.endswith("-free-zero") and label not in (
+            "solve-zero",
+            "solve-start-zero",
+            "solve-start-steps",
+            "solve-start-rows",
+        ):
+            sign = (
+                1 if label.endswith("-free-plus") or label in ("solve-plus", "solve-start") else -1
+            )
             flow["uniform"]["value"] = [0, -7.99878156125113, sign * 0.1396192514982681]
     if label.startswith("observe"):
         flow["uniform"]["value"] = [0, -7.99878156125113, 0.1396192514982681]
@@ -289,7 +346,7 @@ def make(output, label):
         surface["span"][1] = 0.6
     if label == "coverage":
         piece["span_cells"] = [0, 1]
-    if label == "free":
+    if label == "free" or "-free-" in label:
         wake["convection"] = {"kind": "free"}
     if label == "unsteady":
         flow["events"] = [0]
@@ -317,6 +374,63 @@ def make(output, label):
             analysis["intervals"][0]["end"] = 0.9
         if label == "solve-start-branch":
             initial["branch"] = "2"
+    if label.startswith("solve-flutter"):
+        flutter = json.loads(source.read_bytes())["schema_examples"]["coupled_flutter"]
+        analysis = case["analysis"] = flutter["analysis"]
+        analysis.update(step=0.25, intervals=[{"lower": 6, "upper": 8}])
+        analysis["search"]["maximum_points"] = 5
+        analysis["branches"][0]["continuation"]["maximum_points"] = 5
+        if label != "solve-flutter-all":
+            analysis["wake"]["retention"] = {
+                "kind": "closed_window",
+                "duration": 0.375 if label == "solve-flutter-half" else 0.5,
+                "distance": 1,
+                "error_budget": 0.01,
+            }
+        if label == "solve-flutter-short":
+            case["numerics"]["wake_rows"]["maximum_rows"] = 1
+        eigen = case["numerics"]["eigen"] = flutter["numerics"]["eigen"]
+        eigen["limits"]["maximum_order"] = 1000
+        if label in ("solve-flutter-scales-free-zero", "solve-flutter-restricted-free-zero"):
+            velocity_y = 0.1 if label == "solve-flutter-restricted-free-zero" else 6
+            scales = [[2, 3, 4], [5, velocity_y, 7], [8], [9, 10, 11], [12]]
+            branch = analysis["branches"][0]["continuation"]["arclength"]["state_scales"]
+            for i, values in enumerate(scales):
+                branch[i]["values"] = case["numerics"]["scales"][i]["values"] = values
+        if label == "solve-flutter-explicit":
+            seed = [{"real": 0, "imaginary": 0} for _ in range(908)]
+            seed[889]["real"] = -0.0078125
+            eigen.update(
+                nev=2,
+                ncv=8,
+                eigenvalue_scale=3,
+                packet="subspace",
+                seed={"kind": "explicit_layout", "layout": "f" * 64, "values": seed},
+            )
+            eigen["requirements"].update(
+                left=True,
+                clusters=[{"members": [1, 0], "expected_dimension": 2}],
+                backward={"kind": "required", "budget": 1e-13, "observation": "1"},
+            )
+        if label == "solve-flutter-zero-seed":
+            eigen["seed"]["value"]["real"] = 0
+        if label == "solve-flutter-complex":
+            eigen["seed"]["value"]["imaginary"] = 1
+        if label == "solve-flutter-proven":
+            eigen["limits"]["backend_memory"]["admission"] = "require_proven_bound"
+        if label == "solve-flutter-shift":
+            eigen["selector"] = {"kind": "shift_invert", "shift": {"real": 1, "imaginary": 0}}
+        if label == "solve-flutter-unpaired":
+            eigen["limits"]["maximum_results"] = 1
+        if label == "solve-flutter-too-many":
+            eigen.update(nev=24, ncv=64)
+            eigen["limits"]["maximum_ncv"] = 63
+        if label == "solve-flutter-cluster":
+            eigen["requirements"]["clusters"] = [{"members": [0, 0], "expected_dimension": 2}]
+        if label == "solve-flutter-residual":
+            eigen["requirements"]["residual"] = -1
+        if label == "solve-flutter-tolerance":
+            eigen["backend_tolerance"] = 0
     raw = json.dumps(case, separators=(",", ":")).encode()
     rows = dimensions(case)
     if label == "core-tolerance":
@@ -343,6 +457,26 @@ for name in [
     "solve-zero",
     "solve-start",
     "solve-start-zero",
+    "solve-free-zero",
+    "solve-free-plus",
+    "solve-start-free-zero",
+    "solve-start-free-plus",
+    "solve-flutter-free-plus",
+    "solve-flutter-all",
+    "solve-flutter-half",
+    "solve-flutter-short",
+    "solve-flutter-explicit",
+    "solve-flutter-scales-free-zero",
+    "solve-flutter-restricted-free-zero",
+    "solve-flutter-zero-seed",
+    "solve-flutter-complex",
+    "solve-flutter-proven",
+    "solve-flutter-shift",
+    "solve-flutter-unpaired",
+    "solve-flutter-too-many",
+    "solve-flutter-cluster",
+    "solve-flutter-residual",
+    "solve-flutter-tolerance",
     "solve-start-steps",
     "solve-start-rows",
     "solve-start-physical",

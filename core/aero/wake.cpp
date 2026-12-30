@@ -30,9 +30,11 @@ TransportVector save(const V& value, double width) {
 V unpack(const TransportVector& v) {
     return {recover(v[0]), recover(v[1]), recover(v[2])};
 }
-bool within(const V& v, double tolerance) {
-    const auto limit = scalar(tolerance);
-    return std::ranges::all_of(v, [&](const auto& x) { return !(limit.low < absolute(x).high); });
+bool within(const V& v, const GrowthLimits& limits, Stencil stencil) {
+    for (unsigned k = 0; k < 3; ++k)
+        if (scalar(limits.tolerance(stencil, k)).low < absolute(v[k]).high)
+            return false;
+    return true;
 }
 
 void same_model(const Topology& a, const Topology& b, std::stop_token stop) {
@@ -185,6 +187,10 @@ WakeGrowth::evaluate(const Prior* parent, GrowthModel model, BoundFrame frame,
     for (double x : {limits.velocity_width, limits.birth_width, limits.history_width,
                      limits.birth_tolerance, limits.history_tolerance})
         require(std::isfinite(x) && x >= 0);
+    if (limits.transport)
+        for (const auto* axis : {&limits.transport->trapezoid, &limits.transport->bdf2})
+            for (double x : *axis)
+                require(std::isfinite(x) && x >= 0);
     const auto& top = frame.bound->topology();
     const auto raw = top.input();
     const auto n = top.attached().size(), m = top.trailing().size();
@@ -416,14 +422,14 @@ WakeGrowth::evaluate(const Prior* parent, GrowthModel model, BoundFrame frame,
             const auto r =
                 (increment * Interval(3) - prior) * (Interval(1) / (Interval(2) * h)) - v;
             row.residual = save(r, limits.history_width);
-            out.converged_ &= within(r, limits.history_tolerance);
+            out.converged_ &= within(r, limits, row.stencil);
         } else {
             const auto prior = row.stencil == Stencil::Trapezoid
                                    ? (sheet ? v : unpack(out.initial_velocities_.at(i)))
                                    : unpack(out.birth_velocities_[i % n]);
             const auto r = increment - (v + prior) * (h / Interval(2));
             row.residual = save(r, limits.birth_width);
-            out.converged_ &= within(r, limits.birth_tolerance);
+            out.converged_ &= within(r, limits, row.stencil);
         }
     }
     p1::check(stop);

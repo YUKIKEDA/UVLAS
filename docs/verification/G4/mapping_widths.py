@@ -1,4 +1,4 @@
-"""PG packing sensitivity for the single loaded, two-strip G4 fixture."""
+"""PG packing sensitivity for the loaded one- and two-panel G4 fixtures."""
 
 from collections import defaultdict
 from dataclasses import dataclass
@@ -12,7 +12,11 @@ GEOMETRY = "576c8ef4159c2e47a54c90aebc2072516fea2360309b34b715cf8800e1bafc78"
 S = 1 << 192
 
 
-def fixture(paths):
+CASE_COLUMNS = "826c498de7ff7be6ea1e801e23c90c12cd787dedd4a53e4a75c253c345d267c6"
+CASE_GEOMETRY = "b10eb4b5d8146e1906596db0cd6d482e4ce9267f386a5beecd215b7d546183fa"
+
+
+def fixture(paths, panels):
     data = defaultdict(list)
     matrix, geometry = sha256(), sha256()
     for path in paths:
@@ -25,7 +29,8 @@ def fixture(paths):
                     _, field, *values = line.decode().split()
                     kind = int if field in ("triangle", "edge") else Q
                     data[field].append(list(map(kind, values)))
-    if matrix.hexdigest() != COLUMNS or geometry.hexdigest() != GEOMETRY:
+    expected = (COLUMNS, GEOMETRY) if panels == 1 else (CASE_COLUMNS, CASE_GEOMETRY)
+    if (matrix.hexdigest(), geometry.hexdigest()) != expected:
         raise ValueError("inconsistent G4 inputs or order")
     return data
 
@@ -76,44 +81,52 @@ class Bounds:
         )
 
 
-def verify_geometry(points, station, triangles, base):
-    # All targets are vertices, midpoints or the one free station.
-    # Their distances to any facet vertex remain below 4 times its
+def verify_geometry(points, stations, triangles, base):
+    # All targets are vertices, midpoints or free stations.
+    # Their distances to any wake facet vertex remain below 4 times its
     # longest edge. No far-field quadrature switch on this path.
     radius = max(magnitude(v[:3]) for v in base)
-    all_sites = [*points.values(), station[:3]]
+    all_sites = [*points.values(), *(s[:3] for s in stations)]
     diameter = (
         max(magnitude(minus(p, q)) for p in all_sites for q in all_sites) + 2 * radius
     )
-    for _, a, b, c in triangles:
+    for bound, a, b, c in triangles:
         u, v = minus(points[b], points[a]), minus(points[c], points[a])
         length = max(map(abs, u + v + minus(u, v))) - 2 * radius
         area = max(map(abs, cross(u, v))) - 2 * radius * (
             magnitude(u) + magnitude(v) + 2 * radius
         )
-        if area <= 0 or diameter >= 4 * length:
+        # Bound facets use constant contour kernels at all distances.
+        if area <= 0 or (not bound and diameter >= 4 * length):
             raise ArithmeticError("degenerate triangle or unverified near branch")
     print("diameter upper", float(diameter))
 
 
 def column(data, base, errors, j):
     points = {i: v for i, *v in data["point"]}
-    (station,) = data["station"]
-    gamma, dg, _ = data["gamma"][0]
+    panels = len(data["station"])
+    count = len(data["material"])
+    first = 216 + panels
+    radius, step, density = data["physics"][0]
+    rate = 3 / (2 * step)
+    gamma = max(abs(g[0]) for g in data["gamma"])
+    dg = max(abs(g[1]) for g in data["gamma"])
     shape = data["shape"]
-    if j == 229:
+    if j == first + 3 * count:
         # The history perturbation acts only on a surviving previous
         # position. The parent field derivative is exactly zero.
         free = [magnitude(v) for v in data["free"]]
         direction = [
             up(sum(abs(row[k]) * z for row, z in zip(shape, free, strict=True)))
-            for k in range(7)
+            for k in range(count + 3 * panels)
         ]
         wake = [magnitude(v[1:]) for v in data["material"]]
     else:
-        dg = Q(j == 216)
-        direction = list(map(abs, shape[j // 3])) if j < 216 else [Q()] * 7
-        wake = [Q(j >= 217 and (j - 217) // 3 == i) for i in range(4)]
+        dg = Q(216 <= j < first)
+        direction = (
+            list(map(abs, shape[j // 3])) if j < 216 else [Q()] * (count + 3 * panels)
+        )
+        wake = [Q(j >= first and (j - first) // 3 == i) for i in range(count)]
     strength = Bounds(abs(gamma), abs(dg))
     wind = Bounds(magnitude(data["wind"][0]))
 
@@ -122,18 +135,10 @@ def column(data, base, errors, j):
         m = magnitude(errors[i][field : field + 3])
         return Bounds(magnitude(value) + d, up(h) + m, d, m)
 
-    x = {i: mapped(i, 0, points[i], direction[i]) for i in range(4)}
-    speed = [mapped(i, 3, [], 3 * direction[i]) for i in range(4)]
+    x = {i: mapped(i, 0, points[i], direction[i]) for i in range(count)}
+    speed = [mapped(i, 3, [], rate * direction[i]) for i in range(count)]
     for (i, *_), h in zip(data["material"], wake, strict=True):
         x[i] = Bounds(magnitude(points[i]), h)
-    probe = mapped(4, 0, station[:3], direction[4])
-    a = mapped(4, 6, station[3:6], direction[5])
-    b = mapped(4, 9, station[6:9], direction[6])
-    surface = mapped(4, 3, station[9:], 3 * direction[4])
-    area = a * b
-    if max(map(abs, cross(station[3:6], station[6:9]))) - area.d < Q(1, 2):
-        raise ArithmeticError("weak station normal")
-    normal = area.compose(1, 2, 24)
     triangles = [
         (bound, (i, k, l), (x[i] + x[k]) * (x[i] + x[l]))
         for bound, i, k, l in data["triangle"]
@@ -149,53 +154,71 @@ def column(data, base, errors, j):
                 d=max(p.d for p in nodes),
                 m=max(p.m for p in nodes),
             )
-            inv = Q(4, 3)
+            inv = 1 / radius
             kernel = relative.compose(5 * inv**3, 33 * inv**4, 288 * inv**5)
             velocity += strength * triangle * kernel * Bounds(Q(1, 24))
         return velocity
 
-    equation = normal * (wind + field(probe) + surface)
-    rho = Bounds(Q(5, 4))
-    force = [Q()] * 4
+    equations = []
+    for k, station in enumerate(data["station"]):
+        i = count + k
+        loc, chord, span = direction[count + 3 * k : count + 3 * k + 3]
+        probe = mapped(i, 0, station[:3], loc)
+        a = mapped(i, 6, station[3:6], chord)
+        b = mapped(i, 9, station[6:9], span)
+        surface = mapped(i, 3, station[9:], rate * loc)
+        area = a * b
+        if max(map(abs, cross(station[3:6], station[6:9]))) - area.d < Q(1, 2):
+            raise ArithmeticError("weak station normal")
+        normal = area.compose(1, 2, 24)
+        equations.append((normal * (wind + field(probe) + surface)).m)
+    rho = Bounds(density)
+    force = [Q()] * count
+    # Each edge carries an oriented difference of at most two traces.
     for i, k in data["edge"]:
         midpoint = (x[i] + x[k]) * Bounds(Q(1, 2))
         relative = wind + field(midpoint) + (speed[i] + speed[k]) * Bounds(Q(1, 2))
-        error = (rho * strength * relative * (x[i] + x[k])).m
+        error = panels * (rho * strength * relative * (x[i] + x[k])).m
         for index in (i, k):
             force[index] += error / 2
     for bound, ids, triangle in triangles:
         if bound:
-            # h = 1/2 s. Equal base circulations imply zero BDF2 rate.
-            error = (rho * triangle * Bounds(h=3 * abs(dg))).m / 2
+            # Equal base circulations at consecutive ages imply zero BDF2 rate.
+            error = (rho * triangle * Bounds(h=rate * abs(dg))).m / 2
             for index in ids:
                 force[index] += error / 3
     result = []
     for row in shape:
-        error = sum(abs(row[i]) * force[i] for i in range(4))
+        error = sum(abs(row[i]) * force[i] for i in range(count))
         result.extend([error] * 3)
-    result.append(equation.m)
+    result.extend(equations)
     for k, (i, *_) in enumerate(data["material"]):
-        result.extend([field(x[i]).m / (1 if k < 2 else 4)] * 3)
+        result.extend([field(x[i]).m * (1 if k < panels + 1 else step / 2)] * 3)
     return [int(up(v) * S) for v in result]
 
 
 def controls(data, sites):
     # Physical columns and the mixed residual must receive no extra
     # width if both maps are exact.
-    zero = [[Q()] * 12 for _ in range(5)]
-    for j in (2, 216, 219, 229):
+    count = len(data["material"])
+    size = count + len(data["station"])
+    zero = [[Q()] * 12 for _ in range(size)]
+    for j in (2, 216, 218 + len(data["station"]), len(sites)):
         if any(column(data, zero, zero, j)):
             raise ArithmeticError("nonzero width for exact input")
     # A station speed error only touches the normal equation.
-    gap = sites[2][9][5]
-    speed = [row.copy() for row in zero]
-    speed[4][5] = gap
-    change = column(data, zero, speed, 2)
-    if not gap or change[216] < abs(gap) * S or any(change[:216] + change[217:]):
-        raise ArithmeticError("station speed error path")
+    for panel in range(len(data["station"])):
+        index = count + panel
+        gap = max((v[size + index][5] for v in sites.values()), key=abs)
+        speed = [row.copy() for row in zero]
+        speed[index][5] = gap
+        change = column(data, zero, speed, 2)
+        observed = change.pop(216 + panel)
+        if not gap or observed < abs(gap) * S or any(change):
+            raise ArithmeticError("station speed error path")
     # Mixing derivative and value errors is necessary: a pure base
     # change propagates even with a perfectly mapped increment.
-    base = sites[2][:5]
+    base = sites[2][:size]
     if not all(column(data, base, zero, 216)[216:]):
         raise ArithmeticError("lost geometry dependence")
     # Reject a path that could cross to the far rule.
@@ -203,7 +226,7 @@ def controls(data, sites):
     outside[0] += 10
     try:
         verify_geometry(
-            {i: v for i, *v in data["point"]}, outside, data["triangle"], base
+            {i: v for i, *v in data["point"]}, [outside], data["triangle"], base
         )
     except ArithmeticError:
         pass
@@ -213,20 +236,27 @@ def controls(data, sites):
 
 
 def propagate(paths, sites, widths, residual):
-    data = fixture(paths)
-    base = sites[0][:5]
+    panels = (len(sites) - 222) // 7
+    data = fixture(paths, panels)
+    if panels == 1:
+        data["physics"] = [[Q(3, 4), Q(1, 2), Q(5, 4)]]
+    size = len(data["material"]) + panels
+    first = 216 + panels
+    birth = first + 3 * (1 + panels)
+    n = len(sites)
+    base = sites[0][:size]
     verify_geometry(
-        {i: v for i, *v in data["point"]}, data["station"][0], data["triangle"], base
+        {i: v for i, *v in data["point"]}, data["station"], data["triangle"], base
     )
     controls(data, sites)
-    maximum = [0] * 229
-    for j in range(229):
-        delta = column(data, base, sites[j][5:], j)
-        for i in range(229):
+    maximum = [0] * n
+    for j in range(n):
+        delta = column(data, base, sites[j][size:], j)
+        for i in range(n):
             maximum[i] = max(maximum[i], delta[i])
             widths[i][j] += delta[i]
-    mixed = column(data, base, data["gap"], 229)
-    for i in range(229):
+    mixed = column(data, base, data["gap"], n)
+    for i in range(n):
         residual[i] += mixed[i]
     for name, values in (("column", maximum), ("residual", mixed)):
         print(
@@ -236,10 +266,10 @@ def propagate(paths, sites, widths, residual):
                 max(block) / S
                 for block in (
                     values[:216],
-                    values[216:217],
-                    values[217:223],
-                    values[223:],
+                    values[216:first],
+                    values[first:birth],
+                    values[birth:],
                 )
             ),
         )
-    return data["gamma"][0][2]
+    return 3 / (2 * data["physics"][0][1]), data["gamma"][0][2]
