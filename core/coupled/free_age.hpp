@@ -8,6 +8,19 @@ struct AgeBalance {
     structure::PgValues velocity, velocity_width, residual, width;
     aero::detail::P1Usage usage;
 };
+struct AgePoint {
+    aero::PointId id;
+    aero::Position current;
+};
+struct FreeCandidate {
+    Candidate value;
+    AgeBalance age;
+};
+// Absolute downstream positions, age-major then span. The plate owns the TE.
+[[nodiscard]] numeric::Result<FreeCandidate>
+evaluate_free(const structure::shell::PlateTrial&, structure::PgChartInput, const Conditions&,
+              std::span<const AgePoint>, const TangentLimits&,
+              const std::stop_token& stop = {}) noexcept;
 // J1 steady free-transport block for a structured closed wing trial.
 // Use the bound solution on that trial, including its actual wake geometry.
 // The resulting imbalance is not a certificate of coupled convergence.

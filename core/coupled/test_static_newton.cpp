@@ -328,4 +328,42 @@ TEST_CASE("Static Newton solves zero and opposite incidence with the same full s
     }
     REQUIRE(seed == p.free(p.reference));
 }
+TEST_CASE("Free ages are absolute trial coordinates in both equilibrium blocks",
+          "[J1-D04][UW-D06]") {
+    const auto p = make_plate(Q(1, 8));
+    const auto seed = p.free(p.reference);
+    auto a = conditions(0);
+    a.intervals = 3;
+    const auto budget = settings().tangent;
+    const PgChartInput state{p.chart.data().id, seed};
+    const auto base = take(j1::evaluate(p.trial(), state, a, limits));
+    const auto points = base.wing.mapping->topology().input().points;
+    std::vector<j1::AgePoint> wake;
+    for (std::size_t i = 6; i < points.size(); ++i)
+        wake.push_back({{i}, points[i].current});
+    auto run = [&] { return j1::evaluate_free(p.trial(), state, a, wake, budget); };
+    const auto flat = take(run());
+    REQUIRE(flat.value.residual == base.residual);
+    for (const auto& r : flat.age.residual)
+        REQUIRE(r == PgTriple{});
+    wake[1].current[2].hi = 1. / 32;
+    const auto shifted = take(run());
+    PgValues expected(9);
+    expected[1][2] = Q(1, 16);
+    expected[4][2] = Q(-1, 8);
+    expected[7][2] = Q(1, 32);
+    REQUIRE(shifted.age.residual == expected);
+    a.wind = conditions(1).wind;
+    const auto inclined = take(run());
+    const auto straight = take(j1::evaluate(p.trial(), state, a, limits));
+    REQUIRE(inclined.value.wing.rows[0].circulation != straight.wing.rows[0].circulation);
+    REQUIRE(inclined.value.dual.free_force != straight.dual.free_force);
+    std::swap(wake[0], wake[1]);
+    REQUIRE_FALSE(run());
+    std::swap(wake[0], wake[1]);
+    wake.pop_back();
+    REQUIRE_FALSE(run());
+    wake.clear();
+    REQUIRE_FALSE(run());
+}
 } // namespace
