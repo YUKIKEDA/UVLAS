@@ -63,12 +63,26 @@ solve_free(const structure::shell::PlateTrial&, structure::PgChartInput, const C
            std::span<const AgePoint>, const TransportCriteria&, const NewtonLimits&,
            const std::stop_token& stop = {},
            numeric::ExecutionBudget* execution = nullptr) noexcept;
+// Predictor for a positive speed increment on the same fixed-direction,
+// unforced free-wake branch. The returned state is only a Newton seed.
+// The correction stores (delta U) dz/dU in chart then age-major order.
+struct FreePrediction {
+    structure::PgValues free;
+    std::vector<AgePoint> wake;
+    numeric::Correction increment;
+};
+[[nodiscard]] numeric::Result<FreePrediction>
+predict_free(const structure::shell::PlateTrial&, const FreeEquilibrium&, const Conditions& target,
+             const structure::Rational& relative_increment, const TransportCriteria&,
+             const NewtonLimits&, const std::stop_token& stop = {},
+             numeric::ExecutionBudget* execution = nullptr) noexcept;
 namespace detail {
 numeric::Result<State> projected_trial(const structure::shell::PlateTrial&, structure::PgChartInput,
                                        const structure::shell::PlateStiffness&,
                                        structure::PgTraceId, const Conditions&, const NewtonLimits&,
                                        const std::stop_token&,
-                                       std::optional<std::span<const AgePoint>>) noexcept;
+                                       std::optional<std::span<const AgePoint>>,
+                                       bool retain_applied = false) noexcept;
 [[nodiscard]] numeric::Result<Balance>
 aerodynamic_action(const structure::shell::PlateTrial&, const structure::PgValues&,
                    structure::PgChartInput, const Conditions&, const TangentLimits&,

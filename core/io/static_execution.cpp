@@ -49,7 +49,8 @@ struct SolvedPlate {
 };
 SolvedPlate equilibrium(const StaticInput& input, coupled::transfer::Key key,
                         const Rational& age_step, const StaticRunLimits& limits,
-                        numeric::ExecutionBudget& execution, const std::stop_token& stop) {
+                        numeric::ExecutionBudget& execution, const std::stop_token& stop,
+                        const CaseHistory::Anchor* prior = nullptr) {
     if (stop.stop_requested())
         throw Failure(Code::Cancelled, "static.start");
     const auto& plate = input.plate();
@@ -66,10 +67,20 @@ SolvedPlate equilibrium(const StaticInput& input, coupled::transfer::Key key,
     StaticRun::Solution parent;
     if (plate.input().data().free_transport) {
         const auto criteria = take(transport_criteria(policy));
-        auto seed =
-            take(j1::seed_free(plate.trial(), plate.seed(), flow, options.tangent.value, stop));
-        parent = take(j1::solve_free(plate.trial(), plate.seed(), flow, seed, criteria, options,
-                                     stop, &execution));
+        if (prior) {
+            const auto& speed = plate.input().data().speed;
+            const Rational increment = (speed - prior->speed()) / prior->speed();
+            const auto predicted =
+                take(j1::predict_free(plate.trial(), prior->equilibrium(), flow, increment,
+                                      criteria, options, stop, &execution));
+            parent = take(j1::solve_free(plate.trial(), {plate.seed().id, predicted.free}, flow,
+                                         predicted.wake, criteria, options, stop, &execution));
+        } else {
+            auto seed =
+                take(j1::seed_free(plate.trial(), plate.seed(), flow, options.tangent.value, stop));
+            parent = take(j1::solve_free(plate.trial(), plate.seed(), flow, seed, criteria, options,
+                                         stop, &execution));
+        }
     } else
         parent = take(j1::solve(plate.trial(), plate.seed(), flow, options, stop, &execution));
     (void)take(execution.inspect(stop));
@@ -232,11 +243,36 @@ numeric::Result<CaseHistory::Owner> CaseHistory::prepare_flutter(
         return std::unexpected(Failure(Code::InvalidInput, "history.flutter_window"));
     return prepare_equilibrium(std::move(raw), nullptr, key, limits, controls, stop);
 }
+CaseHistory::Anchor::Anchor(const StaticInput& input, numeric::ExecutionRecord record,
+                            coupled::j1::FreeEquilibrium&& equilibrium)
+    : source_(input.numerics().source.digest),
+      requirements_(input.numerics().requirements.digest),
+      branch_(input.plate().input().data().branch),
+      remaining_(record.limit.iterations - record.spent.iterations),
+      start_(input.validated_at()),
+      speed_(input.plate().input().data().speed),
+      equilibrium_(std::move(equilibrium)) {}
+numeric::Result<CaseHistory::Owner>
+CaseHistory::continue_flutter(StaticInput&& raw, coupled::transfer::Key key,
+                              const StaticRunLimits& limits,
+                              const coupled::j1::TransientControls& controls, const Anchor& prior,
+                              const std::stop_token& stop) noexcept {
+    const auto& data = raw.plate().input().data();
+    if (stop.stop_requested())
+        return std::unexpected(Failure(Code::Cancelled, "history.continue"));
+    if (!data.window || data.window->intervals != limits.wake_intervals ||
+        data.branch != prior.branch_ || raw.numerics().source.digest != prior.source_ ||
+        raw.numerics().requirements.digest != prior.requirements_ ||
+        raw.validated_at() != prior.start_ ||
+        raw.numerics().execution.iterations > prior.remaining_)
+        return std::unexpected(Failure(Code::StaleGeneration, "history.continue"));
+    return prepare_equilibrium(std::move(raw), nullptr, key, limits, controls, stop, &prior);
+}
 numeric::Result<CaseHistory::Owner>
 CaseHistory::prepare_equilibrium(StaticInput&& raw, const Rational* transient_step,
                                  coupled::transfer::Key key, const StaticRunLimits& limits,
                                  const coupled::j1::TransientControls& controls,
-                                 const std::stop_token& stop) noexcept {
+                                 const std::stop_token& stop, const Anchor* prior) noexcept {
     namespace j1 = coupled::j1;
     return execute<Owner>(raw, limits, stop, [&](auto& clock) {
         if (!raw.plate().input().data().free_transport)
@@ -292,17 +328,19 @@ CaseHistory::prepare_equilibrium(StaticInput&& raw, const Rational* transient_st
         work.charge(width * limits.wake_intervals);
         // Modal observations belong to the eigen packet. Do not try
         // to emit a flutter mode as a static point, force or reaction.
-        const auto steady = transient_step
-                                ? solve_plate(input, key, h, limits, clock, stop).equilibrium
-                                : equilibrium(input, key, h, limits, clock, stop).solution;
-        const auto& eq = std::get<j1::FreeEquilibrium>(steady);
+        auto steady = transient_step
+                          ? solve_plate(input, key, h, limits, clock, stop).equilibrium
+                          : equilibrium(input, key, h, limits, clock, stop, prior).solution;
+        auto& eq = std::get<j1::FreeEquilibrium>(steady);
         auto model = material_model(input, eq.branch.conditions, step);
         auto parent = take(j1::steady_free_parent(model, eq, options, c.endpoint, stop, &clock));
         const auto order = take(j1::history_dimension(model, parent));
         Owner result(new CaseHistory(std::move(source), std::move(model), std::move(c),
                                      std::move(parent), eq.branch.conditions, std::move(clock),
                                      order));
-        (void)take(result->execution(stop));
+        const auto record = take(result->execution(stop));
+        if (!transient_step)
+            result->anchor_ = Parent(new Anchor(input, record, std::move(eq)));
         return result;
     });
 }

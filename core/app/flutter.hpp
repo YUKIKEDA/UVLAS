@@ -12,7 +12,8 @@ struct FlutterVisitor {
     visit(const io::FlutterSearch&, const io::FlutterBranch&, const io::FlutterInterval&,
           const io::Rational& speed, io::CaseHistory::Owner, const std::stop_token&) noexcept = 0;
 };
-// Visit each distinct lower endpoint per requested branch. This does not
+// Visit each connected interval from its lower endpoint, using the last
+// corrected equilibrium of each branch for prediction. This does not
 // certify coverage of the intervals or the existence of a flutter boundary.
 [[nodiscard]] numeric::Result<void> visit_flutter(const io::CheckedCase&,
                                                   const std::filesystem::path& si, FlutterVisitor&,
