@@ -17,6 +17,14 @@ FlutterExtraction::FlutterExtraction(CaseHistory::Owner point, FlutterArnoldi&& 
       diagonal_(std::move(diagonal)),
       work_(work),
       quota_{policy_.forward, 0} {}
+namespace {
+struct Release {
+    std::atomic_flag& busy;
+    ~Release() {
+        busy.clear();
+    }
+};
+} // namespace
 numeric::Result<FlutterExtraction::Owner>
 FlutterExtraction::prepare(CaseHistory::Owner point, FlutterAdmission admission,
                            const ExtractionWork& work, const std::stop_token& stop) noexcept try {
@@ -68,9 +76,14 @@ FlutterExtraction::extract(const std::stop_token& stop) noexcept {
     };
     if (stop.stop_requested())
         return fail(Code::Cancelled);
+    if (busy_.test_and_set())
+        return fail(Code::InvalidInput);
+    Release release{busy_};
     if (attempts_ >= policy_.attempts || quota_.used >= quota_.allowed)
         return fail(Code::ResourceExceeded);
     try {
+        // Release the retained inverse before reusing the admission for Arnoldi.
+        comparison_.reset();
         const coupled::j1::HistoryScaling scales{diagonal_,        policy_.multiplier,
                                                  work_.input_gap,  work_.physical_gap,
                                                  work_.output_gap, work_.workspace};
@@ -88,10 +101,12 @@ namespace {
 class PhysicalHistory final : public numeric::PhysicalAction {
     CaseHistory& point_;
     const ExtractionWork& work_;
+    const coupled::j1::HistoryVerification& comparison_;
 
 public:
-    PhysicalHistory(CaseHistory& point, const ExtractionWork& work) noexcept
-        : point_(point), work_(work) {}
+    PhysicalHistory(CaseHistory& point, const ExtractionWork& work,
+                    const coupled::j1::HistoryVerification& comparison) noexcept
+        : point_(point), work_(work), comparison_(comparison) {}
     numeric::EigenStamp stamp() const noexcept override {
         return work_.stamp;
     }
@@ -106,7 +121,7 @@ public:
                                 const std::stop_token& stop) const noexcept override {
         if (!supports_two_word(side))
             return std::unexpected(Failure(Code::PrecisionUnsupported, "flutter.adjoint"));
-        auto product = point_.apply(x, work_.physical_gap, stop);
+        auto product = point_.apply(x, work_.physical_gap, stop, &comparison_);
         if (!product)
             return std::unexpected(product.error());
         if (product->values.size() != y.size())
@@ -119,9 +134,12 @@ public:
     }
 };
 } // namespace
-numeric::Result<numeric::PairCheck>
+numeric::Result<numeric::CheckedRates>
 FlutterExtraction::check_right(const numeric::ArnoldiCandidates& batch, std::size_t index,
                                std::uint64_t scope, const std::stop_token& stop) noexcept try {
+    if (busy_.test_and_set())
+        throw Code::InvalidInput;
+    Release release{busy_};
     if (auto clock = point_->execution(stop); !clock)
         return std::unexpected(clock.error());
     const auto convert = [scope](const FlutterTolerance& t) {
@@ -139,15 +157,29 @@ FlutterExtraction::check_right(const numeric::ArnoldiCandidates& batch, std::siz
         accuracy.backward = convert(*req.backward);
     if (batch.diagnostics.bytes > policy_.limits.bytes)
         throw Code::ResourceExceeded;
-    const numeric::PairLimits limits{policy_.limits.order,
-                                     policy_.limits.bytes - batch.diagnostics.bytes,
+    // Restore the Ritz vector, then keep the physical input and both
+    // outputs live during the comparison. PG work has its own trace cap.
+    constexpr auto pair_stride = 2 * sizeof(numeric::Multiplier) + sizeof(double) +
+                                 sizeof(numeric::WordPair) + 2 * sizeof(numeric::BoundedWord);
+    const auto remaining = policy_.limits.bytes - batch.diagnostics.bytes;
+    if (diagonal_.size() > remaining / pair_stride)
+        throw Code::ResourceExceeded;
+    const auto pair_bytes = diagonal_.size() * pair_stride;
+    const numeric::PairLimits limits{policy_.limits.order, pair_bytes,
                                      work_.workspace.integer_bits};
-    const PhysicalHistory op(*point_, work_);
+    if (!comparison_)
+        comparison_.emplace(work_.stamp, point_->model(), point_->endpoint());
+    const coupled::j1::HistoryVerification verification{
+        *comparison_,
+        work_.stamp,
+        {policy_.limits.order, remaining - pair_bytes, 100000000, work_.workspace.integer_bits}};
+    const PhysicalHistory op(*point_, work_, verification);
     auto result = numeric::check_right_ritz(op, batch, index, diagonal_, policy_.multiplier,
                                             accuracy, limits, quota_, stop);
+    auto rated = numeric::with_rates(std::move(result), point_->model().plate.step, stop);
     if (auto clock = point_->execution(stop); !clock)
         return std::unexpected(clock.error());
-    return result;
+    return rated;
 } catch (Code code) {
     return std::unexpected(Failure(code, "flutter.check_right"));
 } catch (const std::bad_alloc&) {

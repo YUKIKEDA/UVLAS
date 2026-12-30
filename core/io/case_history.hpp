@@ -83,6 +83,18 @@ public:
         return *source_;
     }
     const StaticInput& input() const&& = delete;
+    [[nodiscard]] const coupled::j1::TransientModel& model() const& noexcept {
+        return model_;
+    }
+    const coupled::j1::TransientModel& model() const&& = delete;
+    [[nodiscard]] const coupled::j1::TransientInput& endpoint() const& noexcept {
+        return endpoint_;
+    }
+    const coupled::j1::TransientInput& endpoint() const&& = delete;
+    [[nodiscard]] const coupled::j1::TransientLimits& limits() const& noexcept {
+        return controls_.endpoint;
+    }
+    const coupled::j1::TransientLimits& limits() const&& = delete;
     [[nodiscard]] std::size_t order() const noexcept {
         return order_;
     }
@@ -112,7 +124,7 @@ public:
                      const std::stop_token& = {}) const noexcept;
     // Same native SI ordering and two-word conversion bound as apply_history_vector.
     [[nodiscard]] numeric::Result<coupled::j1::HistoryProduct>
-    apply(std::span<const numeric::WordPair>, const Rational&,
-          const std::stop_token& = {}) noexcept;
+    apply(std::span<const numeric::WordPair>, const Rational&, const std::stop_token& = {},
+          const coupled::j1::HistoryVerification* = nullptr) noexcept;
 };
 } // namespace uvlas::io

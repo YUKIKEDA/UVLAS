@@ -307,8 +307,8 @@ numeric::Result<Owner> start_transient(const TransientModel& model, InitialFrame
 numeric::Result<TransientAction>
 transient_action(const TransientModel& model, const TransientInput& x, const TransientDirection& dx,
                  const TransientLimits& limits, const std::stop_token& stop, TransientPoint* point,
-                 const step_detail::MappedHistory* history,
-                 std::optional<flow::FixedAge> window) noexcept {
+                 const step_detail::MappedHistory* history, std::optional<flow::FixedAge> window,
+                 std::optional<std::span<const flow::CirculationVariation>> original) noexcept {
     return attempt([&] {
         Work work{limits.plate.integration, stop};
         check_model(model, limits, work);
@@ -361,6 +361,11 @@ transient_action(const TransientModel& model, const TransientInput& x, const Tra
                                           {},
                                           {},
                                           flow::EliminateCirculation{}};
+        if (original) {
+            if (!window || history || original->size() != parent.wake()->circulation().size())
+                throw Failure(Code::InvalidInput, "j1.original.circulation");
+            direction.circulation = *original;
+        }
         std::optional<PlateStencil> stencil;
         if (history) {
             direction.history = history->flow;

@@ -1,5 +1,5 @@
 #pragma once
-#include "numeric/known_spectrum.hpp"
+#include "numeric/eigenpair.hpp"
 
 #include <boost/multiprecision/cpp_int.hpp>
 
@@ -23,4 +23,12 @@ struct MultiplierRates {
 [[nodiscard]] Result<MultiplierRates>
 multiplier_rates(Multiplier, const boost::multiprecision::cpp_rational& step,
                  const std::stop_token& = {}) noexcept;
+// Only the restored physical multiplier may be used with the Case step.
+struct CheckedRates {
+    PairCheck pair;
+    MultiplierRates rates;
+};
+[[nodiscard]] Result<CheckedRates> with_rates(Result<PairCheck>&&,
+                                              const boost::multiprecision::cpp_rational& step,
+                                              const std::stop_token& = {}) noexcept;
 } // namespace uvlas::numeric

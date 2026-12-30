@@ -1,3 +1,4 @@
+#include "coupled/measured_wing.hpp"
 #include "coupled/pg_grid.hpp"
 
 #include <algorithm>
@@ -47,6 +48,44 @@ numeric::WordPair pack(const Q& x, Q& peak, const Q& limit) {
     peak = std::max(peak, gap);
     return {a, b};
 }
+namespace {
+struct Sample {
+    PgTriple position, chord, lateral, speed;
+};
+Sample sample(const Mesh& mesh, std::size_t p, std::span<const PgTriple> q,
+              std::span<const PgTriple> velocity, Work& work) {
+    const auto& rows = mesh.rows;
+    const auto& sites = mesh.sites;
+    const auto& geo = rows.geometry[p];
+    if (geo.g != 1)
+        throw Failure(Code::Unsupported, "j1.tangent.curved");
+    const auto real = [](const PgRadical& x) -> Q { return x.a + x.b; };
+    Sample result{};
+    auto& [position, chord, lateral, speed] = result;
+    for (std::size_t i = 0; i < rows.columns; ++i) {
+        work.tick();
+        const auto& shape = rows.shapes[p * rows.columns + i];
+        const Q w = real(shape.value);
+        Q dc{}, ds{};
+        if (sites[p].kind == transfer::Kind::Collocation) {
+            for (unsigned j = 0; j < 3; ++j) {
+                const Q g = real(shape.gradient[j]);
+                dc -= g * real(geo.jacobian[j][1]);
+                ds += g * real(geo.jacobian[j][0]);
+            }
+        }
+        for (unsigned j = 0; j < 3; ++j) {
+            const auto& v = q[i][j];
+            position[j] += w * v;
+            if (!velocity.empty())
+                speed[j] += w * velocity[i][j];
+            chord[j] += dc * v;
+            lateral[j] += ds * v;
+        }
+    }
+    return result;
+}
+} // namespace
 void propagate(Variations& delta, const Mesh& mesh, const transfer::Widths& width, Work& work,
                std::span<const PgTriple> velocity) {
     const auto& rows = mesh.rows;
@@ -55,32 +94,8 @@ void propagate(Variations& delta, const Mesh& mesh, const transfer::Widths& widt
         (!velocity.empty() && velocity.size() != rows.columns))
         throw Failure(Code::InvalidInput, "j1.delta.columns");
     for (std::size_t p = 0; p < sites.size(); ++p) {
-        const auto& geo = rows.geometry[p];
-        if (geo.g != 1)
-            throw Failure(Code::Unsupported, "j1.tangent.curved");
-        const auto real = [](const PgRadical& x) -> Q { return x.a + x.b; };
-        PgTriple position{}, chord{}, lateral{}, speed{};
-        for (std::size_t i = 0; i < rows.columns; ++i) {
-            work.tick();
-            const auto& shape = rows.shapes[p * rows.columns + i];
-            const Q w = real(shape.value);
-            Q dc{}, ds{};
-            if (sites[p].kind == transfer::Kind::Collocation) {
-                for (unsigned j = 0; j < 3; ++j) {
-                    const Q g = real(shape.gradient[j]);
-                    dc -= g * real(geo.jacobian[j][1]);
-                    ds += g * real(geo.jacobian[j][0]);
-                }
-            }
-            for (unsigned j = 0; j < 3; ++j) {
-                const auto& v = delta.direction[i][j];
-                position[j] += w * v;
-                if (!velocity.empty())
-                    speed[j] += w * velocity[i][j];
-                chord[j] += dc * v;
-                lateral[j] += ds * v;
-            }
-        }
+        const auto [position, chord, lateral, speed] =
+            sample(mesh, p, delta.direction, velocity, work);
         aero::detail::Station st{{sites[p].id}, {}, {}, {}, {}};
         for (unsigned j = 0; j < 3; ++j) {
             if (sites[p].kind == transfer::Kind::Collocation)
@@ -163,25 +178,36 @@ Q exact(numeric::WordPair x) {
 // Compare the actual discrete derivative J (packed dv) against the
 // exact physical row. The fixed chart has no geometric delta J term.
 void nodal_speed(MovingWing& out, const std::vector<PgTriple>& expected, const Q& limit,
-                 grid::Work& w) {
+                 grid::Work& w, mapping::MeasuredWing* fields) {
     const auto map = out.value.kinematics->motion();
     for (std::size_t p = 0; p < expected.size(); ++p)
         for (unsigned k = 0; k < 3; ++k) {
             w.tick();
             const auto row = 3 * p + k;
-            Q actual = 0;
+            Q actual = 0, base = 0;
             for (auto i = map.offsets[row]; i < map.offsets[row + 1]; ++i) {
                 w.tick();
                 const auto& entry = map.jacobian[static_cast<std::size_t>(i)];
                 const auto& d = out.dofs.at(entry.column.value);
                 if (d.id != entry.column)
                     throw Failure(Code::StaleGeneration, "j1.motion.column");
-                actual += exact(entry.coefficient) * exact(d.velocity);
+                const Q coefficient = exact(entry.coefficient);
+                actual += coefficient * exact(d.velocity);
+                if (fields) {
+                    w.tick();
+                    base += coefficient * exact(map.dofs[entry.column.value].velocity);
+                }
             }
             const Q error = abs(actual - expected[p][k]);
             if (error > limit)
                 throw Failure(Code::PrecisionUnresolved, "j1.motion.speed");
             out.direction_error.speed = std::max(out.direction_error.speed, error);
+            if (fields) {
+                auto& velocity = fields->surface_velocity.at(p);
+                velocity.value[k] = base;
+                velocity.direction += abs(expected[p][k]);
+                velocity.direction_gap += error;
+            }
         }
 }
 } // namespace
@@ -249,17 +275,62 @@ PlateForces forces(const MovingWing& map, const aero::detail::UnsteadySolution& 
         throw Failure(Code::StaleGeneration, "j1.motion.map");
     return extract(map, result.vertices, result.generalized, work);
 }
-} // namespace
-numeric::Result<MovingWing> moving_wing(const PgGlobalPatch& patch, PlateGrid plan,
-                                        transfer::Motion state, transfer::Motion direction,
-                                        const MappingLimits& limits,
-                                        const std::stop_token& stop) noexcept try {
+
+mapping::Field field(const PgTriple& value, const PgTriple& direction, const Position& packed,
+                     const Position& increment) {
+    mapping::Field result{};
+    for (unsigned i = 0; i < 3; ++i) {
+        result.value[i] = exact(packed[i]);
+        result.direction += abs(direction[i]);
+        result.gap += abs(value[i] - result.value[i]);
+        result.direction_gap += abs(direction[i] - exact(increment[i]));
+    }
+    return result;
+}
+void measure(mapping::MeasuredWing& fields, const MovingWing& motion, const grid::Mesh& mesh,
+             transfer::Motion state, transfer::Motion direction, grid::Work& work) {
+    const auto points = motion.value.contact->topology().input().points;
+    fields.points.reserve(points.size());
+    fields.stations.reserve(motion.stations.size());
+    for (std::size_t i = 0; i < mesh.sites.size(); ++i) {
+        work.tick();
+        const auto& site = mesh.sites[i];
+        const auto base = grid::sample(mesh, i, state.q, state.v, work);
+        const auto delta = grid::sample(mesh, i, direction.q, direction.v, work);
+        if (site.kind == transfer::Kind::Vertex) {
+            const auto n = fields.points.size();
+            if (site.id != n || n >= points.size() || points[n].id.value != site.id ||
+                motion.bound.at(n).point != points[n].id)
+                throw Failure(Code::StaleGeneration, "j1.fields.point");
+            fields.points.push_back(
+                field(base.position, delta.position, points[n].current, motion.bound[n].location));
+            auto& v = fields.surface_velocity.at(n);
+            for (unsigned k = 0; k < 3; ++k)
+                v.gap += abs(base.speed[k] - v.value[k]);
+        } else {
+            const auto n = fields.stations.size();
+            const auto& a = motion.value.stations.at(n);
+            const auto& b = motion.stations.at(n);
+            if (site.id != n || a.face.value != site.id || b.face != a.face)
+                throw Failure(Code::StaleGeneration, "j1.fields.station");
+            fields.stations.push_back(
+                {field(base.position, delta.position, a.location, b.location),
+                 field(base.speed, delta.speed, a.surface_velocity, b.surface_velocity),
+                 field(base.chord, delta.chord, a.chord_tangent, b.chord_tangent),
+                 field(base.lateral, delta.lateral, a.span_tangent, b.span_tangent)});
+        }
+    }
+}
+numeric::Result<MovingWing> assemble_wing(mapping::MeasuredWing* fields, const PgGlobalPatch& patch,
+                                          PlateGrid plan, transfer::Motion state,
+                                          transfer::Motion direction, const MappingLimits& limits,
+                                          const std::stop_token& stop) noexcept try {
     grid::Work work{limits.actions, stop};
     work.tick();
     if (plan.key != state.key || direction.key != plan.key || state.unit != direction.unit)
         throw Failure(Code::StaleGeneration, "j1.motion.key");
     const auto n = patch.transform.basis().basis.size();
-    if (state.q.size() != n || state.v.size() != n || direction.q.size() != n ||
+    if (!n || state.q.size() != n || state.v.size() != n || direction.q.size() != n ||
         direction.v.size() != n)
         throw Failure(Code::InvalidInput, "j1.motion.columns");
     if (limits.conversion.metres < 0 || limits.conversion.tangent < 0 ||
@@ -296,12 +367,28 @@ numeric::Result<MovingWing> moving_wing(const PgGlobalPatch& patch, PlateGrid pl
     // by-value counter and cannot reuse those actions.
     if (delta.vertex_speed.size() > work.remaining / 3 / (n + 1))
         throw Failure(Code::ResourceExceeded, "j1.motion.replay");
-    const auto reserve = 3 * delta.vertex_speed.size() * (n + 1);
+    auto reserve = 3 * delta.vertex_speed.size() * (n + 1);
+    if (fields) {
+        const auto count = delta.vertex_speed.size();
+        if (count > limits.bytes / (2 * sizeof(mapping::Field)) ||
+            out.stations.size() >
+                (limits.bytes - count * 2 * sizeof(mapping::Field)) / sizeof(mapping::Station))
+            throw Failure(Code::ResourceExceeded, "j1.fields.bytes");
+        if (count > (work.remaining - reserve) / 3 / n)
+            throw Failure(Code::ResourceExceeded, "j1.fields.velocity");
+        reserve += 3 * count * n;
+        if (mesh.sites.size() > (work.remaining - reserve) / (2 * n + 1))
+            throw Failure(Code::ResourceExceeded, "j1.fields.samples");
+        reserve += mesh.sites.size() * (2 * n + 1);
+        fields->surface_velocity.resize(count);
+    }
     out.value =
         take(transfer::prepare({plan.key, mesh.rows, mesh.sites}, state, mesh.input(),
                                limits.conversion, limits.contact, work.remaining - reserve, stop));
     grid::Work replay{reserve, stop};
-    nodal_speed(out, delta.vertex_speed, limits.conversion.speed, replay);
+    nodal_speed(out, delta.vertex_speed, limits.conversion.speed, replay, fields);
+    if (fields)
+        measure(*fields, out, mesh, state, direction, replay);
     return out;
 } catch (const Failure& f) {
     return std::unexpected(f);
@@ -309,6 +396,24 @@ numeric::Result<MovingWing> moving_wing(const PgGlobalPatch& patch, PlateGrid pl
     return std::unexpected(Failure(Code::ResourceExceeded, "j1.motion.storage"));
 } catch (...) {
     return std::unexpected(Failure(Code::PrecisionUnresolved, "j1.motion.arithmetic"));
+}
+} // namespace
+numeric::Result<MovingWing> moving_wing(const PgGlobalPatch& patch, PlateGrid plan,
+                                        transfer::Motion state, transfer::Motion direction,
+                                        const MappingLimits& limits,
+                                        const std::stop_token& stop) noexcept {
+    return assemble_wing(nullptr, patch, plan, state, direction, limits, stop);
+}
+numeric::Result<mapping::MeasuredWing>
+mapping::measured_wing(const PgGlobalPatch& patch, PlateGrid plan, transfer::Motion state,
+                       transfer::Motion direction, const MappingLimits& limits,
+                       const std::stop_token& stop) noexcept {
+    MeasuredWing fields{};
+    auto motion = assemble_wing(&fields, patch, plan, state, direction, limits, stop);
+    if (!motion)
+        return std::unexpected(motion.error());
+    fields.motion = std::move(*motion);
+    return fields;
 }
 numeric::Result<PlateForces> plate_forces(const MovingWing& map,
                                           const aero::detail::UnsteadySolution& result,

@@ -98,6 +98,9 @@ add_library(uvlas_operators STATIC
     coupled/endpoint_history.cpp
     coupled/transient_newton.cpp
     coupled/history_vector.cpp
+    coupled/history_comparison.cpp
+    coupled/mapping_radii.cpp
+    coupled/endpoint_radii.cpp
     coupled/scaled_history.cpp
     coupled/ritz_history.cpp
     coupled/advance_j1.cpp
@@ -128,6 +131,7 @@ add_library(uvlas_operators STATIC
     numeric/multiplier_rates.cpp
     numeric/subspace_angle.cpp
     numeric/eigenpair.cpp
+    numeric/verified_comparison.cpp
     numeric/arnoldi.cpp
     structure/beam.cpp
     structure/pg_arrangement.cpp
@@ -230,6 +234,8 @@ operator_test(known_spectrum numeric/test_known_spectrum.cpp)
 operator_test(multiplier_rates numeric/test_multiplier_rates.cpp)
 operator_test(subspace_angle numeric/test_subspace_angle.cpp)
 operator_test(eigenpair numeric/test_eigenpair.cpp)
+operator_test(verified_comparison numeric/test_verified_comparison.cpp)
+operator_test(mapping_radii coupled/test_mapping_radii.cpp)
 operator_test(arnoldi numeric/test_arnoldi.cpp)
 operator_test(induction aero/test_induction.cpp)
 operator_test(input_document io/test_document.cpp)

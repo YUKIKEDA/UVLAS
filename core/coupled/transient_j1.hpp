@@ -113,18 +113,19 @@ class TransientPoint final {
     friend numeric::Result<TransientAction>
     transient_action(const TransientModel&, const TransientInput&, const TransientDirection&,
                      const TransientLimits&, const std::stop_token&, TransientPoint*,
-                     const step_detail::MappedHistory*,
-                     std::optional<aero::detail::FixedAge>) noexcept;
+                     const step_detail::MappedHistory*, std::optional<aero::detail::FixedAge>,
+                     std::optional<std::span<const aero::detail::CirculationVariation>>) noexcept;
 };
-// Fixed history. Circulation is implicitly eliminated; retain the
+// Fixed history. Circulation is implicitly eliminated unless the original
+// system is requested with all circulation directions supplied. Always retain the
 // original rows and material transport residuals. Candidate is a trial
 // stencil only: the outer solver owns acceptance, output and commit.
-[[nodiscard]] numeric::Result<TransientAction>
-transient_action(const TransientModel&, const TransientInput&, const TransientDirection&,
-                 const TransientLimits&, const std::stop_token& stop = {},
-                 TransientPoint* point = nullptr,
-                 const step_detail::MappedHistory* history = nullptr,
-                 std::optional<aero::detail::FixedAge> window = {}) noexcept;
+[[nodiscard]] numeric::Result<TransientAction> transient_action(
+    const TransientModel&, const TransientInput&, const TransientDirection&, const TransientLimits&,
+    const std::stop_token& stop = {}, TransientPoint* point = nullptr,
+    const step_detail::MappedHistory* history = nullptr,
+    std::optional<aero::detail::FixedAge> window = {},
+    std::optional<std::span<const aero::detail::CirculationVariation>> original = {}) noexcept;
 
 // Internal continuation after at least one interval. The caller still
 // owns nonlinear acceptance and whole-Case checkpoint compatibility.
