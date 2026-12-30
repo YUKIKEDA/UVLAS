@@ -1,11 +1,15 @@
 #include "aero/wake_history.hpp"
 #include "coupled/advance_j1.hpp"
+#include "coupled/force_assembly.hpp"
 #include "coupled/history_vector.hpp"
 #include "coupled/initial_j1.hpp"
+#include "coupled/pg_grid.hpp"
 #include "coupled/scaled_history.hpp"
 #include "coupled/steady_parent.hpp"
 #include "coupled/test_recovery_trial.hpp"
+#include "structure/pg_stiffness.hpp"
 
+#include <Eigen/Cholesky>
 #include <catch2/generators/catch_generators.hpp>
 
 #include <limits>
@@ -228,6 +232,139 @@ TEST_CASE("A step tangent refuses stale or incomplete parents and unbalanced end
     prediction.positions.front().position[1].hi -= .125;
     reject(Code::NonlinearUnconverged);
 }
+// This reference uses only primal circulation, velocity and load values.
+// The old position of the surviving particle occurs only in its BDF2 row.
+// Add that term here without editing the sealed parent or consuming any
+// direction, correction or prediction from the tangent solve.
+struct NonlinearResponse {
+    Q position, velocity;
+};
+// A flat, unloaded plate supplies only an iteration matrix. Never use the
+// coupled tangent or its preconditioner to predict the perturbed endpoint.
+using FlatPlate = Eigen::LDLT<Eigen::MatrixXd>;
+FlatPlate predictor(const Trial& t, const j1::TransientControls& c) {
+    const auto& plate_limits = c.endpoint.plate;
+    const auto plate = take(shell::PlateStiffness::prepare(t.model.plate.trial, 192, plate_limits));
+    const auto k = take(plate.assemble({t.id, t.r}, plate_limits.integration));
+    REQUIRE(k.order == 216);
+    Eigen::MatrixXd matrix(k.order, k.order);
+    for (unsigned j = 0; j < k.order; ++j)
+        for (unsigned i = 0; i <= j; ++i) {
+            const Q value = k.scale * k.tangent.at(j * (j + 1) / 2 + i);
+            matrix(i, j) = matrix(j, i) = value.convert_to<double>();
+        }
+    FlatPlate factor(matrix);
+    REQUIRE(factor.info() == Eigen::Success);
+    return factor;
+}
+NonlinearResponse perturbed_step(const Trial& t, const j1::TransientInput& x,
+                                 const j1::TransientControls& c, const FlatPlate& flat,
+                                 const Q& increment) {
+    const auto& model = t.model;
+    const auto& e = c.endpoint;
+    const auto& trial = model.plate.trial;
+    const auto& chart = trial.chart;
+    auto grid = model.grid;
+    grid.key = x.key;
+    const auto& parent = *x.parent;
+    const auto& h = model.plate.step;
+    std::vector<flow::MaterialPosition> positions(x.positions.begin(), x.positions.end());
+    REQUIRE(positions.size() == 4);
+    REQUIRE(positions[0].id == parent.wake()->rows()[2].id);
+    const Q tolerance(1, 1000000000000000LL);
+    Q gap{};
+    auto r = parent.current().position;
+    auto u = t.u;
+    for (unsigned outer = 0; outer < 5; ++outer, ++grid.key.trial) {
+        const auto q = take(chart.position({t.id, r}, e.plate.chart));
+        const auto v = take(chart.tangent({t.id, u}, e.plate.chart));
+        const auto motion = take(j1::moving_wing(trial.patch, grid, {grid.key, q, v, {1}},
+                                                 {grid.key, t.zero, t.zero, {1}}, e.mapping));
+        const auto& map = motion.value;
+        for (unsigned i = 0;; ++i) {
+            REQUIRE(i < 16);
+            const auto air = take(flow::solve_unsteady({parent.wake(),
+                                                        map.contact,
+                                                        map.kinematics,
+                                                        map.stations,
+                                                        positions,
+                                                        {},
+                                                        {3},
+                                                        model.growth.id,
+                                                        model.growth.input_revision,
+                                                        x.wind,
+                                                        x.origin,
+                                                        model.air_density,
+                                                        flow::FixedAge{2}},
+                                                       e.flow));
+            const auto rows = air.candidate->rows();
+            REQUIRE(rows.size() == positions.size());
+            Q peak{};
+            for (std::size_t j = 0; j < rows.size(); ++j) {
+                const auto& row = rows[j];
+                const bool bdf = j < 2;
+                REQUIRE(row.id == positions[j].id);
+                REQUIRE(row.stencil == (bdf ? flow::Stencil::Bdf2 : flow::Stencil::Birth));
+                for (unsigned k = 0; k < 3; ++k) {
+                    auto [residual, radius] = j1::grid::read(row.residual[k]);
+                    if (!j && !k)
+                        residual += increment / (2 * h);
+                    const Q bound = abs(residual) + radius;
+                    peak = std::max(peak, bound);
+                    const auto value = row.position[k];
+                    const Q correction = bdf ? Q(2 * h * residual / 3) : residual;
+                    positions[j].position[k] =
+                        j1::grid::pack(Q(value.hi) + Q(value.lo) - correction, gap, width);
+                }
+            }
+            if (peak > tolerance)
+                continue;
+            REQUIRE_FALSE(air.candidate->transport_converged());
+            REQUIRE(peak <= tolerance);
+            // Accept only if every original reduced force and kinematic equation
+            // still passes after reassembling the nonlinear pressure and inertia.
+            const auto loads = take(j1::plate_forces(motion, air, e.mapping.actions));
+            const std::stop_token stop;
+            chart_detail::Work work{e.plate.integration, stop};
+            const auto assembled = j1::force_detail::assemble(chart, x.structure.load, loads,
+                                                              e.value, work, 0, &e.plate.chart);
+            const auto plate = take(shell::plate_bdf2(
+                model.plate, x.time, {{t.id, r}, {t.id, u}, {t.id, assembled.total}},
+                {{t.id, t.u}, {t.id, t.u}, {t.id, t.zero}}, {parent.current(), parent.earlier()},
+                {}, e.plate, stop, e.projection));
+            const auto reduced =
+                j1::force_detail::assemble(chart, x.structure.load, loads, e.value, work,
+                                           plate.internal_width, &e.plate.chart);
+            REQUIRE(plate.value.kinematic == t.u);
+            Q force{};
+            const auto& f = plate.value.balance.dual.free_force;
+            for (std::size_t j = 0; j < f.size(); ++j)
+                for (unsigned k = 0; k < 3; ++k) {
+                    const Q bound = abs(f[j][k]) + reduced.width.at(j)[k];
+                    force = std::max(force, bound);
+                }
+            if (force <= Q(c.force_tolerance)) {
+                REQUIRE(outer > 0);
+                REQUIRE(force.convert_to<double>() <= c.force_tolerance);
+                const auto point = rows[0].position[0];
+                return {Q(point.hi) + Q(point.lo), j1::grid::read(rows[0].velocity[0]).first};
+            }
+            Eigen::VectorXd rhs(216);
+            for (unsigned j = 0; j < 216; ++j)
+                rhs[j] = -f.at(j / 3)[j % 3].convert_to<double>();
+            const Eigen::VectorXd correction = flat.solve(rhs);
+            REQUIRE(correction.allFinite());
+            for (unsigned j = 0; j < 216; ++j) {
+                auto& value = r.at(j / 3)[j % 3];
+                value += Q(correction[j]);
+                u.at(j / 3)[j % 3] =
+                    3 * (value - parent.current().position.at(j / 3)[j % 3]) / (2 * h);
+            }
+            break;
+        }
+    }
+    FAIL("Nonlinear fixed-age reference did not converge");
+}
 TEST_CASE("A loaded free age equilibrium holds its closed material window for one J1 step",
           "[J1-D04][J1-D05][UW-D04]") {
     TestStep s(flow::Transport::Free);
@@ -320,6 +457,14 @@ TEST_CASE("A loaded free age equilibrium holds its closed material window for on
     const auto material = 12 * t.r.size() + 2;
     std::vector<W> input(material + 4 * 6 + 2);
     REQUIRE(take(j1::history_dimension(model, parent)) == input.size());
+    const Q epsilon(1, 512);
+    const auto flat_plate = predictor(t, c);
+    const auto plus = perturbed_step(t, x, c, flat_plate, epsilon / 512);
+    const auto minus = perturbed_step(t, x, c, flat_plate, -epsilon / 512);
+    const Q dx = (plus.position - minus.position) / (2 * epsilon);
+    const Q dv = (plus.velocity - minus.velocity) / (2 * epsilon);
+    REQUIRE(dx.convert_to<double>() < 0);
+    REQUIRE(abs(dv).convert_to<double>() > 1e-12);
     // Use distinct scales on the surviving point and destination age.
     // Keep the source perturbation exactly 1/512 m in the BDF2 check.
     std::vector<double> diagonal(input.size(), 1);
@@ -336,6 +481,9 @@ TEST_CASE("A loaded free age equilibrium holds its closed material window for on
     const auto response = mapped.values[material];
     const auto native = product.values.at(material);
     REQUIRE(abs((Q(response.hi) + Q(response.lo)) * 6 - Q(native.hi) - Q(native.lo)) <= 6 * width);
+    // Compare in the scaled coordinate as well, using the original
+    // physical error allowance transformed by the same diagonal.
+    REQUIRE(abs(6 * (Q(response.hi) + Q(response.lo)) - dx) <= Q(1, 10000000000LL));
     REQUIRE(product.values.size() == input.size());
     REQUIRE(product.conversion <= width);
     const auto& result = product.step;
@@ -347,6 +495,8 @@ TEST_CASE("A loaded free age equilibrium holds its closed material window for on
     REQUIRE(total(product.values[material + 3]) == 0);
     const auto vx = center(result.action.flow.transport[0].velocity[0]);
     REQUIRE(x_next < 0);
+    REQUIRE(std::abs(x_next - dx.convert_to<double>()) <= 1e-10);
+    REQUIRE(std::abs(vx - dv.convert_to<double>()) <= 2e-10);
     REQUIRE(std::abs(vx) > e.flow.growth.history_tolerance);
     REQUIRE(std::abs((3 * x_next + 0x1p-9) / (2 * a.step.convert_to<double>()) - vx) <=
             e.flow.growth.history_tolerance * c.linear_fraction);
