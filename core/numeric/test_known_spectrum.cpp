@@ -272,4 +272,54 @@ TEST_CASE("Common material mass MAC follows shapes through frequency crossings",
         reject(run(1), Code::Nonfinite);
     }
 }
+TEST_CASE("Consistent MAC retains off-diagonal inertia and exact complex phase",
+          "[J1-D07][SH-D03][N4-06]") {
+    using Q = boost::multiprecision::cpp_rational;
+    using Field = std::array<MassField::Triple, 2>;
+    // Independent SPD matrix [[2,1],[1,2]]: MAC(e0,e1)=1/4.
+    Field zero{}, a{}, b{}, ma{}, mb{};
+    a[0][0] = b[1][0] = 1;
+    ma[0][0] = mb[1][0] = 2;
+    ma[1][0] = mb[0][0] = 1;
+    const std::array x{MassField{a, zero, ma, zero}}, y{MassField{zero, b, zero, mb}};
+    const auto threshold = Q(1, 4);
+    REQUIRE(mass_mac_groups(x, y, threshold, limits, 512));
+    const auto fail = mass_mac_groups(x, y, threshold + Q(0x1p-110), limits, 512);
+    REQUIRE_FALSE(fail);
+    REQUIRE(fail.error().code == Code::EigenCoverageUnresolved);
+    const std::array two{x[0], y[0]}, swapped{y[0], x[0]};
+    auto matches = mass_mac_groups(two, swapped, 1, limits, 512);
+    REQUIRE(matches);
+    REQUIRE(matches->size() == 2);
+    REQUIRE(matches->at(0).observed == std::vector<std::size_t>{1});
+    REQUIRE(matches->at(1).observed == std::vector<std::size_t>{0});
+    auto tied = mass_mac_groups(two, swapped, threshold, limits, 512);
+    REQUIRE(tied);
+    REQUIRE(tied->size() == 1);
+    auto zero_mode =
+        mass_mac_groups(x, std::array{MassField{zero, zero, zero, zero}}, 0, limits, 512);
+    REQUIRE_FALSE(zero_mode);
+    REQUIRE(zero_mode.error().code == Code::EigenCoverageUnresolved);
+    auto narrow = mass_mac_groups(x, y, threshold, limits, 1);
+    REQUIRE_FALSE(narrow);
+    REQUIRE(narrow.error().code == Code::ResourceExceeded);
+    auto short_run = mass_mac_groups(x, y, threshold, {1, 12}, 512);
+    REQUIRE_FALSE(short_run);
+    REQUIRE(short_run.error().code == Code::ResourceExceeded);
+    auto small = mass_mac_groups(x, y, 1, limits, 2);
+    REQUIRE_FALSE(small);
+    REQUIRE(small.error().code == Code::ResourceExceeded);
+    auto malformed = y;
+    malformed[0].imag = malformed[0].imag.first(1);
+    REQUIRE_FALSE(mass_mac_groups(x, malformed, threshold, limits, 512));
+    std::stop_source stop;
+    stop.request_stop();
+    auto cancelled = mass_mac_groups(x, y, threshold, limits, 512, stop.get_token());
+    REQUIRE_FALSE(cancelled);
+    REQUIRE(cancelled.error().code == Code::Cancelled);
+    mb[0][0] = 0;
+    const auto broken = mass_mac_groups(x, y, threshold, limits, 512);
+    REQUIRE_FALSE(broken);
+    REQUIRE(broken.error().code == Code::InvalidInput);
+}
 } // namespace
