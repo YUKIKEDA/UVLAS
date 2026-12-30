@@ -1,0 +1,210 @@
+[
+  {
+    "id": "G5-spar-curved-rd-geometry.py",
+    "sha256": "d3608cac434979e3faf6c12dae8ba19ab96221ef158eb3b3575ef71011156351"
+  },
+  {
+    "id": "G5-spar-curved-rd-motion.py",
+    "sha256": "0bb51f167b91ece9a18c607744f3021fd482b3ff789fc01b5c5f29c3dff303cd"
+  },
+  {
+    "id": "G5-spar-curved-rd-mechanics.py",
+    "sha256": "80d0fb62ff26db347b3f269cdf167f2b7e1e1df8a81f36278979db1bf93990c4"
+  },
+  {
+    "id": "G5-spar-global-rd-variational.py",
+    "sha256": "7a753766c6141ce0919860cef60fcdbcbe399e2687d26c54fd4064f851065281"
+  },
+  {
+    "id": "G5-spar-global-rd-width.py",
+    "sha256": "f27b0cf94ad7d42ad65c6d13d8bb3a4fe9255448bf362cf4f8367da1c486468d"
+  },
+  {
+    "id": "G5-spar-global-rd-assembled.cpp",
+    "sha256": "d3702653dd400b28568fe4c32c48126966fe59b367ddd8edf5ad485140a3ec60"
+  },
+  {
+    "id": "G5-spar-space-rd-nodes.py",
+    "sha256": "bff8c2466074d33c3dbb0418e1953bc7845158a03b4b4528763c7c5605bb66b3"
+  },
+  {
+    "id": "G5-spar-overlap-rd-mass.py",
+    "sha256": "00f35142e80de934e46a0f488cacbfbe6060ff92ad5dafaa550154c5b79b388b"
+  },
+  {
+    "id": "G5-spar-tangent-rd-element.py",
+    "sha256": "c6d657a56a9ca44ca84f6e56ae795820fce6b83f1e6bed7988241cc7c2901395"
+  },
+  {
+    "id": "G5-spar-tangent-rd-direct.py",
+    "sha256": "d16362c0fe8aa01f37a063dcb8cb48066daa3ad548fe13b7a839c1ff57254f14"
+  },
+  {
+    "id": "G5-spar-mixed-rd-analytic.py",
+    "sha256": "0b45176565ed6a533cc0fcfb86c0322d5cd0005c353e632254c8330e9450b289"
+  },
+  {
+    "id": "G5-spar-mixed-rd-fields.py",
+    "sha256": "203379d56f2a87a466d9d468f5d9ca1449492b20f67e780f992fe08e38225122"
+  },
+  {
+    "id": "G5-spar-mixed-rd-points.py",
+    "sha256": "5cdf32fada12453bb3d2ebb6e8958ff40063b1e1f4a85ee21d1053f8e03d7538"
+  },
+  {
+    "id": "G5-spar-overlap-rd-augment.py",
+    "sha256": "d2e1d71aaeb2838b7215f562ab649585feaa4100581acce03e56b3a1f5595d44"
+  },
+  {
+    "id": "G5-spar-all-pg-rd-action.py",
+    "sha256": "1899bd625d931bfaff6f6ca7dfcd8c7431e0022176600abf094cdf596eb5987b"
+  },
+  {
+    "id": "G5-spar-all-pg-rd-cells.py",
+    "sha256": "ca1d7098eb3ee0178f33cc5d4d637571c5c301028207abd7d649a0b4bd722ee3"
+  },
+  {
+    "id": "G5-spar-all-pg-rd-reference.py",
+    "sha256": "f68d401d686f2b1b85f6f11f4fbcf025c543523e29fec9e00957f2ca0d62f654"
+  },
+  {
+    "id": "G5-spar-all-pg-rd-supported.py",
+    "sha256": "84638bdaa6391180f50868f410e2f7ecc672eb9bbbd3071b1b4507d3089e8591"
+  },
+  {
+    "id": "G5-spar-all-pg-rd-rank.json",
+    "sha256": "8251ca0ce408878415ff739797781438931fa209689192bc768fb3dfaee60ddd"
+  },
+  {
+    "id": "G5-spar-sparse-rd-mesh.py",
+    "sha256": "ab24853f9a0afe21f69b585cf784b9aae8c898050d81002b764230d264e6069e"
+  },
+  {
+    "id": "G5-spar-sparse-rd-probe.py",
+    "sha256": "845be89e3fb4b62677c3c9ca12b46eca98029d071749d6f789648bb944a46bbc"
+  },
+  {
+    "id": "G5-spar-sparse-rd-pullback.py",
+    "sha256": "674fcc2ad472ce4467848a5918e7b5493b4fa61c3bc8f738b5bf2dd8af86ca92"
+  },
+  {
+    "id": "G5-spar-sparse-rd-sparse_wing.py",
+    "sha256": "d5236c21616b86a9ef8093fcd4742a743021b26ea41796c1353836fae0e4bf58"
+  },
+  {
+    "id": "G5-structure-pg_coefficients.cpp",
+    "sha256": "51a5372d19db32614b2eca785acc04926b56f76d374962f2f9e3d8107d2f2bd2"
+  },
+  {
+    "id": "G5-structure-pg_dictionary.cpp",
+    "sha256": "b8a047d3dee37c64c9fc9a20811d0f61ccefb3040b246ce7e8979e6b26262f48"
+  },
+  {
+    "id": "G5-structure-pg_rank.cpp",
+    "sha256": "af104f2b0a71a9b26188bd25922646a061cac874ebe52de819702c41a1f2c76d"
+  },
+  {
+    "id": "G5-structure-pg_rank_activity.cpp",
+    "sha256": "ee831cb72f62bf34fb54b312e73829d3638c3dd5ce798a55bcdd32b9ec27f3bc"
+  },
+  {
+    "id": "G5-structure-pg_rank_proof.cpp",
+    "sha256": "5b7a3a8d7375d2c560d701b96877c2197120022aa9dda4940073701823a03e6f"
+  },
+  {
+    "id": "G5-spar-supported-basis-rd-accurate.py",
+    "sha256": "553b209035cf7e91cdef5053408ddeccddaaa234593de884a4fe78c144c24b26"
+  },
+  {
+    "id": "G5-spar-supported-basis-rd-angle.json",
+    "sha256": "66f4f36f0565699a22925a3a2eef8a51d4e6cd3b2625a449b298655ded99545c"
+  },
+  {
+    "id": "G5-spar-supported-basis-rd-applied.json",
+    "sha256": "6f8cae1a7105fc42dcf45e786403e6eb183135d427777b2ea49f43d831135d6d"
+  },
+  {
+    "id": "G5-spar-supported-basis-rd-applied.py",
+    "sha256": "243dc11fba1716bf9d1b18f31a41b0caa13bd293d64b38cc6e5397930ae65055"
+  },
+  {
+    "id": "G5-spar-supported-basis-rd-assembled.py",
+    "sha256": "f0344e12e2eee035fe974349f32d14ac2637c1d9e9e51333f19bc14821e32121"
+  },
+  {
+    "id": "G5-spar-supported-basis-rd-dimensions.csv",
+    "sha256": "76d66ff0a2caf92a8042c149659c75ea517b59640e39c754d430d2949c93a63b"
+  },
+  {
+    "id": "G5-spar-supported-basis-rd-extract.py",
+    "sha256": "4a62e640a5c7cc72b426bafb60251133bced2e6b451e725f1a00aee5bfc953f8"
+  },
+  {
+    "id": "G5-spar-supported-basis-rd-first.py",
+    "sha256": "864cc934bf68fc791b96f017b9d4eaef65b84cdc24791a62ce01de0561c97fbe"
+  },
+  {
+    "id": "G5-spar-supported-basis-rd-global_angle.py",
+    "sha256": "e1b15083603a7682059cf196176d7a240013cef6dc80d2ae6585f4fd243d8136"
+  },
+  {
+    "id": "G5-spar-supported-basis-rd-join.py",
+    "sha256": "1b6537332bb4175b47cacdad23dbb706edfcc86693686ce7db45a6c8b9aaad19"
+  },
+  {
+    "id": "G5-spar-supported-basis-rd-joins.txt",
+    "sha256": "d6443c30c7f2408bdd6a88d9db04e1e961314d69afb0c641dbf863254ebe41ce"
+  },
+  {
+    "id": "G5-spar-supported-basis-rd-projected.txt",
+    "sha256": "7ce94f3c268176e9f722251f8637b808d6dcbe2f179280fb25a92019d0506199"
+  },
+  {
+    "id": "G5-spar-supported-basis-rd-protocol.md",
+    "sha256": "4b3af09c83c1faa0c885c12c7613354f8d125591329a11b04911362854a86267"
+  },
+  {
+    "id": "G5-spar-supported-basis-rd-select.inc",
+    "sha256": "8881f2b34ac615666ab576c75941f66a50bf7c357d3a02f0dc99f09fefe852f3"
+  },
+  {
+    "id": "G5-spar-supported-basis-rd-stability-plan.md",
+    "sha256": "af65a0b857b1810f3f555e8ff1b70f1e9cf47870d02ac40b9558eb0b941c7327"
+  },
+  {
+    "id": "G5-spar-supported-basis-rd-stability.json",
+    "sha256": "02ea0d375210427ebcc672b4e0aad9478555bad52454d59ad2b83eb007ee60c7"
+  },
+  {
+    "id": "G5-spar-supported-basis-rd-stability.py",
+    "sha256": "80a027652c63b4824f0548db0149fceda19d9c449ff6bc2f04cd7ccb1377c614"
+  },
+  {
+    "id": "G5-spar-supported-basis-rd-strips.txt",
+    "sha256": "6dfd6147feb7045d180d661660d13d975bfac433d44643c03dceac3f26ca688a"
+  },
+  {
+    "id": "G5-spar-supported-basis-rd-traces.py",
+    "sha256": "ffe1713884fd36b7bf3dc5f8651d484731dfc0ddac5f1cc3a0672f2832c4bc98"
+  },
+  {
+    "id": "G5-spar-supported-basis-rd-transform.json",
+    "sha256": "22715d262d9732a28b1b75c2b121c3a7d751d6a9f1fd1943786ff6b26f070b0a"
+  },
+  {
+    "id": "G5-spar-supported-basis-rd-volume.py",
+    "sha256": "7b86697ea32764ca0b760f75963aeb3d1919299db5e38e3a11d3927399b344c5"
+  },
+  {
+    "id": "G5-spar-supported-basis-rd-volume.txt",
+    "sha256": "5bd66fe47b0d6616d64af182cbc60502b4b6aacdb7b761fe39ef06fa7454c454"
+  },
+  {
+    "id": "G5-spar-supported-basis-rd-windows.inc",
+    "sha256": "84c6b5a200f6a91f16836e332d214f360c5c068c85eebc55d0df960aaffedecc"
+  },
+  {
+    "id": "G5-spar-supported-basis-rd-windows.py",
+    "sha256": "84222557d1fe12921c4a47b4a51ecd3867e9a4b0ed29732ecb25980431a179b6"
+  }
+]
