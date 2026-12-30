@@ -92,7 +92,7 @@ class StaticRun(unittest.TestCase):
                     self.assertTrue(data == answer.value, "CLI and Python observation bytes differ")
         self.assertFalse((self.root / "results").exists())
 
-    def install_traction(self, route, name, iterations=1000):
+    def install_traction(self, route, name, iterations=1000, memory=67108864):
         fixtures = Path(__file__).resolve().parents[2] / "tests/io/fixtures/r05-dead-traction-v1"
         model = shutil.copytree(fixtures / route, self.root / name) / "case.json"
         # Debug and sanitizer runs check correctness, not the Release wall-time gate.
@@ -102,6 +102,9 @@ class StaticRun(unittest.TestCase):
         raw = raw.replace(
             b'"maximum_total_iterations":1000,',
             f'"maximum_total_iterations":{iterations},'.encode(),
+        )
+        raw = raw.replace(
+            b'"maximum_memory_bytes":67108864,', f'"maximum_memory_bytes":{memory},'.encode()
         )
         model.write_bytes(raw)
         requirements = inputs.parent / "schema-inputs" / f"{route}.request"
@@ -164,6 +167,24 @@ class StaticRun(unittest.TestCase):
                         self.fail(answer.failure.operation)
                     self.assertEqual(answer.value, cli_data)
                     self.assertEqual(self.read_traction(other, answer.value), expected)
+
+    def test_traction_external_preflight(self):
+        # The SI parser forecast alone exceeds this budget. No successful
+        # result may be published when that forecast is refused.
+        model = self.install_traction("parametric", "external", memory=1 << 20)
+        if binding:
+            case = uvlas.load_case(model).value
+            answer = uvlas.prepare(case, si_requirements=self.si)
+            self.assertFalse(answer.ok)
+            self.assertEqual(answer.failure.code, uvlas.FailureCode.ResourceExceeded)
+            self.assertEqual(answer.failure.operation, "input.read")
+        self.command(model, None, 5)
+        folder = model.parent / "results"
+        status = json.loads((folder / "status.json").read_bytes())
+        self.assertFalse(status["ok"])
+        self.assertEqual(status["operation"], "input.read")
+        self.assertFalse((folder / "observations.csv").exists())
+        self.assertFalse((folder / "comparison-input.csv").exists())
 
     def test_traction_iteration_budget(self):
         model = self.install_traction("parametric", "budget", iterations=1)

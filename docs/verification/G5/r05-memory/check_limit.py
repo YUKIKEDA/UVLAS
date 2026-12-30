@@ -1,0 +1,74 @@
+"""Check the measured R-05 external admission boundary on fresh copies of one input."""
+
+import csv
+import hashlib
+import importlib
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+
+def check(build, measured, reference):
+    with measured.open(newline="") as file:
+        rows = list(csv.DictReader(file))
+    limits = {int(r["case_forecast_B"]) for r in rows if r["input"] == "gmsh"}
+    if len(limits) != 1:
+        raise ValueError(limits)
+    threshold = limits.pop()
+    sys.path.insert(0, str(build))
+    uvlas = importlib.import_module("uvlas")
+
+    raw = (reference / "1-gmsh-cli" / "case.json").read_bytes()
+    sha = hashlib.sha256(raw).hexdigest().encode()
+    requirements = (reference / "si" / "gmsh" / "requirements.json").read_bytes()
+    expected = (reference / "1-gmsh-cli" / "results" / "comparison-input.csv").read_bytes()
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp)
+        for budget in (threshold - 1, threshold):
+            data = raw.replace(
+                b'"maximum_memory_bytes":67108864,',
+                f'"maximum_memory_bytes":{budget},'.encode(),
+            )
+            if data == raw or len(data) != len(raw):
+                raise ValueError("expected same-length mutation")
+            si = path / "requirements.json"
+            si.write_bytes(requirements.replace(sha, hashlib.sha256(data).hexdigest().encode()))
+            accepted = budget == threshold
+            for api in ("cli", "python"):
+                folder = path / f"{api}-{budget}"
+                shutil.copytree(
+                    reference / "1-gmsh-cli", folder, ignore=shutil.ignore_patterns("results")
+                )
+                case = folder / "case.json"
+                case.write_bytes(data)
+                if api == "cli":
+                    answer = subprocess.run(
+                        [build / "uvlas", "run", case, "--si-requirements", si],
+                        capture_output=True,
+                        check=False,
+                    )
+                    if answer.returncode != (0 if accepted else 5):
+                        raise ValueError(answer.stderr)
+                else:
+                    result = uvlas.run(case, si_requirements=si)
+                    if result.ok != accepted or (
+                        not accepted and result.failure.code != uvlas.FailureCode.ResourceExceeded
+                    ):
+                        raise ValueError("unexpected allocation decision")
+                saved = folder / "results"
+                status = json.loads((saved / "status.json").read_bytes())
+                print(api, budget, status)
+                if status["ok"] != accepted:
+                    raise ValueError(status)
+                if accepted:
+                    if (saved / "comparison-input.csv").read_bytes() != expected:
+                        raise ValueError("changed values")
+                elif any(saved.glob("*.csv")):
+                    raise ValueError("partial output")
+
+
+if __name__ == "__main__":
+    check(*(Path(value).resolve() for value in sys.argv[1:]))

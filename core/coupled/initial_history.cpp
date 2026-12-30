@@ -14,7 +14,7 @@ using namespace structure::chart_detail;
 using numeric::Code;
 using numeric::Failure;
 using Bytes = std::span<const unsigned char>;
-using Z = boost::multiprecision::cpp_int;
+using Z = numeric::ExactInteger;
 constexpr std::array<unsigned char, 8> tag{'J', '1', '-', 'I', 'N', 'I', 'T', 1};
 constexpr auto corrupt = Code::CheckpointCorrupt, limit = Code::ResourceExceeded;
 void require(bool ok, Code c = corrupt) {

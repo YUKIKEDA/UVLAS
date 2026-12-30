@@ -233,7 +233,7 @@ void append(Rows& rows, const PgTraceSide& side, const Restriction& restriction,
         terms[1] = multiply(terms[1], factor, work);
     }
     const auto units = side.transform.units();
-    const auto denominator = boost::multiprecision::cpp_int(1) << side.transform.bits();
+    const auto denominator = numeric::ExactInteger(1) << side.transform.bits();
     for (unsigned j = 0; j < local.size(); ++j) {
         Triple terms;
         for (unsigned k = 0; k <= j; ++k) {
@@ -241,7 +241,7 @@ void append(Rows& rows, const PgTraceSide& side, const Restriction& restriction,
             const auto& unit = units[j * (j + 1) / 2 + k];
             if (unit == 0)
                 continue;
-            const Q weight(boost::multiprecision::cpp_int(unit), denominator);
+            const Q weight(numeric::ExactInteger(unit), denominator);
             work.check(weight);
             for (unsigned f = 0; f < 3; ++f) {
                 work.charge(local[k][f].size());

@@ -6,7 +6,7 @@
 namespace uvlas::structure::shell::history_detail {
 using namespace chart_detail;
 using Bytes = std::span<const unsigned char>;
-using Z = boost::multiprecision::cpp_int;
+using Z = numeric::ExactInteger;
 constexpr auto corrupt = Code::CheckpointCorrupt;
 constexpr auto incompatible = Code::CheckpointIncompatible;
 constexpr auto limit = Code::ResourceExceeded;

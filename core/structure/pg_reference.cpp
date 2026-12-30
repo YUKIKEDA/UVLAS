@@ -381,7 +381,7 @@ void accumulate(R& sum, const R& term, const Q& weight, Work& work) {
 }
 void change_basis(std::span<PgShape> row, const PgTransform& transform, Work& work) {
     const auto t = transform.units();
-    const auto denominator = boost::multiprecision::cpp_int(1) << transform.bits();
+    const auto denominator = numeric::ExactInteger(1) << transform.bits();
     // Traverse backwards so each product still reads the original prefix.
     for (std::size_t j = row.size(); j-- > 0;) {
         PgShape sum{};
@@ -390,7 +390,7 @@ void change_basis(std::span<PgShape> row, const PgTransform& transform, Work& wo
             const auto& unit = t[j * (j + 1) / 2 + i];
             if (unit == 0)
                 continue;
-            const Q weight(boost::multiprecision::cpp_int(unit), denominator);
+            const Q weight(numeric::ExactInteger(unit), denominator);
             work.inspect(weight);
             accumulate(sum.value, row[i].value, weight, work);
             for (unsigned k = 0; k < 3; ++k)

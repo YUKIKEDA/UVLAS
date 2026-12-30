@@ -6,7 +6,7 @@
 
 namespace uvlas::io {
 namespace {
-using boost::multiprecision::cpp_int;
+using cpp_int = numeric::ExactInteger;
 using boost::multiprecision::msb;
 static_assert(std::numeric_limits<double>::is_iec559 && sizeof(double) == 8);
 

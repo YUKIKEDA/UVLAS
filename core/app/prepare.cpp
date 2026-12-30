@@ -6,6 +6,8 @@
 #include "io/static_files.hpp"
 #include "io/traction_execution.hpp"
 
+#include <limits>
+
 namespace uvlas::app {
 namespace {
 // Host work limits for the single clamped rectangular PG plate. Orders,
@@ -43,6 +45,35 @@ constexpr io::StaticFileLimits files{
     {2 * source_bytes, 2 * (source_bytes + 1), 2 * (source_bytes + 1), 2 * source_bytes},
     256 * 1024};
 
+std::uint64_t limb_limit(const io::CheckedCase& checked) {
+    using namespace io::schema_detail;
+    const auto root = ExternalAccess::root(checked.input().catalog());
+    const auto bytes = integer(field(field(root, "resources"), "maximum_memory_bytes"));
+    check(bytes >= 0);
+    return static_cast<std::uint64_t>(bytes);
+}
+void include_input(numeric::LimbBudget& limbs, const io::CheckedCase& checked) {
+    // The pinned Boost fixed-width Karatsuba path requests a single
+    // scratch of 5*max(a,b) words plus up to a+b temporary result words.
+    // The plate, transform and rank backends use at most 8192 bits and
+    // execute serially. Keep the full allowance throughout the run.
+    constexpr std::uint64_t fixed_bits = 8192;
+    limbs.borrow(7 * (fixed_bits / 8));
+    const auto include = [&](const numeric::ExactBackend& z) {
+        if (z.capacity() > numeric::ExactBackend::internal_limb_count) {
+            constexpr auto word = sizeof(boost::multiprecision::limb_type);
+            if (z.capacity() >= std::numeric_limits<std::uint64_t>::max() / word)
+                throw std::bad_alloc{};
+            limbs.borrow((z.capacity() + 1) * word);
+        }
+    };
+    for (const auto& file : checked.documents())
+        for (const auto& row : file.components())
+            for (const auto* q : {&row.value, &row.uncertainty}) {
+                include(q->backend().num());
+                include(q->backend().denom());
+            }
+}
 numeric::Result<void> certify(const io::PreparedStaticPlate& model,
                               const io::StaticNumerics& policy,
                               const std::stop_token& stop) noexcept {
@@ -66,6 +97,8 @@ numeric::Result<void> prepare(const io::CheckedCase& source, const std::filesyst
     using namespace io::schema_detail;
     const auto analysis = field(ExternalAccess::root(source.input().catalog()), "analysis");
     if (tag(analysis) == "static" && tag(analysis, "physics") == "structural") {
+        numeric::LimbBudget limbs(limb_limit(source));
+        include_input(limbs, source);
         auto model = io::prepare_traction_files(source, si, files, stop);
         if (!model)
             return std::unexpected(model.error());
@@ -85,7 +118,7 @@ numeric::Result<void> prepare(const io::CheckedCase& source, const std::filesyst
 namespace {
 io::StaticRunLimits run_limits() {
     using namespace aero::detail;
-    const io::Rational width(1, boost::multiprecision::cpp_int(1) << 80);
+    const io::Rational width(1, numeric::ExactInteger(1) << 80);
     const coupled::j1::Limits settings{
         {trace, trace, 20},
         {500000000, 8192},
@@ -133,6 +166,8 @@ numeric::Result<std::string> run_static(const io::CheckedCase& checked,
         auto destination = static_destination(source);
         if (!destination)
             return std::unexpected(destination.error());
+        numeric::LimbBudget limbs(limb_limit(checked));
+        include_input(limbs, checked);
         auto input = io::prepare_traction_files(checked, si, files, stop);
         if (!input)
             return publish_static(source, *destination, nullptr, 0, nullptr,

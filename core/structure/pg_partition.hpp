@@ -33,7 +33,7 @@ struct PgLineOrigin {
     std::size_t index;
 };
 struct PgSupportLine {
-    std::array<boost::multiprecision::cpp_int, 3> coefficients;
+    std::array<numeric::ExactInteger, 3> coefficients;
     std::vector<PgLineOrigin> sources;
 };
 struct PgIntersection {

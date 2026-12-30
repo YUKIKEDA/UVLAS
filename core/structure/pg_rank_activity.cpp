@@ -7,7 +7,7 @@
 namespace uvlas::structure::rank_detail {
 namespace {
 using Q = Rational;
-using Z = boost::multiprecision::cpp_int;
+using Z = numeric::ExactInteger;
 using Point = PgPoint;
 using Polygon = std::vector<Point>;
 using Line = std::array<Z, 3>;
