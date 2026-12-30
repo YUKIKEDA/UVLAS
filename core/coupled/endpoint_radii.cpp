@@ -225,7 +225,10 @@ endpoint_radii(const TransientModel& model, const TransientInput& x, const Trans
     }
     auto projected = apply(m, now, value, material, current, false, work);
     EndpointRadii out{std::move(projected.vertex_force), std::move(projected.normal_speed),
-                      std::move(projected.material_speed), 0};
+                      std::move(projected.material_speed), 0, std::move(projected.moment)};
+    const auto origin = norm(value.origin);
+    for (const auto& r : out.vertex_force)
+        out.moment += origin * r;
     std::vector<Q> birth(p + 1);
     if (history) {
         for (std::size_t i = 0; i < history->released.size(); ++i) {

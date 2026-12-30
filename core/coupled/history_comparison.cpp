@@ -3,6 +3,10 @@
 #include "coupled/endpoint_radii.hpp"
 #include "coupled/pg_grid.hpp"
 #include "structure/pg_chart_detail.hpp"
+
+#include <cmath>
+#include <limits>
+
 namespace uvlas::coupled::j1::comparison_detail {
 using namespace structure;
 using namespace structure::chart_detail;
@@ -147,10 +151,20 @@ Widths projected_shapes(const TransientModel& model, const TransientInput& x,
     }
     return result;
 }
-void widen(const TransientModel& model, const TransientInput& x, const TransientLimits& e,
-           const TransientAction& a, std::span<const aero::Position> material,
-           const StepVariation* history, const Widths& shape, std::vector<Entry>& entries,
-           Work& work, const numeric::ExecutionBudget* clock) {
+double outward(const Q& value) {
+    auto d = value.convert_to<double>();
+    if (value < 0 || !std::isfinite(d))
+        throw Code::PrecisionUnresolved;
+    if (Q(d) < value)
+        d = std::nextafter(d, std::numeric_limits<double>::infinity());
+    if (!std::isfinite(d) || Q(d) < value)
+        throw Code::PrecisionUnresolved;
+    return d;
+}
+EndpointLoad widen(const TransientModel& model, const TransientInput& x, const TransientLimits& e,
+                   const TransientAction& a, std::span<const aero::Position> material,
+                   const StepVariation* history, const Widths& shape, std::vector<Entry>& entries,
+                   Work& work, const numeric::ExecutionBudget* clock) {
     const auto& trial = model.plate.trial;
     auto g = model.grid;
     g.key = x.key;
@@ -192,6 +206,16 @@ void widen(const TransientModel& model, const TransientInput& x, const Transient
             add_width(w);
     if (row != entries.size())
         throw Code::StaleGeneration;
+    Q force{};
+    for (const auto& w : r.vertex_force)
+        force += w;
+    EndpointLoad load{x.key, a.flow.value.origin, {}, {}, {}};
+    for (unsigned j = 0; j < 6; ++j) {
+        work.charge();
+        load.local[j] = j < 3 ? a.flow.force[j] : a.flow.moment[j - 3];
+        load.mapping[j] = outward(j < 3 ? force : r.moment);
+    }
+    return load;
 }
 } // namespace
 numeric::Result<void> HistoryComparison::admit(numeric::EigenStamp live,
@@ -212,13 +236,16 @@ numeric::Result<void> HistoryComparison::admit(numeric::EigenStamp live,
     if (!plan)
         return std::unexpected(plan.error());
     // Reserve a complete verification even when the inverse can be reused.
+    if (n > budget.bytes / sizeof(std::array<double, 6>))
+        return std::unexpected(Failure(Code::ResourceExceeded, "history.comparison.loads"));
+    budget.bytes -= n * sizeof(std::array<double, 6>);
     if (n > budget.order || !budget.input_bits || plan->preparation_bytes > budget.bytes ||
         plan->bound_bytes > budget.bytes || plan->bound_actions > budget.actions ||
         plan->preparation_actions > budget.actions - plan->bound_actions)
         return std::unexpected(Failure(Code::ResourceExceeded, "history.comparison.plan"));
     return {};
 }
-numeric::Result<numeric::ComparisonBounds> HistoryComparison::bound(
+numeric::Result<HistoryComparison::Bound> HistoryComparison::bound(
     numeric::ComparisonLimits budget, const TransientModel& model, const TransientInput& x,
     const TransientLimits& e, const StepVariation& history, const StepLinearization& step,
     const std::stop_token& stop, const numeric::ExecutionBudget* clock) noexcept {
@@ -263,10 +290,16 @@ numeric::Result<numeric::ComparisonBounds> HistoryComparison::bound(
         for (const auto& point : step.next.material)
             material.push_back(point.position);
         const auto shape = projected_shapes(model, x, e, work);
-        widen(model, x, e, step.action, material, &history, shape, residual, work, clock);
+        auto load =
+            widen(model, x, e, step.action, material, &history, shape, residual, work, clock);
+        using Sensitivity = std::array<double, 6>;
+        if (n > budget.bytes / sizeof(Sensitivity))
+            throw Code::ResourceExceeded;
+        budget.bytes -= n * sizeof(Sensitivity);
         if (!inverse_) {
             storage<Entry>(work, n, 2);
             auto columns = take(numeric::ComparisonColumns::start(stamp_, n, budget, stop, clock));
+            std::vector<Sensitivity> sensitivity(n);
             TransientPoint fixed;
             const auto first = n - 3 * material.size();
             material.assign(material.size(), {});
@@ -276,8 +309,13 @@ numeric::Result<numeric::ComparisonBounds> HistoryComparison::bound(
                     take(comparison_detail::original_column(model, x, e, col, fixed, stop));
                 if (col >= first)
                     material[(col - first) / 3][(col - first) % 3].hi = 1;
-                widen(model, x, e, column.action, material, nullptr, shape, column.rows, work,
-                      clock);
+                const auto values = widen(model, x, e, column.action, material, nullptr, shape,
+                                          column.rows, work, clock);
+                for (unsigned j = 0; j < 6; ++j) {
+                    work.charge();
+                    const auto [center, width] = grid::read(values.local[j]);
+                    sensitivity[col][j] = outward(abs(center) + width + Q(values.mapping[j]));
+                }
                 if (col >= first)
                     material[(col - first) / 3][(col - first) % 3].hi = 0;
                 if (auto appended = columns.append(col, column.rows, stop, clock); !appended)
@@ -287,10 +325,24 @@ numeric::Result<numeric::ComparisonBounds> HistoryComparison::bound(
             if (prepared.preparation_actions() > budget.actions)
                 throw Code::ResourceExceeded;
             budget.actions -= prepared.preparation_actions();
+            load_columns_ = std::move(sensitivity);
             inverse_.emplace(std::move(prepared));
         }
         inspect();
-        return take(inverse_->bound(stamp_, residual, budget, stop, clock));
+        auto solved = take(inverse_->bound(stamp_, residual, budget, stop, clock));
+        if (solved.absolute.size() != n || load_columns_.size() != n)
+            throw Code::StaleGeneration;
+        for (unsigned j = 0; j < 6; ++j) {
+            Q error{};
+            for (std::size_t col = 0; col < n; ++col) {
+                work.charge();
+                error += Q(load_columns_[col][j]) * solved.absolute[col];
+                work.check(error);
+            }
+            load.solve[j] = outward(error);
+        }
+        inspect();
+        return HistoryComparison::Bound{std::move(solved), std::move(load)};
     });
 }
 } // namespace uvlas::coupled::j1

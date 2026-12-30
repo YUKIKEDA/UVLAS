@@ -79,7 +79,7 @@ numeric::Result<void> FlutterTrack::append(const FlutterSearch& search, const Fl
         work.check(*trial.from);
     storage<TrackedSpectrum>(work, 1, 4);
     storage<numeric::AngleDecision>(work, count);
-    storage<numeric::CheckedRates>(work, count, 4);
+    storage<CheckedMode>(work, count, 4);
     storage<FlutterMode>(work, count, 2);
     storage<numeric::RootGroup>(work, count);
     storage<std::array<std::size_t, 2>>(work, count);
@@ -99,6 +99,8 @@ numeric::Result<void> FlutterTrack::append(const FlutterSearch& search, const Fl
         if (!value)
             return std::unexpected(value.error());
         if (value->pair.requested.residual.scope != trial.branch ||
+            value->endpoint_loads.real.key != point.endpoint_key() ||
+            value->endpoint_loads.imag.key != point.endpoint_key() ||
             value->pair.requested.normalization.scope != trial.branch ||
             (value->pair.requested.backward &&
              value->pair.requested.backward->scope != trial.branch))

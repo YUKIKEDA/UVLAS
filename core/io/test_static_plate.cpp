@@ -1244,7 +1244,7 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
         const auto& free = chart.data().free_columns;
         const auto& eq = chart.equations().data();
         std::vector<FlutterMode> result;
-        std::vector<num::CheckedRates> checks;
+        std::vector<uvlas::io::CheckedMode> checks;
         pair.requested.residual.scope = pair.requested.normalization.scope = 1;
         pair.diagonal.assign((*point)->order(), 1.);
         pair.eigenvalue.real.hi = 1.;
@@ -1277,7 +1277,11 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
             result.push_back(std::move(*mode));
             auto rated = num::with_rates(num::Result<num::PairCheck>(pair), search->step);
             REQUIRE(rated);
-            checks.push_back(std::move(*rated));
+            checks.push_back({std::move(rated->pair), std::move(rated->rates), {}});
+            checks.back().endpoint_loads.real.key = k;
+            checks.back().endpoint_loads.imag.key = k;
+            checks.back().endpoint_loads.real.mapping[1] = i + 1.;
+            checks.back().endpoint_loads.imag.solve[4] = i + 2.;
         }
         FlutterTrial trial{search->source.digest,
                            search->requirements.digest,
@@ -1289,7 +1293,7 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
                            speed};
         unsigned calls = 0;
         bool fail = false;
-        auto provide = [&](std::size_t i) -> num::Result<num::CheckedRates> {
+        auto provide = [&](std::size_t i) -> num::Result<uvlas::io::CheckedMode> {
             ++calls;
             if (fail && i == 1)
                 return std::unexpected(num::Failure(Code::PrecisionUnresolved, "test.second"));
@@ -1316,6 +1320,14 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
             REQUIRE(mismatch.error().code == Code::StaleGeneration);
             REQUIRE(track.points().size() == 1);
             --checks[0].pair.requested.residual.scope;
+            for (auto* load : {&checks[1].endpoint_loads.real, &checks[1].endpoint_loads.imag}) {
+                ++load->key.trial;
+                auto stale_load = track.append(*search, trial, **point, stamp, 2, provide);
+                REQUIRE_FALSE(stale_load);
+                REQUIRE(stale_load.error().code == Code::StaleGeneration);
+                REQUIRE(track.points().size() == 1);
+                --load->key.trial;
+            }
         } else {
             CaseHistory::Regularity unresolved{};
             unresolved.rank.kind = num::BranchKind::Unresolved;
@@ -1367,6 +1379,8 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
     REQUIRE(last.roots.size() == 2);
     REQUIRE(last.angles == std::vector<num::AngleDecision>{num::AngleDecision::Within});
     REQUIRE(last.roots.front().rates.at_static_boundary);
+    REQUIRE(last.roots.front().endpoint_loads.real.mapping[1] == 1.);
+    REQUIRE(last.roots.front().endpoint_loads.imag.solve[4] == 2.);
     REQUIRE(last.roots.front().pair.vector.back().imag.hi == 1.);
     auto first = std::span(left_bank).first(2);
     auto second = std::span(right_bank).first(2);
@@ -1510,6 +1524,40 @@ TEST_CASE("Native physical recheck rejects a false mode after both bounded actio
     REQUIRE(check.error().code == Code::PrecisionUnresolved);
     REQUIRE(std::string_view(check.error().operation.data()) == "eigenpair.check");
     REQUIRE(point->forward().used == 2);
+}
+TEST_CASE("Retired history zero root retains both endpoint loads without another action",
+          "[.endpoint-load][CS-02][J1-D05][J1-D07][N4-07]") {
+    uvlas::numeric::EigenStamp stamp{};
+    auto point = native_point("solve-flutter-extract", &stamp);
+    uvlas::numeric::ArnoldiCandidates probe{};
+    probe.stamp = stamp;
+    auto& mode = probe.candidates.emplace_back();
+    mode.vector.resize(point->diagonal().size());
+    REQUIRE(mode.vector.size() == 908);
+    // The previous position of a retiring particle is never sampled.
+    // An exact null mode tests the success path without declaring a
+    // physical flutter mode or dividing endpoint observations by zero.
+    mode.vector.at(871) = 1.;
+    auto checked = point->check_right(probe, 0, 1);
+    if (!checked)
+        FAIL(checked.error().operation.data()
+             << " code " << static_cast<int>(checked.error().code));
+    REQUIRE(checked->rates.kind == uvlas::numeric::RootKind::Zero);
+    REQUIRE_FALSE(checked->rates.principal);
+    REQUIRE(checked->pair.actions == 2);
+    REQUIRE(point->forward().used == 2);
+    const uvlas::coupled::transfer::Key key{stamp.model, stamp.generation, 1, 5, stamp.trial};
+    point.reset();
+    for (auto* load : {&checked->endpoint_loads.real, &checked->endpoint_loads.imag}) {
+        REQUIRE(load->key == key);
+        for (unsigned j = 0; j < 6; ++j) {
+            const auto& value = load->local[j];
+            REQUIRE(abs(Rational(value.center.hi) + Rational(value.center.lo)) <=
+                    Rational(value.radius));
+            REQUIRE(load->mapping[j] >= 0);
+            REQUIRE(load->solve[j] >= 0);
+        }
+    }
 }
 TEST_CASE("Native flutter respects cancellation and action limits across calls",
           "[.][CS-02][J1-D05][N4-07][N4-08]") {
@@ -2193,6 +2241,7 @@ TEST_CASE("Two-panel Case original coefficients and mapping inputs",
         auto other = comparison.admit(live, verify.limits, t.model, copy);
         REQUIRE_FALSE(other);
         REQUIRE(other.error().code == Code::StaleGeneration);
+        std::optional<j1::EndpointLoad> positive;
         for (unsigned pass = 0; pass < 2; ++pass) {
             if (pass)
                 direction[material + 3 * 6 + 3].hi *= -1;
@@ -2202,6 +2251,46 @@ TEST_CASE("Two-panel Case original coefficients and mapping inputs",
                      << " code " << static_cast<int>(result.error().code) << " pass " << pass);
             REQUIRE(result->require_complete());
             REQUIRE(result->component_error.size() == 908);
+            REQUIRE(result->endpoint_load);
+            const auto& load = *result->endpoint_load;
+            REQUIRE(load.key == k);
+            for (unsigned a = 0; a < 3; ++a) {
+                REQUIRE(load.origin[a].hi == x.origin[a].hi);
+                REQUIRE(load.origin[a].lo == x.origin[a].lo);
+            }
+            auto component = [](const auto& v) {
+                const Rational scale =
+                    v.exponent >= 0 ? Rational(boost::multiprecision::cpp_int(1) << v.exponent)
+                                    : Rational(1, boost::multiprecision::cpp_int(1) << -v.exponent);
+                return std::pair{Rational((Rational(v.center.hi) + Rational(v.center.lo)) * scale),
+                                 Rational(Rational(v.radius) * scale)};
+            };
+            bool active_force = false, active_moment = false;
+            for (unsigned j = 0; j < 6; ++j) {
+                const auto [center, local] = component(load.local[j]);
+                const auto& flow = result->step.action.flow;
+                const auto measured = component(j < 3 ? flow.force[j] : flow.moment[j - 3]);
+                REQUIRE(center == measured.first);
+                REQUIRE(local == measured.second);
+                REQUIRE(load.mapping[j] >= 0);
+                REQUIRE(load.solve[j] >= 0);
+                const Rational total = local + Rational(load.mapping[j]) + Rational(load.solve[j]);
+                if (abs(center) > total)
+                    (j < 3 ? active_force : active_moment) = true;
+                if (positive) {
+                    const auto [opposite, gap] = component(positive->local[j]);
+                    REQUIRE(abs(opposite + center) <= gap + Rational(positive->mapping[j]) +
+                                                          Rational(positive->solve[j]) + total);
+                }
+                const auto value = center.convert_to<double>();
+                const auto radius = local.convert_to<double>();
+                CAPTURE(j, value, radius, load.mapping[j], load.solve[j]);
+                REQUIRE(total >= 0);
+            }
+            REQUIRE(active_force);
+            REQUIRE(active_moment);
+            if (!pass)
+                positive = load;
             const auto& err = result->component_error;
             const auto max_error = [&](std::size_t start, std::size_t n) {
                 double peak = 0;

@@ -500,6 +500,7 @@ TEST_CASE("Mapping radii cover both endpoints of a loaded fixed-age birth",
         };
         const auto result = take(radii(1000000));
         REQUIRE(result.vertex_force.size() == 4);
+        REQUIRE(result.moment > 0);
         REQUIRE(result.normal_speed.size() == 1);
         REQUIRE(result.transport.size() == 4);
         for (const auto* group : {&result.vertex_force, &result.normal_speed, &result.transport})
@@ -523,6 +524,7 @@ TEST_CASE("Mapping radii cover both endpoints of a loaded fixed-age birth",
         history.released.front().mu = {0x1p12, 0};
         const auto amplified = take(radii(result.actions));
         REQUIRE(amplified.vertex_force == result.vertex_force);
+        REQUIRE(amplified.moment == result.moment);
         REQUIRE(amplified.normal_speed == result.normal_speed);
         for (std::size_t i = 0; i < 2; ++i) {
             REQUIRE(amplified.transport[i] == result.transport[i]);

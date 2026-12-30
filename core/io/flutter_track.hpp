@@ -1,4 +1,5 @@
 #pragma once
+#include "io/flutter_extraction.hpp"
 #include "io/flutter_mode.hpp"
 #include "io/flutter_queue.hpp"
 #include "numeric/multiplier_rates.hpp"
@@ -11,7 +12,7 @@ namespace uvlas::io {
 // displacement matches, never a unique physical mode ID or stability.
 struct TrackedSpectrum {
     FlutterTrial trial;
-    std::vector<numeric::CheckedRates> roots;
+    std::vector<CheckedMode> roots;
     std::vector<FlutterMode> modes;
     std::vector<numeric::RootGroup> from_parent;
     std::vector<numeric::AngleDecision> angles; // same ordering as from_parent
@@ -24,7 +25,7 @@ class FlutterTrack final {
     numeric::SearchLimits matching_;
 
 public:
-    using Check = std::function<numeric::Result<numeric::CheckedRates>(std::size_t)>;
+    using Check = std::function<numeric::Result<CheckedMode>(std::size_t)>;
     FlutterTrack(structure::PgTraceLimits cap, numeric::SearchLimits matching) noexcept
         : cap_(cap), matching_(matching) {}
     [[nodiscard]] const auto& points() const& noexcept {

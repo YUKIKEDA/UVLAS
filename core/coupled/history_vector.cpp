@@ -146,7 +146,7 @@ apply_history_vector(const TransientModel& m, const TransientInput& x,
             throw Code::InvalidInput;
         auto step =
             checked(apply_fixed_age_linearization(m, x, d, window, c, stop, execution, reusable));
-        std::optional<numeric::ComparisonBounds> certified;
+        std::optional<HistoryComparison::Bound> certified;
         if (certification)
             certified = checked(certification->comparison.bound(
                 certification->limits, m, x, c.endpoint, d, step, stop, execution));
@@ -154,7 +154,7 @@ apply_history_vector(const TransientModel& m, const TransientInput& x,
         const auto next_bound = [&]() -> std::optional<double> {
             if (!certified)
                 return {};
-            return outward(certified->absolute.at(cursor++));
+            return outward(certified->state.absolute.at(cursor++));
         };
         const auto& next = step.next;
         std::vector<Word> y;
@@ -183,7 +183,7 @@ apply_history_vector(const TransientModel& m, const TransientInput& x,
                         put(z, outward(gap));
                     else if (certified) {
                         // Exact kinematic residual: delta u = 3 delta r / (2 h).
-                        Q radius = certified->absolute.at(component++);
+                        Q radius = certified->state.absolute.at(component++);
                         if (velocity)
                             radius *= 3 / (2 * m.plate.step);
                         put(z, outward(radius + gap));
@@ -226,9 +226,10 @@ apply_history_vector(const TransientModel& m, const TransientInput& x,
         // are exact two-word copies. The new attached trace is not a slot.
         for (const auto& b : next.released)
             put(b.mu, 0.);
-        if (y.size() != values.size() || (certified && cursor != certified->absolute.size()))
+        if (y.size() != values.size() || (certified && cursor != certified->state.absolute.size()))
             throw Code::StaleGeneration;
-        return HistoryProduct{std::move(y), peak, std::move(step), std::move(errors)};
+        return HistoryProduct{std::move(y), peak, std::move(step), std::move(errors),
+                              certified ? std::optional{certified->load} : std::nullopt};
     });
 }
 numeric::Result<std::vector<HistoryResidual>>
