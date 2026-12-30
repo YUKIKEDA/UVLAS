@@ -88,8 +88,9 @@ def dimensions(case):
             add(f"/analysis/intervals/0/{field}", T)
     elif case["analysis"]["kind"] == "flutter":
         add("/analysis/step", T)
-        for endpoint in ("lower", "upper"):
-            add("/analysis/intervals/0/" + endpoint, V)
+        for j in range(len(case["analysis"]["intervals"])):
+            for endpoint in ("lower", "upper"):
+                add(f"/analysis/intervals/{j}/" + endpoint, V)
         if case["analysis"]["wake"]["retention"]["kind"] == "closed_window":
             for name, dim in (("duration", T), ("distance", L), ("error_budget", D)):
                 add("/analysis/wake/retention/" + name, dim)
@@ -105,16 +106,17 @@ def dimensions(case):
             ("eigenvalue_relative", D),
         ):
             add(association + name, dim)
-        branch = "/analysis/branches/0/continuation/"
-        for name in (
-            "initial_increment",
-            "minimum_increment",
-            "maximum_increment",
-            "arclength/speed_scale",
-        ):
-            add(branch + name, V)
-        for i, dim in enumerate((L, V, G, L, G)):
-            add(branch + f"arclength/state_scales/{i}/values", dim, 1 if i in (2, 4) else 3)
+        for j in range(len(case["analysis"]["branches"])):
+            branch = f"/analysis/branches/{j}/continuation/"
+            for name in (
+                "initial_increment",
+                "minimum_increment",
+                "maximum_increment",
+                "arclength/speed_scale",
+            ):
+                add(branch + name, V)
+            for i, dim in enumerate((L, V, G, L, G)):
+                add(branch + f"arclength/state_scales/{i}/values", dim, 1 if i in (2, 4) else 3)
         eigen = case["numerics"]["eigen"]
         add("/numerics/eigen/eigenvalue_scale")
         add("/numerics/eigen/backend_tolerance")
@@ -380,6 +382,20 @@ def make(output, label):
         analysis.update(step=0.25, intervals=[{"lower": 6, "upper": 8}])
         analysis["search"]["maximum_points"] = 5
         analysis["branches"][0]["continuation"]["maximum_points"] = 5
+        if label.startswith("solve-flutter-visit"):
+            analysis["intervals"] = [
+                {"lower": 8, "upper": 9},
+                {"lower": 6, "upper": 7},
+                {"lower": 6, "upper": 9},
+            ]
+            other = copy.deepcopy(analysis["branches"][0])
+            other["id"] = "2"
+            analysis["branches"].append(other)
+            analysis["search"]["coverage"]["branches"] = ["2", "1"]
+            if "global" in label:
+                analysis["search"]["maximum_points"] = 3
+            if "local" in label:
+                other["continuation"]["maximum_points"] = 1
         if label != "solve-flutter-all":
             analysis["wake"]["retention"] = {
                 "kind": "closed_window",
@@ -462,6 +478,9 @@ for name in [
     "solve-start-free-zero",
     "solve-start-free-plus",
     "solve-flutter-free-plus",
+    "solve-flutter-visit-free-zero",
+    "solve-flutter-visit-global-free-zero",
+    "solve-flutter-visit-local-free-zero",
     "solve-flutter-all",
     "solve-flutter-half",
     "solve-flutter-short",
