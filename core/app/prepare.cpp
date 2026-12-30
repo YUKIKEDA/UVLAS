@@ -3,6 +3,7 @@
 #include "app/catalog.hpp"
 #include "app/static_output.hpp"
 #include "io/external_detail.hpp"
+#include "io/flutter_search.hpp"
 #include "io/prescribed_checkpoint.hpp"
 #include "io/static_files.hpp"
 #include "io/traction_execution.hpp"
@@ -48,6 +49,16 @@ constexpr io::StaticFileLimits files{
     {2 * source_bytes, 2 * (source_bytes + 1), 2 * (source_bytes + 1), 2 * source_bytes},
     256 * 1024};
 
+// Validate the search contract before attempting any output. The PG model,
+// eigen policy and physical coverage are separate gates.
+std::unexpected<numeric::Failure> flutter(const io::CheckedCase& source,
+                                          const std::filesystem::path& si,
+                                          const std::stop_token& stop) noexcept {
+    auto search = io::prepare_flutter_search(source, si, files, stop);
+    if (!search)
+        return std::unexpected(search.error());
+    return std::unexpected(numeric::Failure(numeric::Code::Unsupported, "flutter.solver"));
+}
 numeric::Result<void> certify(const io::PreparedStaticPlate& model,
                               const io::StaticNumerics& policy,
                               const std::stop_token& stop) noexcept {
@@ -70,6 +81,8 @@ numeric::Result<void> prepare(const io::CheckedCase& source, const std::filesyst
                               const std::stop_token& stop) noexcept try {
     using namespace io::schema_detail;
     const auto analysis = field(ExternalAccess::root(source.input().catalog()), "analysis");
+    if (tag(analysis) == "flutter")
+        return flutter(source, si, stop);
     if (tag(analysis) == "static" && tag(analysis, "physics") == "structural") {
         auto model = io::prepare_traction_files(source, si, files, stop);
         if (!model)
@@ -324,6 +337,8 @@ numeric::Result<std::string> run_static(const io::CheckedCase& checked,
                            io::schema_detail::tag(analysis, "physics") == "coupled";
     if (resume && !transient)
         return std::unexpected(numeric::Failure(numeric::Code::Unsupported, "resume.analysis"));
+    if (io::schema_detail::tag(analysis) == "flutter")
+        return flutter(checked, si, stop);
     if (io::schema_detail::tag(analysis) == "static" &&
         io::schema_detail::tag(analysis, "physics") == "structural") {
         if (seconds)
