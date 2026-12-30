@@ -1,6 +1,8 @@
 #include "app/catalog.hpp"
 #include "app/flutter.hpp"
 #include "coupled/advance_j1.hpp"
+#include "io/branch_corrector.hpp"
+#include "io/branch_plane.hpp"
 #include "io/case_history.hpp"
 #include "io/flutter_arnoldi.hpp"
 #include "io/flutter_search.hpp"
@@ -13,6 +15,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <filesystem>
@@ -1003,6 +1006,275 @@ TEST_CASE("Flutter Case prepares the selected PG branch and its own material win
     }
 }
 
+TEST_CASE("Inclined wing prediction and arclength correction share one execution budget",
+          "[CS-02][J1-D04][J1-D08][N4-05]") {
+    const auto cfg = run_limits();
+    const auto start = flutter_point("solve-flutter-free-plus", 1, 6);
+    const auto target = flutter_point("solve-flutter-free-plus", 1, 7);
+    REQUIRE(start);
+    REQUIRE(target);
+    const auto& plate = start->plate();
+    const auto id = plate.seed().id;
+    const uvlas::coupled::transfer::Key first{3, 4, 1, 5, 6}, next{3, 5, 1, 5, 6};
+    const auto from = plate.input().conditions(first, Rational(1, 4), 2);
+    const auto to = target->plate().input().conditions(next, Rational(1, 4), 2);
+    REQUIRE(from);
+    REQUIRE(to);
+    auto clock =
+        uvlas::numeric::ExecutionBudget::start(start->validated_at(), start->numerics().execution);
+    REQUIRE(clock);
+    const auto options = apply_static_policy(start->numerics(), cfg.solver);
+    const auto speeds = transport_criteria(start->numerics());
+    REQUIRE(options);
+    REQUIRE(speeds);
+    auto sheet = j1::seed_free(plate.trial(), plate.seed(), *from, options->tangent.value);
+    REQUIRE(sheet);
+    auto parent =
+        j1::solve_free(plate.trial(), plate.seed(), *from, *sheet, *speeds, *options, {}, &*clock);
+    if (!parent)
+        FAIL(parent.error().operation.data());
+    auto prediction = j1::predict_free(plate.trial(), *parent, *to, Rational(1, 6), *speeds,
+                                       *options, {}, &*clock);
+    if (!prediction)
+        FAIL(prediction.error().operation.data());
+    const BranchPlane plane{{*target, {id, prediction->free}, prediction->wake},
+                            {prediction->increment.value, prediction->increment.low, 1}};
+    const BranchCorrection domain{6, 8, Rational(1, 1000000000000LL), admission.each};
+    auto result = correct_branch(plane, next, domain, cfg.solver, {}, &*clock);
+    if (!result)
+        FAIL(result.error().operation.data() << " code " << static_cast<int>(result.error().code));
+    const auto& eq = result->corrected;
+    const auto& end = result->path.back();
+    REQUIRE(result->path.size() > 1);
+    REQUIRE(result->path.size() == eq.branch.history.size());
+    REQUIRE(result->path.front().speed == 7);
+    REQUIRE(result->path.front().residual == 0);
+    REQUIRE(end.speed != 7);
+    REQUIRE(end.speed > 6);
+    REQUIRE(end.speed < 8);
+    REQUIRE(eq.branch.conditions.key == next);
+    REQUIRE(eq.branch.free != prediction->free);
+    auto metric = BranchMetric::prepare(*target, domain.each);
+    REQUIRE(metric);
+    const auto norm = metric->product(plane.tangent, plane.tangent);
+    REQUIRE(norm);
+    REQUIRE(end.residual * end.residual <= *norm * domain.tolerance * domain.tolerance);
+    auto reloaded = flutter_point("solve-flutter-free-plus", 1, end.speed);
+    REQUIRE(reloaded);
+    auto actual = reloaded->plate().input().conditions(next, Rational(1, 4), 2);
+    REQUIRE(actual);
+    REQUIRE(actual->transport == eq.branch.conditions.transport);
+    const BranchPoint accepted{*reloaded, {id, eq.branch.free}, eq.wake};
+    const auto check = metric->offset(plane.tangent, accepted, plane.prediction);
+    REQUIRE(check);
+    REQUIRE(*check == end.residual);
+    auto used = clock->inspect({});
+    REQUIRE(used);
+    REQUIRE(used->spent.iterations == result->path.size() + parent->branch.history.size() - 2);
+    CAPTURE(end.speed.convert_to<double>(), result->path.size(), used->spent.iterations);
+    REQUIRE(eq.branch.history.back().force < eq.branch.history.front().force);
+}
+TEST_CASE("Branch correction solves speed and all wake rows in the same Newton system",
+          "[CS-02][J1-D04][J1-D08][N4-05]") {
+    const auto cfg = run_limits();
+    const auto input = flutter_point("solve-flutter-metric-free-zero", 1, 6);
+    REQUIRE(input);
+    const uvlas::coupled::transfer::Key key{3, 4, 1, 5, 6};
+    const auto& plate = input->plate();
+    auto flow = plate.input().conditions(key, Rational(1, 4), 2);
+    REQUIRE(flow);
+    auto sheet = j1::seed_free(plate.trial(), plate.seed(), *flow, cfg.solver.tangent.value);
+    REQUIRE(sheet);
+    REQUIRE(sheet->size() == 6);
+    const auto n = 3 * (plate.seed().values.size() + sheet->size());
+    std::vector<double> tangent(n), low(n);
+    // Deliberately predict at U=6 with the sheet of U=6.5. The
+    // equilibrium line has dy/dU=-age, independently at each station.
+    for (std::size_t i = 0; i < sheet->size(); ++i) {
+        const auto age = i < 3 ? .25 : .5;
+        tangent[3 * (plate.seed().values.size() + i) + 1] = -age;
+        (*sheet)[i].current[1].hi -= age / 2;
+    }
+    const BranchPoint prediction{*input, plate.seed(), *sheet};
+    const BranchCorrection bounds{6, 8, Rational(1, 1000000000000LL), admission.each};
+    SECTION("the plane and all physical rows intersect at the analytic speed") {
+        const BranchPlane plane{prediction, {tangent, low, 1}};
+        auto clock = uvlas::numeric::ExecutionBudget::start(input->validated_at(),
+                                                            input->numerics().execution);
+        REQUIRE(clock);
+        auto result = correct_branch(plane, key, bounds, cfg.solver, {}, &*clock);
+        if (!result)
+            FAIL(result.error().operation.data()
+                 << " code " << static_cast<int>(result.error().code));
+        const Rational wake_weight(15, 1600);
+        const Rational speed_weight(1, 169);
+        const Rational expected = 6 + wake_weight / 2 / (wake_weight + speed_weight);
+        const auto& eq = result->corrected;
+        REQUIRE(result->path.size() > 1);
+        REQUIRE(result->path.size() == eq.branch.history.size());
+        REQUIRE(result->path.front().residual == 0);
+        const auto& end = result->path.back();
+        REQUIRE(abs(end.speed - expected) < Rational(1, 10000000000LL));
+        REQUIRE(end.residual * end.residual <=
+                (wake_weight + speed_weight) * bounds.tolerance * bounds.tolerance);
+        REQUIRE(abs(end.speed + eq.branch.conditions.transport[1]) < Rational(1, 1000000000000LL));
+        for (std::size_t i = 0; i < sheet->size(); ++i) {
+            const auto& y = eq.wake[i].current[1];
+            const Rational difference = Rational(y.hi) + Rational(y.lo) -
+                                        Rational((*sheet)[i].current[1].hi) -
+                                        Rational((*sheet)[i].current[1].lo);
+            REQUIRE(abs(difference - (Rational(13, 2) - expected) * Rational(i / 3 + 1, 4)) <
+                    Rational(1, 10000000000LL));
+        }
+        auto used = clock->inspect({});
+        REQUIRE(used);
+        REQUIRE(used->spent.iterations == result->path.size() - 1);
+    }
+    SECTION("a zero speed component of the tangent does not divide the system") {
+        const BranchPlane plane{prediction, {tangent, low, 0}};
+        auto result = correct_branch(plane, key, bounds, cfg.solver);
+        if (!result)
+            FAIL(result.error().operation.data()
+                 << " code " << static_cast<int>(result.error().code));
+        REQUIRE(abs(result->path.back().speed - Rational(13, 2)) < Rational(1, 10000000000LL));
+    }
+    SECTION("cancelled, invalid or exhausted correction owns no result") {
+        const BranchPlane plane{prediction, {tangent, low, 1}};
+        std::stop_source cancel;
+        cancel.request_stop();
+        const auto stopped = correct_branch(plane, key, bounds, cfg.solver, cancel.get_token());
+        REQUIRE_FALSE(stopped);
+        REQUIRE(stopped.error().code == Code::Cancelled);
+        auto short_clock = uvlas::numeric::ExecutionBudget::start(
+            input->validated_at(), {input->numerics().execution.nanoseconds, 0});
+        REQUIRE(short_clock);
+        const auto denied = correct_branch(plane, key, bounds, cfg.solver, {}, &*short_clock);
+        REQUIRE_FALSE(denied);
+        REQUIRE(denied.error().code == Code::ResourceExceeded);
+        auto bad = bounds;
+        bad.lower = 7;
+        REQUIRE_FALSE(correct_branch(plane, key, bad, cfg.solver));
+        bad = bounds;
+        bad.upper = 9;
+        const auto outside = correct_branch(plane, key, bad, cfg.solver);
+        REQUIRE_FALSE(outside);
+        REQUIRE(std::string_view(outside.error().operation.data()) == "flutter.arc_domain");
+    }
+}
+TEST_CASE("Branch plane couples signed speed to the free wing and the arclength row",
+          "[CS-02][J1-D04][J1-D08][FD-10]") {
+    const auto tangent_limits = run_limits().solver.tangent;
+    const uvlas::coupled::transfer::Key key{3, 4, 1, 5, 6};
+    const auto wake = [&](const StaticInput& input) {
+        auto flow = input.plate().input().conditions(key, Rational(1, 4), 2);
+        REQUIRE(flow);
+        auto tail =
+            j1::seed_free(input.plate().trial(), input.plate().seed(), *flow, tangent_limits.value);
+        REQUIRE(tail);
+        return std::move(*tail);
+    };
+    constexpr std::size_t shell = 216;
+    constexpr std::size_t n = shell + 18;
+    std::vector<double> t(n), d(n), low(n);
+    SECTION("offset from prediction, normalization, speed and wake columns") {
+        const auto from = flutter_point("solve-flutter-metric-free-zero", 1, 6);
+        const auto to = flutter_point("solve-flutter-metric-free-zero", 1, 8);
+        REQUIRE(from);
+        REQUIRE(to);
+        auto predicted = wake(*from);
+        auto current = wake(*to);
+        const auto initial = from->plate().seed();
+        uvlas::structure::PgValues pg(initial.values.begin(), initial.values.end());
+        pg[0][0] += Rational(1, 2);
+        t[0] = 2;
+        t[shell + 1] = 10;
+        const BranchPlane plane{{*from, {initial.id, pg}, predicted}, {t, low, -13}};
+        const BranchPoint point{*to, to->plate().seed(), current};
+        auto evaluate = [&](const std::stop_token& stop = {}) {
+            return linearize_branch(plane, point, key, {d, low, 1}, admission.each, tangent_limits,
+                                    stop);
+        };
+        std::stop_source cancel;
+        cancel.request_stop();
+        auto stopped = evaluate(cancel.get_token());
+        REQUIRE_FALSE(stopped);
+        REQUIRE(stopped.error().code == Code::Cancelled);
+        const auto other = flutter_point("solve-flutter-metric-free-zero", 2, 8);
+        REQUIRE(other);
+        auto wrong = BranchMetric::prepare(*other, admission.each);
+        REQUIRE(wrong);
+        const auto stale = wrong->offset(plane.tangent, point, plane.prediction);
+        REQUIRE_FALSE(stale);
+        REQUIRE(stale.error().code == Code::StaleGeneration);
+        const Rational tiny(1, boost::multiprecision::cpp_int(1) << 1200);
+        const auto missing =
+            linearize_branch(plane, point, key, {d, low, tiny}, admission.each, tangent_limits);
+        REQUIRE_FALSE(missing);
+        REQUIRE(missing.error().code == Code::PrecisionUnresolved);
+        auto short_limit = tangent_limits;
+        short_limit.value.bytes = 1;
+        const auto denied =
+            linearize_branch(plane, point, key, {d, low, 1}, admission.each, short_limit);
+        REQUIRE_FALSE(denied);
+        REQUIRE(denied.error().code == Code::ResourceExceeded);
+        auto speed = evaluate();
+        if (!speed)
+            FAIL(speed.error().operation.data()
+                 << " code " << static_cast<int>(speed.error().code));
+        REQUIRE(speed->norm_squared == 3);
+        REQUIRE(speed->residual_numerator == -Rational(1, 4) - Rational(1, 20) - Rational(2, 13));
+        REQUIRE(speed->action_numerator == -Rational(1, 13));
+        REQUIRE(speed->wind_conversion == 0);
+        for (const auto& r : speed->transport.residual)
+            REQUIRE(r == uvlas::structure::PgTriple{});
+        for (const auto& r : speed->physical.transport_derivative.residual)
+            REQUIRE((r == uvlas::structure::PgTriple{0, 1, 0}));
+        for (std::size_t i = 0; i < 6; ++i)
+            d[shell + 3 * i + 1] = i < 3 ? -.25 : -.5;
+        const auto moved = evaluate();
+        REQUIRE(moved);
+        REQUIRE(moved->residual_numerator == speed->residual_numerator);
+        REQUIRE(moved->action_numerator == -Rational(1, 13) - Rational(1, 40));
+        for (const auto& r : moved->physical.transport_derivative.residual)
+            REQUIRE(r == uvlas::structure::PgTriple{});
+        std::ranges::fill(t, 0.);
+        const BranchPlane singular{plane.prediction, {t, low, 0}};
+        REQUIRE_FALSE(
+            linearize_branch(singular, point, key, {d, low, 1}, admission.each, tangent_limits));
+        std::swap(predicted[0], predicted[1]);
+        REQUIRE_FALSE(evaluate());
+    }
+    SECTION("speed derivative of eliminated circulation and load at nonzero incidence") {
+        const auto input = flutter_point("solve-flutter-free-plus", 1, 8);
+        REQUIRE(input);
+        auto sheet = wake(*input);
+        const BranchPoint point{*input, input->plate().seed(), sheet};
+        t[0] = 1;
+        const BranchPlane plane{point, {t, low, 0}};
+        const auto result =
+            linearize_branch(plane, point, key, {d, low, -1}, admission.each, tangent_limits);
+        if (!result)
+            FAIL(result.error().operation.data()
+                 << " code " << static_cast<int>(result.error().code));
+        REQUIRE(result->residual_numerator == 0);
+        REQUIRE(result->action_numerator == 0);
+        const auto& response = result->physical.coupled;
+        REQUIRE(response.rows.size() == response.value.wing.rows.size());
+        for (std::size_t i = 0; i < response.rows.size(); ++i) {
+            const auto variation = response.rows[i].circulation;
+            const auto gamma = response.value.wing.rows[i].circulation;
+            REQUIRE(gamma != 0);
+            REQUIRE(std::abs(variation.hi + variation.lo + gamma / 8) < 1e-11);
+        }
+        auto center = [](const auto& x) {
+            return std::ldexp(x.center.hi + x.center.lo, x.exponent);
+        };
+        REQUIRE(std::abs(center(response.value.wing.force[2])) > 1e-6);
+        for (unsigned k = 0; k < 3; ++k)
+            REQUIRE(std::abs(center(response.force[k]) + center(response.value.wing.force[k]) / 4) <
+                    1e-9);
+    }
+}
 TEST_CASE("Case speed uses each wind component's own SI bounds", "[CS-02][J1-D04][IO4-01]") {
     const auto source = file("solve-start-free-zero.json");
     auto side = file("solve-start-free-zero.si");

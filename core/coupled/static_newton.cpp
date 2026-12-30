@@ -1,5 +1,6 @@
 #include "coupled/static_newton.hpp"
 
+#include "coupled/arc_newton.hpp"
 #include "coupled/pg_grid.hpp"
 #include "coupled/static_criteria.hpp"
 
@@ -55,6 +56,29 @@ struct Transport {
 bool steady(const Transport& t, const TransportCriteria& scale) {
     return t.points.size() == t.age.residual.size() && detail::transport_balanced(t.age, scale);
 }
+struct Arc {
+    const detail::ArcSettings& settings;
+    std::vector<ArcSample> path;
+    double norm;
+    bool accepted(const Q& residual) const {
+        return residual * residual <=
+               settings.norm_squared * settings.tolerance * settings.tolerance;
+    }
+    double merit(const Q& residual) const {
+        return finite(as_double(residual * settings.speed_scale) / norm);
+    }
+    aero::Position wind_delta(const Conditions& current, const Q& delta, const Q& width) const {
+        aero::Position wind{};
+        Q peak{};
+        for (unsigned k = 0; k < 3; ++k) {
+            const Q component = current.transport[k] * delta / path.back().speed;
+            wind[k] = grid::pack(component, peak, width);
+            if (component != 0 && wind[k].hi == 0 && wind[k].lo == 0)
+                throw Failure(Code::PrecisionUnresolved, "j1.arc.wind");
+        }
+        return wind;
+    }
+};
 class Linear final : public numeric::KrylovOperator {
     const PlateTrial& trial;
     const State& base;
@@ -65,6 +89,7 @@ class Linear final : public numeric::KrylovOperator {
     const Transport& wake;
     const TransportCriteria& speeds;
     const Q* relative_increment;
+    const Arc* arc;
     Q force_rhs(std::size_t i) const {
         if (relative_increment)
             return 2 * *relative_increment * entry(base.applied, i);
@@ -79,7 +104,8 @@ class Linear final : public numeric::KrylovOperator {
     V action(Input x, Input low, bool residual, const std::stop_token& stop) const {
         if (execution)
             (void)take(execution->inspect(stop));
-        if (x.size() != system.order + 3 * wake.points.size())
+        const auto n = system.order + 3 * wake.points.size();
+        if (x.size() != n + (arc ? 1 : 0))
             throw Failure(Code::InvalidInput, "j1.newton.order");
         PgValues d(system.order / 3);
         Q magnitude{};
@@ -89,13 +115,23 @@ class Linear final : public numeric::KrylovOperator {
         }
         auto change = wake.points;
         AgeBalance delta{};
-        for (std::size_t i = system.order; i < x.size(); ++i) {
+        for (std::size_t i = system.order; i < n; ++i) {
             const auto j = i - system.order;
             change[j / 3].current[j % 3] = {finite(x[i]), low.empty() ? 0 : finite(low[i])};
         }
+        aero::Position wind{};
+        V y(x.size());
+        if (arc) {
+            const Q speed = Q(finite(x[n])) + (low.empty() ? Q(0) : Q(finite(low[n])));
+            wind = arc->wind_delta(flow, speed, limits.tangent.value.conversion.speed);
+            const Q action_row = take(arc->settings.plane.action(
+                x.first(n), low.empty() ? Input{} : low.first(n), speed, stop));
+            y[n] = residual ? as_double(-arc->path.back().residual - action_row)
+                            : as_double(action_row);
+        }
         const auto air = take(detail::aerodynamic_action(
             trial, base.position, {trial.chart.data().id, d}, flow, limits.tangent, stop,
-            wake.input(), change, change.empty() ? nullptr : &delta));
+            wake.input(), change, change.empty() ? nullptr : &delta, wind));
         // Every finite binary64 entry is dyadic. Share its largest
         // denominator so that the packed stiffness product stays exact
         // without a rational reduction for each scalar multiply.
@@ -108,7 +144,6 @@ class Linear final : public numeric::KrylovOperator {
             scaled[j] = numerator(value) * (common / denominator(value));
         }
         const Q factor = system.scale / common;
-        V y(x.size());
         for (std::size_t i = 0; i < system.order; ++i) {
             if (stop.stop_requested())
                 throw Failure(Code::Cancelled, "j1.newton.action");
@@ -144,7 +179,8 @@ class Linear final : public numeric::KrylovOperator {
 public:
     Linear(const PlateTrial& plate, const State& state, const Conditions& a,
            const NewtonLimits& options, PlateSystem matrix, numeric::ExecutionBudget* budget,
-           const Transport& tail, const TransportCriteria& scales, const Q* relative = nullptr)
+           const Transport& tail, const TransportCriteria& scales, const Q* relative = nullptr,
+           const Arc* border = nullptr)
         : trial(plate),
           base(state),
           flow(a),
@@ -153,7 +189,8 @@ public:
           system(std::move(matrix)),
           wake(tail),
           speeds(scales),
-          relative_increment(relative) {
+          relative_increment(relative),
+          arc(border) {
         const numeric::Index n = system.order;
         Sparse k(n, n);
         k.reserve(n * n);
@@ -196,13 +233,15 @@ public:
         // Invert the age stencil at fixed TE, excluding induced-velocity changes.
         const auto width = 3 * (std::size_t(flow.spanwise) + 1);
         const double h = as_double(flow.step);
-        for (std::size_t i = system.order; i < x.size(); ++i) {
+        for (std::size_t i = system.order; i < system.order + 3 * wake.points.size(); ++i) {
             const auto row = (i - system.order) / width;
             out.push_back(finite(row == 0 ? h * x[i]
                                           : (2 * h * x[i] + 4 * out[i - width] -
                                              (row > 1 ? out[i - 2 * width] : 0)) /
                                                 3));
         }
+        if (arc && x.size() == out.size() + 1)
+            out.push_back(finite(x.back() * as_double(arc->settings.speed_scale) / arc->norm));
         return out;
     }
     numeric::Result<V> apply(Input x, const std::stop_token& stop) const override {
@@ -214,7 +253,9 @@ public:
         if (std::ranges::all_of(low, [](double a) { return a == 0; }) &&
             std::ranges::all_of(x, [](double a) { return a == 0; })) {
             V out(x.size());
-            for (std::size_t i = 0; i < x.size(); ++i)
+            if (arc)
+                out.back() = -as_double(arc->path.back().residual);
+            for (std::size_t i = 0; i < x.size() - (arc ? 1 : 0); ++i)
                 out[i] = i < system.order ? as_double(force_rhs(i))
                                           : -as_double(entry(wake.age.residual, i - system.order));
             return out;
@@ -257,7 +298,7 @@ void validate_transport(std::span<const AgePoint> points, const TransportCriteri
 }
 numeric::Correction solve_linear(const Linear& op, const State& base, const Transport& wake,
                                  const TransportCriteria& speeds, const NewtonLimits& options,
-                                 const std::stop_token& stop) {
+                                 const std::stop_token& stop, const Arc* arc = nullptr) {
     auto scales = detail::scales(base, options);
     for (std::size_t i = 0; i < 3 * wake.points.size(); ++i) {
         const Q bound = detail::transport_search_limit(speeds, i % 3, options);
@@ -269,13 +310,25 @@ numeric::Correction solve_linear(const Linear& op, const State& base, const Tran
             throw Failure(Code::PrecisionUnresolved, "j1.transport.search");
         scales.push_back(m);
     }
+    if (arc) {
+        const auto& bound = arc->settings.tolerance;
+        const Q scale = Q(arc->norm) * (bound == 0 ? Q(options.correction_relative) : bound) /
+                        Q(options.force_relative);
+        auto value = as_double(scale);
+        if (Q(value) > scale)
+            value = std::nextafter(value, 0.);
+        if (value <= 0)
+            throw Failure(Code::PrecisionUnresolved, "j1.arc.scale");
+        scales.push_back(value);
+    }
     return take(numeric::gmres(op, scales, options.force_relative / 20, options.krylov, stop));
 }
 numeric::Result<EquilibriumState> solve_impl(Transport& wake, const TransportCriteria& speeds,
                                              const PlateTrial& trial, PgChartInput seed,
                                              const Conditions& flow, const NewtonLimits& options,
                                              const std::stop_token& stop,
-                                             numeric::ExecutionBudget* execution) noexcept try {
+                                             numeric::ExecutionBudget* execution,
+                                             Arc* arc = nullptr) noexcept try {
     const auto check = [&]() {
         if (execution)
             (void)take(execution->inspect(stop));
@@ -293,20 +346,25 @@ numeric::Result<EquilibriumState> solve_impl(Transport& wake, const TransportCri
         take(PlateIntegration::prepare(trial, options.primary, options.independent, 256,
                                        limits.plate, options.certification, stop));
     const auto full = take(PlateStiffness::original(trial, 256, limits.plate, stop));
-    auto test = [&](PgChartInput r, Transport& tail) {
+    auto test = [&](PgChartInput r, Transport& tail, const Conditions& current_flow) {
         check();
         auto state = detail::projected_trial(trial, r, full, trial.chart.equations().data().id,
-                                             flow, options, stop, tail.input());
+                                             current_flow, options, stop, tail.input());
         if (state && !tail.points.empty())
-            tail.age = take(free_age_balance(state->wing, flow, options.tangent, stop));
+            tail.age = take(free_age_balance(state->wing, current_flow, options.tangent, stop));
         return state;
     };
-    out.solution = take(test(seed, wake));
+    out.solution = take(test(seed, wake, flow));
+    if (arc)
+        arc->path.push_back(
+            {arc->settings.start,
+             take(arc->settings.plane.offset(seed, wake.points, arc->settings.start, stop))});
     check();
     out.free.assign(seed.values.begin(), seed.values.end());
     auto current = norm(out.solution);
     out.history.push_back({current, 0, 0, 0, 0});
-    if (detail::balanced(out.solution, options) && steady(wake, speeds))
+    if (detail::balanced(out.solution, options) && steady(wake, speeds) &&
+        (!arc || arc->accepted(arc->path.back().residual)))
         return out;
     const auto& assembly = integration.stiffness();
     for (unsigned it = 0; it < options.iterations; ++it) {
@@ -316,12 +374,24 @@ numeric::Result<EquilibriumState> solve_impl(Transport& wake, const TransportCri
                 throw started.error();
         }
         auto matrix = take(assembly.assemble({seed.id, out.free}, options.assembly, stop));
-        Linear op(trial, out.solution, flow, options, std::move(matrix), execution, wake, speeds);
-        const auto step = solve_linear(op, out.solution, wake, speeds, options, stop);
-        const auto change =
-            detail::correction(step, options, 3 * out.free.size(), speeds.wake_position);
+        Linear op(trial, out.solution, out.conditions, options, std::move(matrix), execution, wake,
+                  speeds, nullptr, arc);
+        auto step = solve_linear(op, out.solution, wake, speeds, options, stop, arc);
+        Q delta{};
+        if (arc) {
+            delta = Q(step.value.back()) + Q(step.low.back());
+            step.value.pop_back();
+            step.low.pop_back();
+            step.residual.pop_back();
+        }
+        auto change = detail::correction(step, options, 3 * out.free.size(), speeds.wake_position);
+        if (arc)
+            change = std::max(change, Q(abs(delta) / arc->settings.speed_scale));
         const double correction = as_double(change);
-        const double initial_merit = op.merit(out.solution, wake, stop);
+        double initial_merit = op.merit(out.solution, wake, stop);
+        if (arc)
+            initial_merit =
+                finite(std::hypot(initial_merit, arc->merit(arc->path.back().residual)));
         double fraction = 1;
         bool accepted = false;
         for (unsigned line = 0; line < options.line_trials; ++line, fraction /= 2) {
@@ -339,7 +409,21 @@ numeric::Result<EquilibriumState> solve_impl(Transport& wake, const TransportCri
                                    Q(fraction) * (Q(step.value[i]) + Q(step.low[i])),
                                peak, limits.conversion.metres);
             }
-            auto candidate = test({seed.id, next}, moved);
+            ArcSample sample{};
+            std::optional<Conditions> next_flow;
+            if (arc) {
+                sample.speed = arc->path.back().speed + Q(fraction) * delta;
+                if (sample.speed <= 0 || sample.speed < arc->settings.minimum ||
+                    sample.speed > arc->settings.maximum)
+                    continue;
+                sample.residual = take(
+                    arc->settings.plane.offset({seed.id, next}, moved.points, sample.speed, stop));
+                next_flow = flow;
+                next_flow->wind = take(arc->settings.plane.wind(sample.speed));
+                for (unsigned k = 0; k < 3; ++k)
+                    next_flow->transport[k] = Q(next_flow->wind[k].hi) + Q(next_flow->wind[k].lo);
+            }
+            auto candidate = test({seed.id, next}, moved, next_flow ? *next_flow : flow);
             check();
             if (!candidate) {
                 if (candidate.error().code == Code::GeometryInvalid)
@@ -349,12 +433,22 @@ numeric::Result<EquilibriumState> solve_impl(Transport& wake, const TransportCri
             const auto error = norm(*candidate);
             const auto movement = detail::observation(out.solution, *candidate, options);
             const auto observation = as_double(movement);
-            const bool done = detail::balanced(*candidate, options) && steady(moved, speeds) &&
+            const bool done = (!arc || arc->accepted(sample.residual)) &&
+                              detail::balanced(*candidate, options) && steady(moved, speeds) &&
                               change <= Q(options.correction_relative) &&
                               (!options.criteria || change <= options.criteria->correction) &&
                               movement <= Q(options.observation_relative) && fraction == 1;
-            if (!done && op.merit(*candidate, moved, stop) > (1 - 1e-4 * fraction) * initial_merit)
-                continue;
+            if (!done) {
+                double merit = op.merit(*candidate, moved, stop);
+                if (arc)
+                    merit = finite(std::hypot(merit, arc->merit(sample.residual)));
+                if (merit > (1 - 1e-4 * fraction) * initial_merit)
+                    continue;
+            }
+            if (arc) {
+                arc->path.push_back(std::move(sample));
+                out.conditions = std::move(*next_flow);
+            }
             out.solution = std::move(*candidate);
             out.free = std::move(next);
             wake = std::move(moved);
@@ -522,5 +616,39 @@ predict_free(const PlateTrial& trial, const FreeEquilibrium& parent, const Condi
     return std::unexpected(Failure(Code::ResourceExceeded, "j1.predict.storage"));
 } catch (...) {
     return std::unexpected(Failure(Code::PrecisionUnresolved, "j1.predict.arithmetic"));
+}
+numeric::Result<ArcResult>
+detail::correct_arc(const PlateTrial& trial, PgChartInput seed, const Conditions& flow,
+                    std::span<const AgePoint> points, const TransportCriteria& speeds,
+                    const NewtonLimits& options, const ArcSettings& settings,
+                    const std::stop_token& stop, numeric::ExecutionBudget* execution) noexcept try {
+    if (stop.stop_requested())
+        throw Failure(Code::Cancelled, "j1.arc.stop");
+    if (execution)
+        (void)take(execution->inspect(stop));
+    if (settings.minimum < 0 || settings.maximum <= settings.minimum || settings.start <= 0 ||
+        settings.start < settings.minimum || settings.start > settings.maximum ||
+        settings.norm_squared <= 0 || settings.speed_scale <= 0 || settings.tolerance < 0)
+        throw Failure(Code::InvalidInput, "j1.arc.policy");
+    validate_transport(points, speeds, options);
+    double norm_value = std::sqrt(as_double(settings.norm_squared));
+    if (Q(norm_value) * Q(norm_value) > settings.norm_squared)
+        norm_value = std::nextafter(norm_value, 0.);
+    if (norm_value <= 0 || Q(norm_value) * Q(norm_value) > settings.norm_squared)
+        throw Failure(Code::PrecisionUnresolved, "j1.arc.norm");
+    Arc arc{settings, {}, norm_value};
+    Transport wake{};
+    wake.points.assign(points.begin(), points.end());
+    auto branch = take(solve_impl(wake, speeds, trial, seed, flow, options, stop, execution, &arc));
+    if (execution)
+        (void)take(execution->inspect(stop));
+    return ArcResult{{std::move(branch), std::move(wake.points), std::move(wake.age)},
+                     std::move(arc.path)};
+} catch (const Failure& failure) {
+    return std::unexpected(failure);
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "j1.arc.storage"));
+} catch (...) {
+    return std::unexpected(Failure(Code::PrecisionUnresolved, "j1.arc.arithmetic"));
 }
 } // namespace uvlas::coupled::j1

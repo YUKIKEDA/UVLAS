@@ -1,4 +1,5 @@
 #include "app/catalog.hpp"
+#include "io/branch_metric.hpp"
 #include "io/checkpoint_fields.hpp"
 #include "io/flutter_queue.hpp"
 #include "io/reference_native.hpp"
@@ -6,9 +7,11 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -54,6 +57,90 @@ constexpr PlatePreparationLimits prep{{21, 933, 10000000, 1000000, 2000000000},
 constexpr InputLimits doc{
     1048576, 128, 100000, 50000, 1024, 256, 500000, Admission::EstimateAdmission, 500000000};
 constexpr StaticInputLimits config{{0}, {99}, doc, doc, limits, cap, prep, 500000000};
+TEST_CASE("Branch metric weights the physical reduced columns and exact speed",
+          "[CS-02][FD-10][J1-D08][IO4-01]") {
+    const auto point = [](std::string suffix, std::uint64_t branch = 1) {
+        const auto root = std::filesystem::path(UVLAS_PLATE_INPUTS);
+        const auto label = "solve-flutter-metric" + suffix + "-free-zero";
+        const auto source = uvlas::app::load_case(root / (label + ".json"));
+        REQUIRE(source);
+        const auto& host = uvlas::app::acquisition;
+        const StaticFileLimits files{
+            {{1}, {2}, host.input, host.input, host.catalog, cap, prep, 500000000},
+            host.manifest,
+            host.manifest,
+            host.manifest,
+            256 * 1024};
+        return prepare_flutter_point(*source, root / (label + ".si"), files, branch, 6);
+    };
+    constexpr ExactLimits each{16384, 100000};
+    SECTION("the Case must agree with Numerics even for a dependent state") {
+        for (auto suffix : {"-mismatch", "-eliminated"}) {
+            auto input = point(suffix);
+            REQUIRE(input);
+            auto wrong = BranchMetric::prepare(*input, each);
+            REQUIRE_FALSE(wrong);
+            REQUIRE(wrong.error().code == Code::InvalidInput);
+            REQUIRE(std::string_view(wrong.error().operation.data()) == "flutter.metric_scale");
+        }
+    }
+    SECTION("orientation, two-word cancellation and finite range") {
+        auto input = point("");
+        REQUIRE(input);
+        auto metric = BranchMetric::prepare(*input, each);
+        if (!metric)
+            FAIL(metric.error().operation.data()
+                 << " code " << static_cast<int>(metric.error().code));
+        constexpr std::size_t shell = 3 * 72;
+        constexpr std::size_t n = shell + 3 * 2 * 3;
+        REQUIRE(metric->order() == n);
+        std::vector<double> x(n), y(n), low(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            x[i] = static_cast<double>((i < shell ? 2 : 9) + i % 3);
+            y[i] = 2 * x[i];
+        }
+        const auto forward = metric->product({x, low, 13}, {y, low, -13});
+        REQUIRE(forward);
+        REQUIRE(*forward == 2 * n - 1);
+        auto other = point("", 2);
+        REQUIRE(other);
+        auto second = BranchMetric::prepare(*other, each);
+        REQUIRE(second);
+        const auto weighted = second->product({x, low, 13}, {y, low, -13});
+        REQUIRE(weighted);
+        REQUIRE(*weighted == Rational(2 * n) - Rational(1, 4));
+        std::ranges::fill(x, 0.);
+        std::ranges::fill(y, 0.);
+        x[0] = 2.;
+        y[0] = -2.;
+        low[0] = 0x1p-98;
+        std::vector<double> zero(n);
+        const auto reverse = metric->product({x, low, 13}, {y, zero, 13});
+        REQUIRE(reverse);
+        REQUIRE(*reverse == -Rational(1, boost::multiprecision::cpp_int(1) << 99));
+        const auto orthogonal = metric->product({x, zero, 13}, {y, zero, 13});
+        REQUIRE(orthogonal);
+        REQUIRE(*orthogonal == 0);
+        for (double value : {0x1p-600, 0x1p+600}) {
+            x[0] = value;
+            auto square = metric->product({x, zero, 0}, {x, zero, 0});
+            REQUIRE(square);
+            REQUIRE(*square == Rational(value) * Rational(value) / 4);
+        }
+        std::stop_source cancel;
+        cancel.request_stop();
+        const BranchDirection full{x, zero, 0};
+        const auto stopped = metric->product(full, full, cancel.get_token());
+        REQUIRE_FALSE(stopped);
+        REQUIRE(stopped.error().code == Code::Cancelled);
+        REQUIRE_FALSE(metric->product({x, {}, 0}, full));
+        REQUIRE_FALSE(BranchMetric::prepare(*input, {16384, 1}));
+        x[0] = std::numeric_limits<double>::infinity();
+        const auto invalid = metric->product(full, full);
+        REQUIRE_FALSE(invalid);
+        REQUIRE(invalid.error().code == Code::Nonfinite);
+    }
+}
 TEST_CASE("Flutter queue advances only by corrected same-branch steps", "[CS-02][IO4-01][J1-D08]") {
     const auto root = std::filesystem::path(UVLAS_PLATE_INPUTS);
     const auto source = uvlas::app::load_case(root / "solve-flutter-visit-free-zero.json");
