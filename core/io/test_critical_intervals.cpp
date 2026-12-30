@@ -12,44 +12,51 @@ using namespace uvlas::io;
 using Q = boost::multiprecision::cpp_rational;
 constexpr FlutterQueueLimits limits{4096, 64, 32};
 using Basis = std::array<std::array<Multiplier, 2>, 2>;
+void match(GrowthPoint& point, const Basis& prior, const Basis& current) {
+    std::array<ModeSamples, 2> from{{{1, prior[0]}, {1, prior[1]}}},
+        to{{{1, current[0]}, {1, current[1]}}};
+    std::array<WordPair, 2> mass{{{1, 0}, {1, 0}}};
+    const auto groups = mass_mac_groups(from, to, 1, mass, Q(9) / 10, {2, 1000000});
+    REQUIRE(groups);
+    for (const auto& group : *groups)
+        point.from_parent.push_back({group, AngleDecision::Within, true});
+}
+
 // The two exact oscillators have displacement axes R(0.03 U)e_j.
 // Supply the positive-frequency representatives of the conjugate pairs.
+GrowthPoint evaluate(const FlutterTrial& trial, Basis& prior) {
+    const double u = trial.speed.convert_to<double>();
+    const double c = std::cos(.03 * u), s = std::sin(.03 * u);
+    Basis current{};
+    GrowthPoint point{trial, {}, {}};
+    for (int j : {0, 1}) {
+        const bool a = (j == 0) == (u <= 10); // sort by increasing frequency
+        const double g = a ? .03 * (u - 10) : .05 * (u - 14);
+        const double f = a ? 1 + .03 * u : 2 - .07 * u;
+        const double phase = 2 * std::numbers::pi * f / 50;
+        const double radius = std::exp(g / 50);
+        auto rates = multiplier_rates(
+            {{radius * std::cos(phase), 0}, {radius * std::sin(phase), 0}}, trial.step);
+        REQUIRE(rates);
+        point.roots.push_back({std::move(*rates), Q(1) / 10000, true});
+        current[static_cast<std::size_t>(j)] = {Multiplier{{a ? c : -s, 0}, {}},
+                                                Multiplier{{a ? s : c, 0}, {}}};
+    }
+
+    if (trial.from)
+        match(point, prior, current);
+    prior = current;
+    return point;
+}
 std::vector<GrowthPoint> scan(std::initializer_list<int> speeds) {
     std::vector<GrowthPoint> points;
     Basis prior{};
     std::uint64_t k = 0;
     for (int speed : speeds) {
-        const double u = speed;
-        const double c = std::cos(.03 * u), s = std::sin(.03 * u);
-        Basis current{};
         FlutterTrial trial{{}, {}, Q(1) / 50, 1, k + 1, k, {}, speed};
         if (k)
             trial.from = points.back().trial.speed;
-        GrowthPoint point{trial, {}, {}};
-        for (int j : {0, 1}) {
-            const bool a = (j == 0) == (speed <= 10); // sort by increasing frequency
-            const double g = a ? .03 * (u - 10) : .05 * (u - 14);
-            const double f = a ? 1 + .03 * u : 2 - .07 * u;
-            const double phase = 2 * std::numbers::pi * f / 50;
-            const double radius = std::exp(g / 50);
-            auto rates = multiplier_rates(
-                {{radius * std::cos(phase), 0}, {radius * std::sin(phase), 0}}, trial.step);
-            REQUIRE(rates);
-            point.roots.push_back({std::move(*rates), Q(1) / 10000, true});
-            current[static_cast<std::size_t>(j)] = {Multiplier{{a ? c : -s, 0}, {}},
-                                                    Multiplier{{a ? s : c, 0}, {}}};
-        }
-        if (k) {
-            std::array<ModeSamples, 2> from{{{1, prior[0]}, {1, prior[1]}}},
-                to{{{1, current[0]}, {1, current[1]}}};
-            std::array<WordPair, 2> mass{{{1, 0}, {1, 0}}};
-            const auto groups = mass_mac_groups(from, to, 1, mass, Q(9) / 10, {2, 1000000});
-            REQUIRE(groups);
-            for (const auto& group : *groups)
-                point.from_parent.push_back({group, AngleDecision::Within, true});
-        }
-        prior = current;
-        points.push_back(std::move(point));
+        points.push_back(evaluate(trial, prior));
         ++k;
     }
     return points;
@@ -201,5 +208,179 @@ TEST_CASE("Critical scan validates predecessor, branch and input budgets", "[eig
     const auto r = critical_intervals(points, budget, stop.get_token());
     REQUIRE_FALSE(r);
     REQUIRE(r.error().code == expected);
+}
+FlutterSearch manufactured_search() {
+    const auto angle = [] {
+        return SiRecipe::requirement(DecimalLiteral{"1"}, {0, 0, 0, 1}, {16, 16, 4, 100}).value();
+    };
+    const auto scalar = [] {
+        return SiRecipe::requirement(DecimalLiteral{"0"}, {}, {16, 16, 4, 100}).value();
+    };
+    ConvertedQuantity bound{{}, 1, angle(), angle(), scalar(), scalar(), {1., 0., 0}};
+    return {{},
+            {},
+            Q(1) / 50,
+            {{6, 18}},
+            {{1, FlutterContinuation{1, 1, 1, 1, 13, 0, false}}},
+            Q(1) / 25,
+            0,
+            Q(1) / 10000,
+            13,
+            0,
+            Q(9) / 10,
+            0,
+            0,
+            std::move(bound),
+            {1},
+            {1},
+            {1},
+            1};
+}
+TEST_CASE("Two rotating modes resume at every queue boundary without reevaluating a speed",
+          "[eigen][J1-D08]") {
+    const auto search = manufactured_search();
+    const auto reference = scan({6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18});
+    const auto uninterrupted = critical_intervals(reference, limits);
+    REQUIRE(uninterrupted);
+    REQUIRE(uninterrupted->intervals.size() == 2);
+    REQUIRE(uninterrupted->intervals[0].lower.speed == 9);
+    REQUIRE(uninterrupted->intervals[0].upper.speed == 11);
+    REQUIRE(uninterrupted->intervals[0].lower.root == 0);
+    REQUIRE(uninterrupted->intervals[0].upper.root == 1);
+    REQUIRE(uninterrupted->intervals[1].lower.speed == 13);
+    REQUIRE(uninterrupted->intervals[1].upper.speed == 15);
+    REQUIRE(uninterrupted->signs[4][0] == GrowthSign::Unresolved);
+    REQUIRE(uninterrupted->signs[8][0] == GrowthSign::Unresolved);
+    for (std::size_t cut = 0; cut <= reference.size(); ++cut) {
+        CAPTURE(cut);
+        auto queue = FlutterQueue::make(search, limits);
+        REQUIRE(queue);
+        std::vector<GrowthPoint> points;
+        std::vector<Basis> observations;
+        std::vector<FlutterTrial> keys;
+        std::array<unsigned, 13> evaluations{};
+        auto advance = [&](FlutterQueue& work) {
+            const auto request = work.next();
+            REQUIRE(request);
+            REQUIRE(*request);
+            const auto& trial = **request;
+            const auto i = points.size();
+            REQUIRE(trial == reference.at(i).trial);
+            auto& count = evaluations.at((trial.speed - 6).convert_to<std::size_t>());
+            ++count;
+            REQUIRE(count == 1);
+            Basis previous = i ? observations.back() : Basis{};
+            auto next = evaluate(trial, previous);
+            REQUIRE(work.submit(trial, i ? FlutterReport::Corrected : FlutterReport::Seed));
+            points.push_back(std::move(next));
+            observations.push_back(previous);
+            keys.push_back(trial);
+        };
+        while (points.size() < cut)
+            advance(*queue);
+        const auto pending = queue->next();
+        REQUIRE(pending);
+        auto stale = *pending;
+        if (stale)
+            stale->speed += Q(1) / (Q(1ULL << 40) * Q(1ULL << 40));
+        else
+            stale = reference.back().trial;
+        const auto rejected =
+            FlutterQueue::restore(search, limits, queue->journal(), queue->ranges(), keys, stale);
+        REQUIRE_FALSE(rejected);
+        REQUIRE(rejected.error().code == Code::CheckpointCorrupt);
+        const auto saved = points;
+        std::optional<CriticalScan> prefix;
+        if (cut) {
+            auto before = critical_intervals(saved, limits);
+            REQUIRE(before);
+            prefix = std::move(*before);
+        }
+        auto resumed = FlutterQueue::restore(search, limits, queue->journal(), queue->ranges(),
+                                             keys, *pending);
+        REQUIRE(resumed);
+        for (std::size_t i = 1; i < cut; ++i) {
+            points[i].from_parent.clear();
+            match(points[i], observations[i - 1], observations[i]);
+        }
+        if (prefix) {
+            const auto recovered = resume_critical_intervals(points, saved, *prefix, limits);
+            REQUIRE(recovered);
+            REQUIRE(*recovered == *prefix);
+        }
+        while (points.size() < reference.size())
+            advance(*resumed);
+        const auto done = resumed->next();
+        REQUIRE(done);
+        REQUIRE_FALSE(*done);
+        const auto result = prefix ? resume_critical_intervals(points, saved, *prefix, limits)
+                                   : critical_intervals(points, limits);
+        REQUIRE(result);
+        REQUIRE(*result == *uninterrupted);
+        for (auto count : evaluations)
+            REQUIRE(count == 1);
+    }
+}
+TEST_CASE("Interval replay rejects modified mode links, observations and saved decisions",
+          "[eigen][J1-D08]") {
+    const auto points = scan({6, 9, 10, 12, 14, 15, 18});
+    auto saved = std::vector<GrowthPoint>(points.begin(), points.begin() + 5);
+    auto prefix = critical_intervals(saved, limits);
+    REQUIRE(prefix);
+    SECTION("ambiguous sign") {
+        prefix->signs[2][0] = GrowthSign::Growing;
+    }
+    SECTION("earlier correspondence") {
+        saved.resize(2);
+        prefix = critical_intervals(saved, limits);
+        REQUIRE(prefix);
+        REQUIRE(prefix->intervals.empty());
+        std::swap(saved[1].from_parent[0].group.observed, saved[1].from_parent[1].group.observed);
+    }
+    SECTION("ambiguous physical identity") {
+        saved[2].from_parent[0].confirmed = false;
+    }
+    SECTION("unresolved angle") {
+        saved[2].from_parent[0].angle = AngleDecision::Unresolved;
+    }
+    SECTION("missing observation") {
+        saved.pop_back();
+    }
+    SECTION("duplicate observation") {
+        saved[2] = saved[1];
+    }
+    SECTION("growth uncertainty") {
+        saved[0].roots[0].uncertainty.reset();
+    }
+    SECTION("frequency") {
+        saved[0].roots[0].rates.principal->angular_frequency.lower += Q(1) / 1000;
+    }
+    SECTION("interval") {
+        prefix->intervals.at(0).upper.speed += Q(1) / (Q(1ULL << 40) * Q(1ULL << 40));
+    }
+    SECTION("false interruption") {
+        prefix->interrupted = true;
+    }
+    const auto result = resume_critical_intervals(points, saved, *prefix, limits);
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().code == Code::CheckpointCorrupt);
+}
+TEST_CASE("An unresolved cluster still breaks the mode chain after resuming", "[eigen][J1-D08]") {
+    auto points = scan({6, 9, 10, 12, 14, 15, 18});
+    points[2].from_parent = {{{{0, 1}, {0, 1}}, AngleDecision::Within, true}};
+    const auto uninterrupted = critical_intervals(points, limits);
+    REQUIRE(uninterrupted);
+    REQUIRE(uninterrupted->interrupted);
+    REQUIRE(uninterrupted->intervals.size() == 1);
+    REQUIRE(uninterrupted->intervals.front().lower.speed == 12);
+    REQUIRE(uninterrupted->intervals.front().upper.speed == 15);
+    for (std::size_t cut = 1; cut <= points.size(); ++cut) {
+        const auto saved = std::span(points).first(cut);
+        const auto prefix = critical_intervals(saved, limits);
+        REQUIRE(prefix);
+        const auto replay = resume_critical_intervals(points, saved, *prefix, limits);
+        REQUIRE(replay);
+        REQUIRE(*replay == *uninterrupted);
+    }
 }
 } // namespace
