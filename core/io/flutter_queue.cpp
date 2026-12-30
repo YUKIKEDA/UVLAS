@@ -118,6 +118,62 @@ numeric::Result<FlutterQueue> FlutterQueue::make(const FlutterSearch& search,
         return queue;
     });
 }
+numeric::Result<FlutterQueue> FlutterQueue::restore(
+    const FlutterSearch& search, FlutterQueueLimits limits, std::span<const FlutterAttempt> journal,
+    std::span<const FlutterRange> saved, std::span<const FlutterTrial> spectra,
+    const std::optional<FlutterTrial>& pending, const std::stop_token& stop) noexcept {
+    return guarded<FlutterQueue>(stop, [&]() -> numeric::Result<FlutterQueue> {
+        admit(journal.size() <= limits.trials && spectra.size() <= limits.trials);
+        auto queue = make(search, limits, stop);
+        if (!queue)
+            return std::unexpected(queue.error());
+        auto validate = [&](const FlutterTrial& trial) {
+            if (stop.stop_requested())
+                throw Code::Cancelled;
+            if (trial.source != search.source.digest ||
+                trial.requirements != search.requirements.digest || trial.step != search.step)
+                throw Code::CheckpointIncompatible;
+        };
+        for (const auto& entry : journal) {
+            validate(entry.trial);
+            auto submitted = queue->submit(entry.trial, entry.report, stop);
+            if (!submitted) {
+                const auto code = submitted.error().code;
+                if (code == Code::StaleGeneration || code == Code::InvalidInput)
+                    throw Code::CheckpointCorrupt;
+                return std::unexpected(submitted.error());
+            }
+            if (entry.report == FlutterReport::Seed || entry.report == FlutterReport::Corrected) {
+                if (spectra.empty())
+                    throw Code::CheckpointCorrupt;
+                validate(spectra.front());
+                if (spectra.front() != entry.trial)
+                    throw Code::CheckpointCorrupt;
+                spectra = spectra.subspan(1);
+            }
+        }
+        if (saved.size() != queue->ranges_.size())
+            throw Code::CheckpointCorrupt;
+        for (std::size_t i = 0; i < saved.size(); ++i) {
+            if (stop.stop_requested())
+                throw Code::Cancelled;
+            const auto& a = saved[i];
+            const auto& b = queue->ranges_[i];
+            if (a.branch != b.branch || a.interval.lower != b.interval.lower ||
+                a.interval.upper != b.interval.upper || a.parent != b.parent ||
+                a.accepted != b.accepted || a.state != b.state)
+                throw Code::CheckpointCorrupt;
+        }
+        if (pending)
+            validate(*pending);
+        const auto next = queue->next(stop);
+        if (!next)
+            return std::unexpected(next.error());
+        if (!spectra.empty() || *next != pending)
+            throw Code::CheckpointCorrupt;
+        return queue;
+    });
+}
 std::size_t FlutterQueue::first() const {
     auto best = ranges_.size();
     for (std::size_t i = 0; i < ranges_.size(); ++i) {
