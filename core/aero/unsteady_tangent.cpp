@@ -56,7 +56,7 @@ struct Block {
             }
         require(gamma.size() == indices.size());
         for (const auto& band : wake.bands()) {
-            if (band.epoch == wake.epoch())
+            if (band.epoch == wake.material_epoch())
                 continue;
             auto& column = columns[offsets.at(band.column.id)];
             column.direction.real =
@@ -142,7 +142,7 @@ struct Action {
             for (const auto& r : w.rows())
                 past.emplace(r.id, PastMotion{r.id, {}, {}});
             for (const auto& b : w.bands())
-                if (b.epoch != w.epoch())
+                if (b.epoch != w.material_epoch())
                     mu.emplace(Band{b.trailing, b.epoch}, WordPair{});
             for (auto x : w.circulation())
                 old.emplace(x.face, WordPair{});
@@ -157,7 +157,7 @@ struct Action {
         // The old attached trace is released once; its derivative is
         // the signed parent column, never the current endpoint unknown.
         for (const auto& t : w.geometry()->topology().trailing())
-            require(mu.emplace(Band{t.wake_source.id, w.epoch()},
+            require(mu.emplace(Band{t.wake_source.id, w.material_epoch()},
                                signed_value(old.at(t.bound_face), t.transfer))
                         .second);
         require(mu.size() == w.bands().size());
@@ -293,12 +293,14 @@ struct Action {
             out.rows.push_back({{id, dg, save(value), save(row.dn)}, save(row.rate)});
         }
         for (const auto& t : now.wake.geometry()->topology().trailing())
-            mu.emplace(Band{t.wake_source.id, now.wake.epoch()},
+            mu.emplace(Band{t.wake_source.id, now.wake.material_epoch()},
                        signed_value(now.circulation(t.bound_face), t.transfer));
         for (const auto& b : now.wake.bands())
             out.bands.push_back({b.trailing, b.epoch, mu.at({b.trailing, b.epoch})});
     }
     V velocity(const Block& block, PointId id, const V& flow) {
+        if (block.wake.prescribed_sheet())
+            return {};
         if (block.wake.model().transport == Transport::Prescribed)
             return flow;
         return flow + unpack(action(block, SourceVertex{id}).jvp);
@@ -314,7 +316,11 @@ struct Action {
             const auto v = velocity(now, r.vertex, dwind);
             const auto x = vector(now.dx.at(r.vertex));
             V result;
-            if (r.stencil == Stencil::Birth) {
+            if (r.stencil == Stencil::Trapezoid) {
+                // Constant independent prescribed velocity. Both endpoint
+                // derivatives vanish. This is the same old point, not a TE.
+                result = x - vector(past.at(r.id).position);
+            } else if (r.stencil == Stencil::Birth) {
                 const auto old_v = positions_only ? V{} : velocity(parent, r.id.point, parent_wind);
                 result = x - vector(parent.dx.at(r.id.point)) - (old_v + v) * (h / Interval(2));
             } else {

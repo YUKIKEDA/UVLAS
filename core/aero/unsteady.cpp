@@ -110,7 +110,8 @@ struct Endpoint {
             if (strength.contains(e.id))
                 edges.try_emplace(e.id, e);
         const auto m = bound.trailing().size();
-        const auto wake = p1::checked_product(2, p1::checked_product(m, in.epoch.value));
+        const auto wake = p1::checked_product(
+            2, p1::checked_product(m, p1::checked_add(in.parent->material_epoch().value, 1)));
         Count queries = p1::checked_add(p1::checked_product(4, n), edges.size());
         if (in.parent->model().transport == Transport::Free) {
             const auto targets = p1::checked_add(in.positions.size(), bound.attached().size());
