@@ -296,4 +296,90 @@ mass_mac_groups(std::span<const ModeSamples> previous, std::span<const ModeSampl
 } catch (...) {
     return std::unexpected(Failure(Code::PrecisionUnresolved, "eigen.mass_mac"));
 }
+Result<std::vector<RootGroup>> mass_mac_groups(std::span<const MassField> previous,
+                                               std::span<const MassField> current, const Q& minimum,
+                                               SearchLimits limits, std::uint64_t bits,
+                                               const std::stop_token& stop) noexcept try {
+    Work work{stop, limits.actions};
+    work.charge(0);
+    const auto n = previous.size();
+    if (!n || previous.front().real.empty() || minimum < 0 || minimum > 1)
+        throw Code::InvalidInput;
+    if (n != current.size())
+        throw Code::EigenCoverageUnresolved;
+    const auto columns = previous.front().real.size();
+    if (n > limits.roots || n > limits.actions / n || columns > limits.actions / n)
+        throw Code::ResourceExceeded;
+    auto check = [bits](const Q& x) {
+        if (boost::multiprecision::msb(denominator(x)) >= bits ||
+            (x != 0 && boost::multiprecision::msb(abs(numerator(x))) >= bits))
+            throw Code::ResourceExceeded;
+    };
+    check(minimum);
+    for (auto side : {previous, current})
+        for (const auto& mode : side)
+            for (auto field : {mode.real, mode.imag, mode.mass_real, mode.mass_imag}) {
+                if (field.size() != columns)
+                    throw Code::InvalidInput;
+                for (const auto& row : field) {
+                    work.charge();
+                    for (const auto& v : row)
+                        check(v);
+                }
+            }
+    auto dot = [&](const MassField& a, const MassField& b) {
+        Q x{}, y{};
+        for (std::size_t k = 0; k < columns; ++k)
+            for (unsigned j = 0; j < 3; ++j) {
+                work.charge();
+                const auto& ar = a.real[k][j];
+                const auto& ai = a.imag[k][j];
+                const auto& br = b.mass_real[k][j];
+                const auto& bi = b.mass_imag[k][j];
+                x += ar * br + ai * bi;
+                y += ar * bi - ai * br;
+                check(x);
+                check(y);
+            }
+        return std::pair{std::move(x), std::move(y)};
+    };
+    auto norms = [&](std::span<const MassField> modes) {
+        std::vector<Q> values;
+        values.reserve(n);
+        for (const auto& mode : modes) {
+            auto [x, y] = dot(mode, mode);
+            if (y != 0 || x < 0)
+                throw Code::InvalidInput;
+            if (x == 0)
+                throw Code::EigenCoverageUnresolved;
+            values.push_back(std::move(x));
+        }
+        return values;
+    };
+    const auto left = norms(previous), right = norms(current);
+    Matching graph(n, work);
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j) {
+            const auto [x, y] = dot(previous[i], current[j]);
+            const auto [u, v] = dot(current[j], previous[i]);
+            const Q numerator2 = x * x + y * y, denominator2 = left[i] * right[j];
+            check(numerator2);
+            check(denominator2);
+            const Q threshold = minimum * denominator2;
+            check(threshold);
+            if (x != u || y != -v || numerator2 > denominator2)
+                throw Code::InvalidInput;
+            if (numerator2 >= threshold)
+                graph.allow(i, j);
+        }
+    return graph.groups();
+} catch (Code code) {
+    return std::unexpected(Failure(code, "eigen.consistent_mac"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "eigen.consistent_mac"));
+} catch (const std::length_error&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "eigen.consistent_mac"));
+} catch (...) {
+    return std::unexpected(Failure(Code::PrecisionUnresolved, "eigen.consistent_mac"));
+}
 } // namespace uvlas::numeric

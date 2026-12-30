@@ -6,6 +6,7 @@
 #include "io/case_history.hpp"
 #include "io/flutter_arnoldi.hpp"
 #include "io/flutter_extraction.hpp"
+#include "io/flutter_mode.hpp"
 #include "io/flutter_search.hpp"
 #include "io/prepare_static_plate.hpp"
 #include "io/prescribed_checkpoint.hpp"
@@ -1047,6 +1048,120 @@ TEST_CASE("History diagonal follows both PG frames and each material ID in physi
         REQUIRE_FALSE(denied);
         REQUIRE(denied.error().code == Code::PrecisionUnresolved);
     }
+}
+TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physical modes",
+          "[CS-02][J1-D07][SH-D03][N4-06]") {
+    namespace num = uvlas::numeric;
+    const auto dir = std::filesystem::path(UVLAS_PLATE_INPUTS);
+    const std::string label = "solve-flutter-scales-free-zero";
+    auto source = uvlas::app::load_case(dir / (label + ".json"));
+    REQUIRE(source);
+    const auto& host = uvlas::app::acquisition;
+    const StaticFileLimits files{
+        {{1}, {2}, host.input, host.input, host.catalog, cap, prep, 500000000},
+        host.manifest,
+        host.manifest,
+        host.manifest,
+        256 * 1024};
+    auto search = prepare_flutter_search(*source, dir / (label + ".si"), files);
+    REQUIRE(search);
+    REQUIRE(search->mac_minimum == 0);
+    auto cfg = run_limits();
+    cfg.wake_intervals = 2;
+    const auto controls = history_controls(cfg);
+    FlutterProgress progress;
+    CaseHistory::Parent parent;
+    auto modes = [&](std::uint64_t speed) {
+        auto input = flutter_point(label, 1, speed, progress);
+        REQUIRE(input);
+        const uvlas::coupled::transfer::Key key{3, speed, 1, 5, 6};
+        auto point =
+            parent ? CaseHistory::continue_flutter(std::move(*input), key, cfg, controls, *parent)
+                   : CaseHistory::prepare_flutter(std::move(*input), key, cfg, controls);
+        REQUIRE(point);
+        const auto spent = (*point)->execution();
+        REQUIRE(spent);
+        progress.iterations += spent->spent.iterations;
+        parent = (*point)->anchor();
+        const auto k = (*point)->endpoint_key();
+        const num::EigenStamp stamp{k.model, k.trial, k.generation, 1, 2, 3, 4, 5};
+        // Manufactured physical vectors in the actual Case layout, not
+        // claimed eigenpairs. Subsequent histories deliberately disagree.
+        num::PairCheck pair{};
+        pair.stamp = stamp;
+        pair.side = num::PairSide::Right;
+        const auto& chart = (*point)->input().plate().trial().chart;
+        const auto& free = chart.data().free_columns;
+        const auto& eq = chart.equations().data();
+        std::vector<FlutterMode> result;
+        for (unsigned i = 0; i < 2; ++i) {
+            const unsigned axis = speed == 6 ? i : 1 - i;
+            pair.vector.assign((*point)->order(), {});
+            for (std::size_t j = 0; j < free.size(); ++j) {
+                auto& z = pair.vector[3 * j + axis];
+                (speed == 6 ? z.real : z.imag) = {1, 0x1p-80};
+            }
+            pair.vector[3 * free.size()].real.hi = speed == 6 ? 42 : -19;
+            pair.vector.back().imag.hi = i + 1.;
+            auto mode = FlutterMode::prepare(**point, pair, stamp, trace);
+            if (!mode)
+                FAIL(mode.error().operation.data()
+                     << " code " << static_cast<int>(mode.error().code));
+            const auto view = mode->field();
+            const auto displacement = speed == 6 ? view.real : view.imag;
+            REQUIRE(displacement.size() == eq.columns);
+            REQUIRE(displacement.size() > free.size());
+            for (auto index : free)
+                REQUIRE(displacement[index][axis] == Rational(1) + Rational(0x1p-80));
+            for (std::size_t row = 0; row < eq.original.size(); ++row) {
+                pg::PgTriple sum{};
+                for (const auto& term : eq.entries(row))
+                    for (unsigned j = 0; j < 3; ++j)
+                        sum[j] += term.weight * displacement[term.column][j];
+                REQUIRE(sum == pg::PgTriple{});
+            }
+            result.push_back(std::move(*mode));
+        }
+        auto wrong = stamp;
+        ++wrong.layout;
+        auto stale = FlutterMode::prepare(**point, pair, wrong, trace);
+        REQUIRE_FALSE(stale);
+        REQUIRE(stale.error().code == Code::StaleGeneration);
+        auto narrow = trace;
+        narrow.bytes = 1;
+        auto exhausted = FlutterMode::prepare(**point, pair, stamp, narrow);
+        REQUIRE_FALSE(exhausted);
+        REQUIRE(exhausted.error().code == Code::ResourceExceeded);
+        pair.vector[0].imag.lo = std::numeric_limits<double>::infinity();
+        auto invalid = FlutterMode::prepare(**point, pair, stamp, trace);
+        REQUIRE_FALSE(invalid);
+        REQUIRE(invalid.error().code == Code::Nonfinite);
+        return result;
+    };
+    auto first = modes(6);
+    auto second = modes(7);
+    constexpr num::SearchLimits budget{2, 100000};
+    // The actual Case admits all matches, even orthogonal ones.
+    const auto tied = FlutterMode::match(first, second, *search, budget, trace.integer_bits);
+    if (!tied)
+        FAIL(tied.error().operation.data() << " code " << static_cast<int>(tied.error().code));
+    REQUIRE(tied->size() == 1);
+    REQUIRE(tied->front().reference.size() == 2);
+    // A separate exact-unit control must distinguish the two axes.
+    const std::array left{first[0].field(), first[1].field()};
+    const std::array right{second[0].field(), second[1].field()};
+    const auto matched = num::mass_mac_groups(left, right, 1, budget, trace.integer_bits);
+    if (!matched)
+        FAIL(matched.error().operation.data()
+             << " code " << static_cast<int>(matched.error().code));
+    REQUIRE(matched->size() == 2);
+    REQUIRE(matched->at(0).observed == std::vector<std::size_t>{1});
+    REQUIRE(matched->at(1).observed == std::vector<std::size_t>{0});
+    auto stale = FlutterMode::match(first, first, *search, budget, trace.integer_bits);
+    REQUIRE_FALSE(stale);
+    REQUIRE(stale.error().code == Code::StaleGeneration);
+    search->step *= 2;
+    REQUIRE_FALSE(FlutterMode::match(first, second, *search, budget, trace.integer_bits));
 }
 FlutterExtraction::Owner native_point(const std::string& label,
                                       uvlas::numeric::EigenStamp* stamp = nullptr) {
