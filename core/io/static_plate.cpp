@@ -1,6 +1,7 @@
 #include "io/static_plate.hpp"
 
 #include "io/external_detail.hpp"
+#include "io/si_indexed.hpp"
 #include "io/traction_plate.hpp"
 
 #include <algorithm>
@@ -491,9 +492,11 @@ public:
         charge(1, sizeof(structure::PgLayer));
         for (auto& target : catalog_.quantities()) {
             here(target.field);
-            step(out_.quantities.size() + 1);
+            step();
             check(out_.quantities.empty() || out_.quantities.back().field < target.field.ordinal());
-            auto q = take(catalog_.convert(rows, target.field, limits_.each, stop_));
+            auto q = take(read_detail::convert_at(schema_detail::ExternalAccess::document(catalog_),
+                                                  rows, target.field, out_.quantities.size(),
+                                                  limits_.each, stop_));
             for (auto* recipe : {&q.original, &q.scale, &q.absolute, &q.relative}) {
                 charge(recipe->source().size(), 1);
                 charge(recipe->divisor().size(), 1);

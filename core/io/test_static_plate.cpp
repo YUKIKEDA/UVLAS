@@ -1,6 +1,7 @@
 #include "app/catalog.hpp"
 #include "coupled/advance_j1.hpp"
 #include "io/case_history.hpp"
+#include "io/flutter_arnoldi.hpp"
 #include "io/flutter_search.hpp"
 #include "io/prepare_static_plate.hpp"
 #include "io/prescribed_checkpoint.hpp"
@@ -691,8 +692,8 @@ j1::InitialLimits prescribed_limits(const StaticRunLimits& cfg) {
         exact};
     return initial;
 }
-TEST_CASE("Flutter Case prepares the selected PG branch and its own material window",
-          "[CS-02][J1-D04][J1-D05][J1-D07][UW-D04]") {
+constexpr FlutterAdmission admission{{16384, 100000}, 1000000, 64ULL << 20, {}};
+auto flutter_point(const std::string& label, std::uint64_t branch = 1, const Rational& speed = 8) {
     const auto directory = std::filesystem::path(UVLAS_PLATE_INPUTS);
     const auto& host = uvlas::app::acquisition;
     const StaticFileLimits policy{
@@ -701,18 +702,117 @@ TEST_CASE("Flutter Case prepares the selected PG branch and its own material win
         host.manifest,
         host.manifest,
         256 * 1024};
-    const std::string loaded = "solve-flutter-free-plus";
-    auto point = [&](const std::string& label, std::uint64_t branch = 1,
-                     const Rational& speed = 8) {
-        const auto checked = uvlas::app::load_case(directory / (label + ".json"));
-        REQUIRE(checked);
-        return prepare_flutter_point(*checked, directory / (label + ".si"), policy, branch, speed);
+    const auto checked = uvlas::app::load_case(directory / (label + ".json"));
+    REQUIRE(checked);
+    return prepare_flutter_point(*checked, directory / (label + ".si"), policy, branch, speed);
+}
+TEST_CASE("Flutter Arnoldi preserves exact requests and checks the prepared history order",
+          "[CS-02][J1-D05][N4-07][N4-08]") {
+    namespace num = uvlas::numeric;
+    auto read_policy = [](const std::string& suffix, std::size_t n = 908,
+                          FlutterAdmission resources = admission, std::stop_token stop = {}) {
+        const auto point = flutter_point("solve-flutter-" + suffix);
+        if (!point)
+            FAIL(point.error().operation.data()
+                 << " code " << static_cast<int>(point.error().code));
+        return read_flutter_arnoldi(*point, n, resources, stop);
     };
+    SECTION("uniform explicit seed and physical checks survive input destruction") {
+        const auto policy = read_policy("free-plus");
+        REQUIRE(policy);
+        const num::EigenStamp stamp{1, 2, 3, 4, 5, 6, 7, 8};
+        const auto request = policy->request(stamp);
+        REQUIRE(request.stamp == stamp);
+        REQUIRE(request.nev == 1);
+        REQUIRE(request.ncv == 3);
+        REQUIRE(request.iterations == 100);
+        REQUIRE(request.initial.size() == 908);
+        REQUIRE(std::ranges::all_of(request.initial, [](double x) { return x == 1; }));
+        const Rational tol(1, 1000000000000LL);
+        REQUIRE(Rational(request.tolerance) <= tol);
+        REQUIRE(Rational(std::nextafter(request.tolerance, 1.)) > tol);
+        REQUIRE(policy->multiplier == 1);
+        REQUIRE(policy->limits.backend_estimate_bytes == 1048576);
+        REQUIRE(policy->limits.order == 1000);
+        REQUIRE(policy->limits.candidates == 100);
+        REQUIRE(policy->attempts == 1);
+        REQUIRE(policy->forward == 1000);
+        REQUIRE(policy->inverse == 1000);
+        REQUIRE(policy->adjoint == 1000);
+        REQUIRE(policy->checks.residual.budget == tol);
+        REQUIRE(policy->checks.normalization.budget == tol);
+        REQUIRE(policy->checks.orthogonality.budget == tol);
+        REQUIRE(policy->checks.association_absolute == tol);
+        REQUIRE(policy->checks.association_relative == tol);
+        REQUIRE(policy->checks.residual.observation == 1);
+        REQUIRE(policy->checks.physical_coverage);
+        REQUIRE_FALSE(policy->checks.left);
+        REQUIRE_FALSE(policy->checks.backward);
+        REQUIRE_FALSE(policy->subspace);
+    }
+    SECTION("layout-identified seed and cluster are not converted to a uniform pair request") {
+        auto matched = admission;
+        matched.layout.emplace().fill(255);
+        const auto policy = read_policy("explicit", 908, matched);
+        REQUIRE(policy);
+        REQUIRE(policy->nev == 2);
+        REQUIRE(policy->ncv == 8);
+        REQUIRE(policy->multiplier == 3);
+        REQUIRE(policy->initial.size() == 908);
+        REQUIRE(std::ranges::count(policy->initial, 0.) == 907);
+        REQUIRE(policy->initial[889] == -0x1p-7);
+        REQUIRE(policy->subspace);
+        REQUIRE(policy->checks.left);
+        REQUIRE(policy->checks.backward);
+        REQUIRE(policy->checks.backward->budget == Rational(1, 10000000000000LL));
+        REQUIRE(policy->checks.clusters.size() == 1);
+        REQUIRE(policy->checks.clusters[0] == std::vector<std::uint64_t>{1, 0});
+        const auto width = read_policy("explicit", 907, matched);
+        REQUIRE_FALSE(width);
+        REQUIRE(width.error().code == Code::InvalidInput);
+        matched.layout->front() = 0;
+        const auto stale = read_policy("explicit", 908, matched);
+        REQUIRE_FALSE(stale);
+        REQUIRE(stale.error().code == Code::StaleGeneration);
+    }
+    SECTION("no clipping, real-part truncation, policy substitution or memory promotion") {
+        auto reject = [&](const std::string& name, Code code, std::size_t n = 908,
+                          FlutterAdmission resources = admission) {
+            CAPTURE(name, n);
+            const auto failed = read_policy(name, n, resources);
+            REQUIRE_FALSE(failed);
+            REQUIRE(failed.error().code == code);
+        };
+        for (auto name : {"zero-seed", "residual", "cluster", "tolerance"})
+            reject(name, Code::InvalidInput);
+        for (auto name : {"complex", "shift", "proven"})
+            reject(name, Code::Unsupported);
+        for (auto name : {"too-many", "unpaired"})
+            reject(name, Code::ResourceExceeded);
+        reject("too-many", Code::InvalidInput, 63);
+        reject("free-plus", Code::InvalidInput, 2);
+        reject("free-plus", Code::ResourceExceeded, 1001);
+        auto small = admission;
+        small.bytes = 1;
+        reject("free-plus", Code::ResourceExceeded, 908, small);
+        small = admission;
+        small.actions = 1;
+        reject("free-plus", Code::ResourceExceeded, 908, small);
+        std::stop_source cancel;
+        cancel.request_stop();
+        const auto stopped = read_policy("free-plus", 908, admission, cancel.get_token());
+        REQUIRE_FALSE(stopped);
+        REQUIRE(stopped.error().code == Code::Cancelled);
+    }
+}
+TEST_CASE("Flutter Case prepares the selected PG branch and its own material window",
+          "[CS-02][J1-D04][J1-D05][J1-D07][UW-D04]") {
+    const std::string loaded = "solve-flutter-free-plus";
     SECTION("wrong point or uncertifiable finite time window") {
         auto reject = [&](const std::string& label, Code expected, std::uint64_t branch = 1,
                           const Rational& speed = 8) {
             CAPTURE(label, branch, speed);
-            const auto failed = point(label, branch, speed);
+            const auto failed = flutter_point(label, branch, speed);
             REQUIRE_FALSE(failed);
             REQUIRE(failed.error().code == expected);
         };
@@ -724,7 +824,7 @@ TEST_CASE("Flutter Case prepares the selected PG branch and its own material win
         reject("solve-flutter-short", Code::ResourceExceeded);
     }
     SECTION("loaded equilibrium has the same invariant response as the single point") {
-        auto input = point(loaded);
+        auto input = flutter_point(loaded);
         if (!input)
             FAIL(input.error().operation.data()
                  << " code " << static_cast<int>(input.error().code));
@@ -757,6 +857,10 @@ TEST_CASE("Flutter Case prepares the selected PG branch and its own material win
         if (!history)
             FAIL(history.error().operation.data()
                  << " code " << static_cast<int>(history.error().code));
+        const auto extraction =
+            read_flutter_arnoldi((*history)->input(), (*history)->order(), admission);
+        REQUIRE(extraction);
+        REQUIRE(extraction->initial.size() == 908);
         speed_test::SpeedProbe visitor;
         const auto visited = visitor.visit(8, wind, **history, {});
         if (!visited)
