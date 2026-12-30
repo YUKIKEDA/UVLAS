@@ -13,6 +13,8 @@ using namespace shell;
 using namespace history_detail;
 namespace flow = aero::detail;
 Size tag(const EndpointPolicy& p) {
+    if (p.recovery.transient.flow.growth.transport)
+        return p.material ? 0x554a31454e445004ULL : 0x554a31454e445003ULL;
     return p.material ? 0x554a31454e445002ULL : 0x554a31454e445001ULL;
 }
 constexpr Size trailer = PgTraceId{}.size();
@@ -88,6 +90,10 @@ struct Record : Writer {
         scalar(limits.kinematic);
         scalar(limits.force);
         scalar(limits.acceleration_gap);
+        if (g.transport)
+            for (const auto* axis : {&g.transport->trapezoid, &g.transport->bdf2})
+                for (double x : *axis)
+                    real(x);
     }
     void forcing(EndpointForcing x) {
         point(x.wind);

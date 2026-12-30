@@ -198,7 +198,10 @@ TEST_CASE("Free equilibrium survives initial, trapezoidal and BDF2 endpoint imag
           "[J1-D03][J1-D08][IO4-06][UW-D03]") {
     Trial t;
     t.model.growth.transport = flow::Transport::Free;
-    const auto p = prepared_policy(t, true);
+    auto p = prepared_policy(t, true);
+    p.recovery.transient.flow.growth.transport =
+        flow::TransportAllowance{{1e-12, 1e-12, 1e-12}, {1e-12, 1e-12, 1e-12}};
+    p.initial.transient.flow.growth.transport = p.recovery.transient.flow.growth.transport;
     const auto& src = *p.material;
     const auto& eq = std::get<j1::FreeEquilibrium>(src.equilibrium);
     const auto initial = initial_forcing(t);
@@ -287,6 +290,18 @@ TEST_CASE("Checkpoint replay checks forcing policy and physical outputs after di
     t.f[0][1] += 1;
     check(Code::CheckpointIncompatible);
     t.f[0][1] -= 1;
+    auto& axes = p.recovery.transient.flow.growth.transport;
+    axes = flow::TransportAllowance{{1e-12, 1e-12, 1e-12}, {1e-12, 1e-12, 1e-12}};
+    check(Code::CheckpointIncompatible);
+    auto original = std::move(bytes);
+    bytes = take(j1::save_endpoint(t.model, Bytes(initial), forcing(t), a, p, storage));
+    axes->trapezoid[1] /= 2;
+    check(Code::CheckpointIncompatible);
+    axes->trapezoid[1] *= 2;
+    axes->bdf2[2] /= 2;
+    check(Code::CheckpointIncompatible);
+    axes.reset();
+    bytes = std::move(original);
     p.recovery.transient.flow.output_width *= 2;
     check(Code::CheckpointIncompatible);
     p = policy();
@@ -401,6 +416,17 @@ TEST_CASE("J1 fingerprints bind the prepared run including future input", "[IO4-
     p.initial.scales.flow *= 2;
     only(5);
     p.initial.scales.flow /= 2;
+    auto& axes = controls.solve.endpoint.flow.growth.transport;
+    axes.emplace();
+    only(5);
+    const auto strict = take(io::j1_fingerprints(run, cap));
+    for (auto* axis : {&axes->trapezoid, &axes->bdf2})
+        for (double& x : *axis) {
+            x = 0x1p-50;
+            REQUIRE(take(io::j1_fingerprints(run, cap))[5] != strict[5]);
+            x = 0.;
+        }
+    axes.reset();
     controls.solve.endpoint.flow.growth.scatter.local.basis_width *= 2;
     only(5);
     auto limited = cap;
