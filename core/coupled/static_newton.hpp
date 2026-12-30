@@ -87,6 +87,7 @@ numeric::Result<State> projected_trial(const structure::shell::PlateTrial&, stru
 aerodynamic_action(const structure::shell::PlateTrial&, const structure::PgValues&,
                    structure::PgChartInput, const Conditions&, const TangentLimits&,
                    const std::stop_token&, std::optional<std::span<const AgePoint>>,
-                   std::span<const AgePoint>, AgeBalance*) noexcept;
+                   std::span<const AgePoint>, AgeBalance*,
+                   const aero::Position& delta_wind = {}) noexcept;
 } // namespace detail
 } // namespace uvlas::coupled::j1

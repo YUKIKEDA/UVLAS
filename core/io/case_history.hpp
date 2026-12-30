@@ -1,6 +1,7 @@
 #pragma once
 
 #include "coupled/ritz_history.hpp"
+#include "io/branch_corrector.hpp"
 #include "io/static_execution.hpp"
 
 #include <memory>
@@ -17,6 +18,8 @@ public:
         numeric::KrylovVector high, low;
         Rational speed;
         std::optional<Rational> previous_product;
+        // Interior Newton seed, never the requested speed or endpoint.
+        std::optional<coupled::j1::ArcResult> arc;
     };
     class Anchor final {
         friend class CaseHistory;
@@ -63,7 +66,8 @@ private:
     static numeric::Result<std::unique_ptr<CaseHistory>>
     prepare_equilibrium(StaticInput&&, const Rational* transient_step, coupled::transfer::Key,
                         const StaticRunLimits&, const coupled::j1::TransientControls&,
-                        const std::stop_token&, const Anchor* = nullptr) noexcept;
+                        const std::stop_token&, const Anchor* = nullptr,
+                        const BranchCorrection* = nullptr) noexcept;
 
 public:
     using Owner = std::unique_ptr<CaseHistory>;
@@ -96,10 +100,12 @@ public:
     [[nodiscard]] Parent anchor() const noexcept {
         return anchor_;
     }
+    // An explicit arclength plane provides an optional intermediate seed.
+    // The requested speed always receives its own fixed-speed correction.
     [[nodiscard]] static numeric::Result<Owner>
     continue_flutter(StaticInput&&, coupled::transfer::Key, const StaticRunLimits&,
                      const coupled::j1::TransientControls&, const Anchor&,
-                     const std::stop_token& = {}) noexcept;
+                     const std::stop_token& = {}, const BranchCorrection* = nullptr) noexcept;
     // The caller identifies layout, scaling and algorithm revisions. Use
     // endpoint_key() for the frozen operating point. Candidates only.
     [[nodiscard]] std::expected<numeric::ArnoldiCandidates, numeric::ArnoldiFailure>

@@ -75,6 +75,8 @@ add_library(uvlas_operators STATIC
     io/flutter_search.cpp
     io/flutter_queue.cpp
     io/branch_metric.cpp
+    io/branch_plane.cpp
+    io/branch_corrector.cpp
     io/flutter_arnoldi.cpp
     io/flutter_extraction.cpp
     io/history_diagonal.cpp

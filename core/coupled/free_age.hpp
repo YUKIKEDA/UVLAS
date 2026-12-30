@@ -32,12 +32,14 @@ struct FreeAction {
 [[nodiscard]] numeric::Result<FreeAction>
 linearize_free(const structure::shell::PlateTrial&, structure::PgChartInput, Direction,
                const Conditions&, std::span<const AgePoint>, std::span<const AgePoint>,
-               const TangentLimits&, const std::stop_token& stop = {}) noexcept;
+               const TangentLimits&, const std::stop_token& stop = {},
+               const aero::Position& delta_wind = {}) noexcept;
 namespace detail {
 [[nodiscard]] numeric::Result<AgeBalance>
 age_action(const aero::detail::WingSolution&, const Conditions&, const TangentLimits&,
            std::span<const aero::detail::PointVariation>,
-           std::span<const aero::detail::WingRowVariation>, const std::stop_token&) noexcept;
+           std::span<const aero::detail::WingRowVariation>, const std::stop_token&,
+           const aero::Position& delta_wind = {}) noexcept;
 }
 // J1 steady free-transport block for a structured closed wing trial.
 // Use the bound solution on that trial, including its actual wake geometry.
