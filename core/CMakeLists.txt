@@ -75,6 +75,7 @@ add_library(uvlas_operators STATIC
     io/flutter_search.cpp
     io/flutter_queue.cpp
     io/critical_intervals.cpp
+    io/critical_chunk.cpp
     io/branch_metric.cpp
     io/branch_plane.cpp
     io/branch_corrector.cpp

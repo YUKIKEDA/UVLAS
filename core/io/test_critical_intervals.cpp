@@ -1,7 +1,9 @@
-#include "io/critical_intervals.hpp"
+#include "io/critical_chunk.hpp"
 
+#include <boost/hash2/sha2.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <numbers>
@@ -382,5 +384,163 @@ TEST_CASE("An unresolved cluster still breaks the mode chain after resuming", "[
         REQUIRE(replay);
         REQUIRE(*replay == *uninterrupted);
     }
+}
+
+constexpr uvlas::structure::PgTraceLimits cap{32, 64, 32ULL << 20, 10000000, 4096};
+constexpr std::uint64_t bytes = 1 << 20;
+void digest(CheckpointChunk& block) {
+    boost::hash2::sha2_256 hash;
+    hash.update(block.bytes.data(), block.bytes.size());
+    std::ranges::copy(hash.result(), block.sha256.begin());
+}
+TEST_CASE("Critical chunk binds observations and decisions independently of raw input spelling",
+          "[eigen][J1-D08]") {
+    auto points = scan({6, 9, 10, 12, 14, 15, 18});
+    const auto original = critical_intervals(points, limits);
+    REQUIRE(original);
+    const auto saved = critical_chunk(points, *original, limits, cap, bytes);
+    REQUIRE(saved);
+    REQUIRE(saved->name == "flutter_critical_v1");
+    REQUIRE(saved->dtype == ChunkType::U64);
+    REQUIRE(saved->shape.size() == 1);
+    REQUIRE(saved->shape[0] == static_cast<std::int64_t>(saved->bytes.size() / 8));
+    REQUIRE(saved->bytes.size() % 8 == 0);
+    REQUIRE(saved->bytes[0] == 1);
+    REQUIRE(saved->bytes[8] == points.size());
+    const auto size = saved->bytes.size();
+    const auto exact = critical_chunk(points, *original, limits, cap, size);
+    REQUIRE(exact);
+    REQUIRE(*exact == *saved);
+    for (auto& p : points) {
+        p.trial.source[0] = 1;
+        p.trial.requirements[0] = 2;
+    }
+    const auto resumed = restore_critical_chunk(*saved, points, limits, cap, size);
+    REQUIRE(resumed);
+    REQUIRE(resumed->seed == points.front().trial);
+    REQUIRE(resumed->intervals == original->intervals);
+    REQUIRE(resumed->signs == original->signs);
+    const auto rebound = critical_chunk(points, *resumed, limits, cap, size);
+    REQUIRE(rebound);
+    REQUIRE(*rebound == *saved);
+    auto wrong = *resumed;
+    wrong.intervals.pop_back();
+    const auto bad = critical_chunk(points, wrong, limits, cap, size);
+    REQUIRE_FALSE(bad);
+    REQUIRE(bad.error().code == Code::InvalidInput);
+    const auto denied = critical_chunk(points, *resumed, limits, cap, size - 1);
+    REQUIRE_FALSE(denied);
+    REQUIRE(denied.error().code == Code::ResourceExceeded);
+    const auto short_read = restore_critical_chunk(*saved, points, limits, cap, size - 1);
+    REQUIRE_FALSE(short_read);
+    REQUIRE(short_read.error().code == Code::ResourceExceeded);
+}
+TEST_CASE("Critical chunk rejects mismatches even under a recomputed checksum", "[eigen][J1-D08]") {
+    auto points = scan({6, 9, 10, 12, 14, 15, 18});
+    auto prefix = critical_intervals(points, limits);
+    REQUIRE(prefix);
+    auto block = critical_chunk(points, *prefix, limits, cap, bytes);
+    REQUIRE(block);
+    Code expected = Code::CheckpointCorrupt;
+    auto budget = cap;
+    std::stop_source stop;
+    bool rehash = true;
+    SECTION("shape") {
+        ++block->shape[0];
+    }
+    SECTION("dtype") {
+        block->dtype = ChunkType::I64;
+    }
+    SECTION("name") {
+        block->name = "other";
+    }
+    SECTION("checksum") {
+        block->sha256[1] ^= 1;
+        rehash = false;
+    }
+    SECTION("version") {
+        block->bytes[0] = 2;
+        expected = Code::CheckpointIncompatible;
+    }
+    SECTION("untrusted point count") {
+        std::fill_n(block->bytes.begin() + 8, 8, 255);
+    }
+    SECTION("extra zero word") {
+        block->bytes.resize(block->bytes.size() + 8);
+        ++block->shape[0];
+    }
+    SECTION("missing final word") {
+        block->bytes.resize(block->bytes.size() - 8);
+        --block->shape[0];
+    }
+    SECTION("changed growth error") {
+        points[1].roots[0].uncertainty = Q(1) / 10001;
+    }
+    SECTION("changed principal frequency") {
+        points[2].roots[1].rates.principal->angular_frequency = {1, 1};
+    }
+    SECTION("changed mode link") {
+        std::swap(points[1].from_parent[0].group.observed, points[1].from_parent[1].group.observed);
+    }
+    SECTION("unconfirmed link") {
+        points[2].from_parent[1].confirmed = false;
+    }
+    SECTION("changed branch") {
+        for (auto& p : points)
+            ++p.trial.branch;
+    }
+    SECTION("action limit") {
+        budget.actions = 0;
+        expected = Code::ResourceExceeded;
+    }
+    SECTION("byte limit") {
+        budget.bytes = block->bytes.size();
+        expected = Code::ResourceExceeded;
+    }
+    SECTION("numeric limit") {
+        budget.integer_bits = 6;
+        expected = Code::ResourceExceeded;
+    }
+    SECTION("cancel") {
+        stop.request_stop();
+        expected = Code::Cancelled;
+    }
+    if (rehash)
+        digest(*block);
+    auto restored = restore_critical_chunk(*block, points, limits, budget, bytes, stop.get_token());
+    REQUIRE_FALSE(restored);
+    REQUIRE(restored.error().code == expected);
+}
+TEST_CASE("Critical chunk pads all final word lengths with only zero bytes", "[eigen][J1-D08]") {
+    auto points = scan({6});
+    // With a single point, each root ends in eligible=1, decaying=0.
+    // The final sign is followed by three more zero words: no links,
+    // uninterrupted scan and no intervals. Vary one decimal digit each time.
+    Q uncertainty = Q(1) / 10000;
+    std::array<bool, 8> seen{};
+    for (unsigned k = 0; k < 8; ++k) {
+        points.front().roots[0].uncertainty = uncertainty;
+        uncertainty /= 10;
+        const auto prefix = critical_intervals(points, limits);
+        REQUIRE(prefix);
+        auto block = critical_chunk(points, *prefix, limits, cap, bytes);
+        REQUIRE(block);
+        REQUIRE(restore_critical_chunk(*block, points, limits, cap, bytes));
+        const auto last =
+            std::find_if(block->bytes.rbegin(), block->bytes.rend(), [](auto x) { return x != 0; });
+        const auto zeros = last - block->bytes.rbegin();
+        REQUIRE(zeros >= 39);
+        REQUIRE(zeros < 47);
+        seen.at(static_cast<std::size_t>(zeros - 39)) = true;
+        if (zeros > 39) {
+            block->bytes.back() = 1;
+            digest(*block);
+            const auto bad = restore_critical_chunk(*block, points, limits, cap, bytes);
+            REQUIRE_FALSE(bad);
+            REQUIRE(bad.error().code == Code::CheckpointCorrupt);
+        }
+    }
+    for (bool present : seen)
+        REQUIRE(present);
 }
 } // namespace
