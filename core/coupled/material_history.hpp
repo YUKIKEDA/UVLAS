@@ -2,14 +2,22 @@
 #include "coupled/initial_history.hpp"
 #include "coupled/material_start.hpp"
 
+#include <variant>
+
 namespace uvlas::coupled::j1 {
 // Rebuild from the independently prepared Case on each host. The
 // checkpoint supplies no trusted equilibrium, increments or tolerances.
 struct MaterialReplay {
-    Equilibrium equilibrium;
+    std::variant<Equilibrium, FreeEquilibrium> equilibrium;
     std::vector<structure::PgPatchIncrement> fields;
     std::vector<structure::PgInitialPoint> points;
     Limits steady;
+    [[nodiscard]] const EquilibriumState& branch() const& {
+        if (const auto* free = std::get_if<FreeEquilibrium>(&equilibrium))
+            return free->branch;
+        return std::get<Equilibrium>(equilibrium);
+    }
+    const EquilibriumState& branch() const&& = delete;
 };
 [[nodiscard]] numeric::Result<structure::PgTraceId>
 material_identity(const MaterialReplay&, structure::PgTraceLimits,
