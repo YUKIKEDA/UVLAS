@@ -126,6 +126,7 @@ add_library(uvlas_operators STATIC
     numeric/gmres.cpp
     numeric/known_spectrum.cpp
     numeric/multiplier_rates.cpp
+    numeric/subspace_angle.cpp
     numeric/eigenpair.cpp
     numeric/arnoldi.cpp
     structure/beam.cpp
@@ -227,6 +228,7 @@ operator_test(endpoint_chunks io/test_endpoint_chunks.cpp)
 operator_test(endpoint_history coupled/test_endpoint_history.cpp)
 operator_test(known_spectrum numeric/test_known_spectrum.cpp)
 operator_test(multiplier_rates numeric/test_multiplier_rates.cpp)
+operator_test(subspace_angle numeric/test_subspace_angle.cpp)
 operator_test(eigenpair numeric/test_eigenpair.cpp)
 operator_test(arnoldi numeric/test_arnoldi.cpp)
 operator_test(induction aero/test_induction.cpp)

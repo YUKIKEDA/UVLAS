@@ -1092,8 +1092,8 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
         const auto& free = chart.data().free_columns;
         const auto& eq = chart.equations().data();
         std::vector<FlutterMode> result;
-        for (unsigned i = 0; i < 2; ++i) {
-            const unsigned axis = speed == 6 ? i : 1 - i;
+        for (unsigned i = 0; i < 3; ++i) {
+            const unsigned axis = speed == 6 || i == 2 ? i : 1 - i;
             pair.vector.assign((*point)->order(), {});
             for (std::size_t j = 0; j < free.size(); ++j) {
                 auto& z = pair.vector[3 * j + axis];
@@ -1136,8 +1136,10 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
         REQUIRE(invalid.error().code == Code::Nonfinite);
         return result;
     };
-    auto first = modes(6);
-    auto second = modes(7);
+    auto left_bank = modes(6);
+    auto right_bank = modes(7);
+    auto first = std::span(left_bank).first(2);
+    auto second = std::span(right_bank).first(2);
     constexpr num::SearchLimits budget{2, 100000};
     // The actual Case admits all matches, even orthogonal ones.
     const auto tied = FlutterMode::match(first, second, *search, budget, trace.integer_bits);
@@ -1145,6 +1147,28 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
         FAIL(tied.error().operation.data() << " code " << static_cast<int>(tied.error().code));
     REQUIRE(tied->size() == 1);
     REQUIRE(tied->front().reference.size() == 2);
+    const num::SubspaceLimits cluster{budget, trace.integer_bits, trace.bytes};
+    REQUIRE(search->angle_coefficient == 1);
+    const auto shared = FlutterMode::subspace(first, second, *search, cluster);
+    REQUIRE(shared);
+    REQUIRE(*shared == num::AngleDecision::Within);
+    const auto axes = FlutterMode::subspace(std::span(first).first(1), std::span(second).first(1),
+                                            *search, cluster);
+    REQUIRE(axes);
+    REQUIRE(*axes == num::AngleDecision::Exceeds);
+    const num::RootGroup selected{{2, 0}, {1, 2}};
+    const auto subset = FlutterMode::subspace(left_bank, right_bank, selected, *search, cluster);
+    REQUIRE(subset);
+    REQUIRE(*subset == num::AngleDecision::Within);
+    const auto distinct =
+        FlutterMode::subspace(left_bank, right_bank, {{0, 2}, {0, 2}}, *search, cluster);
+    REQUIRE(distinct);
+    REQUIRE(*distinct == num::AngleDecision::Exceeds);
+    for (const auto& bad : std::array<num::RootGroup, 2>{{{{2, 2}, {0, 1}}, {{0, 1}, {3, 0}}}}) {
+        auto refused = FlutterMode::subspace(left_bank, right_bank, bad, *search, cluster);
+        REQUIRE_FALSE(refused);
+        REQUIRE(refused.error().code == Code::InvalidInput);
+    }
     // A separate exact-unit control must distinguish the two axes.
     const std::array left{first[0].field(), first[1].field()};
     const std::array right{second[0].field(), second[1].field()};

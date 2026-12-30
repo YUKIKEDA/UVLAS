@@ -26,6 +26,7 @@ struct FlutterSearch {
     Rational mac_minimum, eigenvalue_absolute, eigenvalue_relative;
     ConvertedQuantity subspace_angle_maximum; // retains symbolic degrees
     std::vector<std::uint64_t> physical_observations, covered_branches, mode_observations;
+    Rational angle_coefficient; // original value in subspace_angle_maximum.original.units()
 };
 // No mechanical preparation, eigen certification, or solver admission.
 [[nodiscard]] numeric::Result<FlutterSearch>
