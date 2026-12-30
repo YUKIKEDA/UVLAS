@@ -9,6 +9,7 @@ project(uvlas_core LANGUAGES CXX)
 set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(boost_multiprecision 1.92 CONFIG REQUIRED)
 find_package(Eigen3 5.0.1 EXACT CONFIG REQUIRED)
+find_package(spectra 1.2.0 EXACT CONFIG REQUIRED)
 find_package(boost_hash2 1.92 CONFIG REQUIRED)
 find_package(nlohmann_json 3.12.0 EXACT CONFIG REQUIRED)
 find_package(Catch2 3.16 CONFIG REQUIRED)
@@ -115,6 +116,7 @@ add_library(uvlas_operators STATIC
     numeric/gmres.cpp
     numeric/known_spectrum.cpp
     numeric/eigenpair.cpp
+    numeric/arnoldi.cpp
     structure/beam.cpp
     structure/pg_arrangement.cpp
     structure/pg_coefficients.cpp
@@ -151,7 +153,7 @@ target_include_directories(uvlas_operators PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(uvlas_operators PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_definitions(uvlas_operators PUBLIC EIGEN_MPL2_ONLY EIGEN_DONT_PARALLELIZE)
 target_link_libraries(uvlas_operators PUBLIC Boost::multiprecision Eigen3::Eigen
-    PRIVATE Boost::hash2 nlohmann_json::nlohmann_json)
+    PRIVATE Boost::hash2 nlohmann_json::nlohmann_json Spectra::Spectra)
 target_compile_features(uvlas_operators PUBLIC cxx_std_23)
 if(WIN32)
     target_link_libraries(uvlas_operators PRIVATE ntdll)
@@ -214,6 +216,7 @@ operator_test(endpoint_chunks io/test_endpoint_chunks.cpp)
 operator_test(endpoint_history coupled/test_endpoint_history.cpp)
 operator_test(known_spectrum numeric/test_known_spectrum.cpp)
 operator_test(eigenpair numeric/test_eigenpair.cpp)
+operator_test(arnoldi numeric/test_arnoldi.cpp)
 operator_test(induction aero/test_induction.cpp)
 operator_test(input_document io/test_document.cpp)
 operator_test(pg_initial structure/test_pg_initial.cpp)
