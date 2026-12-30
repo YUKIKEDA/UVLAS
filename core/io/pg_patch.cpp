@@ -379,6 +379,48 @@ struct Local {
         return {std::move(data), std::move(mesh), std::move(rect),
                 std::vector<U>(ids.begin(), ids.end()), std::move(welds)};
     }
+    PgCaseWeb web(std::span<const PgSkinLayout> groups, const PgSparLayout& front,
+                  const PgWebLayout& layout, InputDocument::Identity request) {
+        using namespace structure::shell;
+        const auto ids = layout.members;
+        check(!ids.empty() && ids.size() - 1 == layout.ribs.size());
+        charge<PgWebMass>(ids.size());
+        for (Size i = 0; i < ids.size(); ++i) {
+            step();
+            for (Size j = 0; j < i; ++j) {
+                step();
+                check(ids[i] != ids[j]);
+            }
+        }
+        const auto model = field(ExternalAccess::root(catalog), "model");
+        const auto material = find(field(model, "materials"), layout.material);
+        supported(tag(material) == "isotropic");
+        const auto young = value(field(material, "young")),
+                   poisson = value(field(material, "poisson")),
+                   rho = value(field(material, "density"));
+        check(young > 0 && poisson > -1 && 2 * poisson < 1 && rho > 0);
+        check(!front.beams.empty());
+        const auto ref =
+            rectangle(field(find(field(model, "beams"), front.beams.front()), "section"));
+        check(young == ref[3] && poisson == ref[4] && rho == ref[2]);
+        auto assembly = spar(groups, front, request);
+        const WingBox box{layout.fraction, layout.thickness, layout.depth,
+                          S(rho),          layout.ribs,      front.front};
+        const auto grid = assembly.skins.skins[front.skin].grid(front.coordinate_tolerance);
+        const auto moments = take(pg_tiled_wing_mass(front.profile, grid, box, stop));
+        std::vector<PgWebMass> members;
+        members.reserve(ids.size());
+        members.push_back({ids.front(), moments.web});
+        for (Size i = 0; i < moments.ribs.size(); ++i) {
+            step();
+            members.push_back({ids[i + 1], moments.ribs[i]});
+        }
+        return {std::move(assembly),
+                layout.material,
+                {S(young), S(poisson)},
+                S(rho),
+                std::move(members)};
+    }
     PgCasePatch prepare(U id, InputDocument::Identity request) {
         auto model = field(ExternalAccess::root(catalog), "model");
         const auto shell = find(field(model, "shells"), id);
@@ -477,5 +519,25 @@ numeric::Result<PgCaseSpar> read_wing_spar(const FieldCatalog& catalog,
     return std::unexpected(numeric::Failure{numeric::Code::ResourceExceeded, "pg.spar.case"});
 } catch (...) {
     return std::unexpected(numeric::Failure{numeric::Code::InvalidInput, "pg.spar.case"});
+}
+numeric::Result<PgCaseWeb>
+read_wing_web(const FieldCatalog& catalog, const InputDocument& requirements,
+              std::span<const PgSkinLayout> groups, const PgSparLayout& layout,
+              const PgWebLayout& web, PgPatchLimits limits, DocumentBudget& budget,
+              std::stop_token stop, std::optional<PgPatchIssue>& issue) noexcept try {
+    auto& report = issue.emplace();
+    auto rows = take(catalog.match(requirements, limits.match, budget, stop, report.requirements));
+    auto result = Local{catalog, rows, limits, budget, stop, report}.web(groups, layout, web,
+                                                                         *requirements.identity());
+    issue.reset();
+    return result;
+} catch (const numeric::Failure& f) {
+    return std::unexpected(f);
+} catch (numeric::Code code) {
+    return std::unexpected(numeric::Failure{code, "pg.web.case"});
+} catch (const std::bad_alloc&) {
+    return std::unexpected(numeric::Failure{numeric::Code::ResourceExceeded, "pg.web.case"});
+} catch (...) {
+    return std::unexpected(numeric::Failure{numeric::Code::InvalidInput, "pg.web.case"});
 }
 } // namespace uvlas::io

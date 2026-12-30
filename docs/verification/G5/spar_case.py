@@ -135,12 +135,36 @@ def generate(root, shear):
                 "relative": {"origin": [0, 0, 0], "rotation": [[1, 0, 0], [0, 1, 0], [0, 0, 1]]},
             }
         )
-    # Serialize the independently calculated Decimal quantities as JSON numbers.
-    text = json.dumps(case, default=lambda d: f"@{d:.48e}", separators=(",", ":"))
-    raw = re.sub(r'"@(-?[0-9.]+e[+-][0-9]+)"', r"\1", text).encode()
-    req.update(source_byte_count=len(raw), source_sha256=hashlib.sha256(raw).hexdigest())
-    (root / "spar.json").write_bytes(raw)
-    (root / "spar.si").write_bytes(json.dumps(req, separators=(",", ":")).encode())
+
+    def write(stem):
+        text = json.dumps(case, default=lambda d: f"@{d:.48e}", separators=(",", ":"))
+        raw = re.sub(r'"@(-?[0-9.]+e[+-][0-9]+)"', r"\1", text).encode()
+        req.update(source_byte_count=len(raw), source_sha256=hashlib.sha256(raw).hexdigest())
+        (root / f"{stem}.json").write_bytes(raw)
+        (root / f"{stem}.si").write_bytes(json.dumps(req, separators=(",", ":")).encode())
+
+    write("spar")
+    materials = case["model"]["materials"]
+    path = f"/model/materials/{len(materials)}"
+    materials.append(
+        {
+            "kind": "isotropic",
+            "id": "2",
+            "young": 70000000000,
+            "poisson": 0.33,
+            "density": 2700,
+            "provenance": {
+                "description": "A5-04 rear web and ribs",
+                "references": [],
+                "assumptions": [],
+            },
+            "applicability": {"kind": "unevaluated"},
+        }
+    )
+    add(path + "/young", (-1, 1, -2, 0))
+    add(path + "/poisson")
+    add(path + "/density", (-3, 1, 0, 0))
+    write("box")
 
 
 if __name__ == "__main__":
