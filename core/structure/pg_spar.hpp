@@ -22,6 +22,23 @@ struct SparTrace {
     Scalar coordinate;
     Vec eta;
 };
+struct SparBand {
+    unsigned column;
+    Scalar lower, upper;
+};
+struct BondKinematics {
+    Vec position, velocity, acceleration;
+};
+struct SparBond {
+    SparTrace reference;
+    Vec local_gap; // reference skin minus top face in the section frame
+    beam::PointResponse top, attached;
+    [[nodiscard]] numeric::Result<BondKinematics>
+    residual(const BondKinematics& skin, const beam::Increment& beam_acceleration) const noexcept;
+    // For a physical force on the skin. The beam receives the opposite
+    // force through the full arm, including the offset from the top face.
+    [[nodiscard]] numeric::Result<beam::Increment> reaction(const Vec& force) const noexcept;
+};
 class PgSparMesh {
 public:
     // One beam element per material span row. The supplied section must
@@ -33,11 +50,17 @@ public:
         return segments_;
     }
     std::span<const SparSegment> segments() const&& = delete;
-    // Continuous reference map for a candidate contact strip. local_span
+    // Continuous reference map for a contact strip. local_span
     // is in [0,1]; width is signed in metres along the beam's width axis.
-    // Does not choose a bond region or enforce a finite set of samples.
     [[nodiscard]] numeric::Result<SparTrace> trace(unsigned row, const Scalar& local_span,
                                                    const Scalar& width) const noexcept;
+
+    // Partition the whole top face by the skin charts at this station.
+    [[nodiscard]] numeric::Result<std::vector<SparBand>>
+    bands(unsigned row, const Scalar& local_span) const noexcept;
+    [[nodiscard]] numeric::Result<SparBond> bond(unsigned row, const Scalar& local_span,
+                                                 const Scalar& width, const beam::Nodes& nodes,
+                                                 const beam::Increment& velocity) const noexcept;
 
 private:
     PgSparMesh() = default;

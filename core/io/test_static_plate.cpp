@@ -495,8 +495,98 @@ TEST_CASE("A5 spar connects 16 SE3 segments to adjacent Case skin columns",
         FAIL(mesh.error().operation.data());
     verify_chain(&*mesh, grid, S("1e-130"));
 }
+beam::Frame station(const S& arc, bool bend) {
+    const Vec axis = bend ? Vec{0, -arc / 2, 0} : Vec{arc, 0, 0};
+    const auto rotation = beam::Rotation::exponential(axis);
+    REQUIRE(rotation);
+    const Vec p = bend ? Vec{2 * sin(arc / 2), 0, 2 * (1 - cos(arc / 2))} : Vec{arc, 0, 0};
+    return {p, *rotation};
+}
+void verify_bond(const PgSparMesh& mesh) {
+    S start{};
+    Vec low{1, 1, 1}, high{-1, -1, -1};
+    for (unsigned row = 0; row < 16; ++row) {
+        const auto& seg = mesh.segments()[row];
+        const S end = start + seg.length;
+        const beam::Nodes bend{station(start, true), station(end, true)};
+        const beam::Nodes twist{station(start, false), station(end, false)};
+        beam::Increment rates{};
+        rates[3] = start;
+        rates[9] = end;
+        for (unsigned i = 0; i <= 2; ++i) {
+            const S t = S(i) / 2, arc = start + t * seg.length;
+            const auto bands = mesh.bands(row, t);
+            REQUIRE(bands);
+            REQUIRE(bands->size() == 2);
+            REQUIRE(bands->front().column == 1);
+            REQUIRE(bands->back().column == 0);
+            REQUIRE(bands->front().lower == S("-.002"));
+            REQUIRE(bands->back().upper == S(".002"));
+            REQUIRE(bands->front().upper == bands->back().lower);
+            const S split = bands->front().upper;
+            for (int side = -1; side <= 1; ++side) {
+                CAPTURE(row, i, side);
+                const S width = side * S(".002");
+                const auto p = mesh.bond(row, t, width, twist, rates);
+                const auto q = mesh.bond(row, t, width, bend, {});
+                REQUIRE(p);
+                REQUIRE(q);
+                REQUIRE(p->reference.column == (width < split ? 1U : 0U));
+                const Vec sample{p->local_gap[0], p->local_gap[2], split};
+                REQUIRE(abs(p->local_gap[1]) < S("1e-42"));
+                for (unsigned j = 0; j < 3; ++j) {
+                    low[j] = std::min(low[j], sample[j]);
+                    high[j] = std::max(high[j], sample[j]);
+                }
+                const S c = cos(arc), s = sin(arc), h(".0125");
+                const Vec top{arc, c * width - s * h, s * width + c * h};
+                const auto& eta = p->reference.eta;
+                const S y = c * eta[1] - s * eta[2], z = s * eta[1] + c * eta[2];
+                // Twist rate and angular acceleration are both arc.
+                const BondKinematics skin{{arc + eta[0], y, z},
+                                          {0, -arc * z, arc * y},
+                                          {0, -arc * z - arc * arc * y, arc * y - arc * arc * z}};
+                const auto residual = p->residual(skin, rates);
+                REQUIRE(residual);
+                const S a = cos(arc / 2), b = sin(arc / 2);
+                const Vec curved{2 * b + a * eta[0] - b * eta[2], eta[1],
+                                 2 * (1 - a) + b * eta[0] + a * eta[2]};
+                const Vec force{3, -4, 7};
+                auto reaction = p->reaction(force);
+                REQUIRE(reaction);
+                S work{};
+                for (unsigned j = 0; j < 3; ++j) {
+                    REQUIRE(abs(p->top.position[j] - top[j]) < S("1e-70"));
+                    REQUIRE(abs(q->attached.position[j] - curved[j]) < S("1e-70"));
+                    REQUIRE(abs(residual->position[j]) < S("1e-70"));
+                    REQUIRE(abs(residual->velocity[j]) < S("1e-70"));
+                    REQUIRE(abs(residual->acceleration[j]) < S("1e-70"));
+                    work += force[j] * skin.velocity[j];
+                }
+                for (unsigned j = 0; j < 12; ++j)
+                    work += rates[j] * (*reaction)[j];
+                REQUIRE(abs(work) < S("1e-70"));
+            }
+        }
+        start = end;
+    }
+    // Decimal circular arc and Newton intersection in spar_bond.py.
+    const Vec minimum{S("-0.000231023696273034945338008749181271349148574"),
+                      S("-0.000070370915376520870431729001120676259581885"),
+                      S("-0.000015628452952439074704493857872113094249451")};
+    const Vec maximum{S("0.001091655315853864173906210347475605446361894"),
+                      S("0.000054745085663240889933124076211539810325504"),
+                      S("-0.000004751503911993093136268849779327443941923")};
+    for (unsigned j = 0; j < 3; ++j) {
+        REQUIRE(abs(low[j] - minimum[j]) < S("1e-42"));
+        REQUIRE(abs(high[j] - maximum[j]) < S("1e-42"));
+    }
+    REQUIRE_FALSE(mesh.bands(16, 0));
+    REQUIRE_FALSE(mesh.bands(0, -1));
+    REQUIRE_FALSE(mesh.bond(0, 0, S(".00201"), mesh.segments()[0].nodes, {}));
+}
 TEST_CASE("A5 welded spar uses explicit beam ends and material frames from the Case",
-          "[CS-02][BM-D02][CN-D04]") {
+          "[CS-02][BM-D02][CN-D02][CN-D03][CN-D04]") {
     auto prepare = [](const auto& catalog, const auto& si, const auto& layout, auto cap_skin,
                       auto& budget, auto& issue, const auto&, const auto&) {
         std::array<std::uint64_t, 16> ids{};
@@ -529,6 +619,7 @@ TEST_CASE("A5 welded spar uses explicit beam ends and material frames from the C
         REQUIRE(assembly->welds[i] == 501 + i);
     REQUIRE(abs(assembly->rectangle.shear_area_y - S(1) / 12000) < S("1e-50"));
     REQUIRE(abs(assembly->rectangle.shear_area_z - S(1) / 12000) < S("1e-50"));
+    verify_bond(assembly->mesh);
     verify_chain(&assembly->mesh, assembly->skins.skins[0].grid(S("2e-16")), S("1e-94"));
     for (auto [before, after] :
          std::array{std::pair{R"("first_end":"end","second_end":"start")",

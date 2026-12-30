@@ -174,4 +174,66 @@ numeric::Result<SparTrace> PgSparMesh::trace(unsigned row, const S& t,
                          coordinate, eta};
     });
 }
+numeric::Result<std::vector<SparBand>> PgSparMesh::bands(unsigned row, const S& t) const noexcept {
+    return guard([&] {
+        check(isfinite(t), Code::Nonfinite);
+        check(row < segments_.size() && t >= 0 && t <= 1);
+        const S v = skin_.span * (row + t) / segments_.size();
+        const S c = skin_.root - skin_.taper * v, b = skin_.sweep - skin_.taper * spar_.fraction;
+        const S half = spar_.width / 2;
+        std::vector<SparBand> result;
+        S lower = -half;
+        // Project chart boundaries onto the width axis. Increasing width
+        // runs towards the leading edge, so traverse columns backwards.
+        for (unsigned j = columns_; j > 0; --j) {
+            const S a = c * (j - 1) / columns_;
+            const S p = skin_.camber * (c - 2 * a),
+                    q = skin_.rise - skin_.sweep * p - skin_.camber * skin_.taper * a;
+            const S h = skin_.thickness / (2 * sqrt(1 + p * p + q * q));
+            const S w = (spar_.fraction * c - a - h * (p - b * q)) / sqrt(1 + b * b);
+            if (w <= lower)
+                continue;
+            const S upper = std::min(w, half);
+            result.push_back({j - 1, lower, upper});
+            lower = upper;
+            if (lower == half)
+                break;
+        }
+        check(lower == half, Code::GeometryInvalid);
+        return result;
+    });
+}
+numeric::Result<SparBond> PgSparMesh::bond(unsigned row, const S& t, const S& width,
+                                           const beam::Nodes& nodes,
+                                           const beam::Increment& velocity) const noexcept {
+    return guard([&] {
+        auto ref = take(trace(row, t, width));
+        const auto& element = segments_[row].element;
+        const S z = spar_.height / 2;
+        Vec gap{ref.eta[0], ref.eta[1] - width, ref.eta[2] - z};
+        auto top = take(element.point(nodes, ref.coordinate, width, z, velocity));
+        auto attached = take(element.attachment(nodes, ref.coordinate, ref.eta, velocity));
+        return SparBond{std::move(ref), gap, std::move(top), std::move(attached)};
+    });
+}
+numeric::Result<BondKinematics>
+SparBond::residual(const BondKinematics& skin, const beam::Increment& acceleration) const noexcept {
+    return guard([&] {
+        BondKinematics out = skin;
+        for (unsigned j = 0; j < 3; ++j) {
+            out.position[j] -= attached.position[j];
+            out.velocity[j] -= attached.velocity[j];
+            out.acceleration[j] -= attached.convective_acceleration[j];
+            for (unsigned i = 0; i < 12; ++i)
+                out.acceleration[j] -= attached.translation[i][j] * acceleration[i];
+            check(isfinite(out.position[j]) && isfinite(out.velocity[j]) &&
+                      isfinite(out.acceleration[j]),
+                  Code::Nonfinite);
+        }
+        return out;
+    });
+}
+numeric::Result<beam::Increment> SparBond::reaction(const Vec& force) const noexcept {
+    return guard([&] { return take(attached.pullback({-force[0], -force[1], -force[2]}, {})); });
+}
 } // namespace uvlas::structure::shell
