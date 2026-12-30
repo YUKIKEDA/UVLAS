@@ -17,11 +17,12 @@ T require(numeric::Result<T> value) {
 }
 } // namespace
 StaticInput::StaticInput(FieldCatalog&& catalog, PreparedStaticPlate&& plate,
-                         StaticNumerics&& numerics,
+                         StaticNumerics&& numerics, std::optional<SiRows>&& matched,
                          std::chrono::steady_clock::time_point validated_at) noexcept
     : catalog_(std::move(catalog)),
       plate_(std::move(plate)),
       numerics_(std::move(numerics)),
+      matched_(std::move(matched)),
       validated_at_(validated_at) {}
 namespace static_detail {
 class Preparation {
@@ -96,15 +97,16 @@ public:
                                                    plate_issue, interval));
             auto numerics = policy(input);
             auto plate = require(prepare_static_plate(std::move(input), limits.preparation, stop));
+            std::optional<SiRows> matched;
             if (interval && initial) {
+                std::optional<SiMapIssue> issue;
+                matched.emplace(
+                    require(catalog.match(request, limits.plate.match, budget, stop, issue)));
                 const auto patch = plate.trial().patch;
                 if (interval->physical) {
                     std::optional<std::int64_t> node;
-                    std::optional<SiMapIssue> issue;
-                    const auto rows =
-                        require(catalog.match(request, limits.plate.match, budget, stop, issue));
                     *initial = require(read_initial_shells(
-                        catalog, rows, std::array{patch},
+                        catalog, *matched, std::array{patch},
                         {limits.plate.each, limits.plate.actions, limits.preparation.trace}, budget,
                         node, stop));
                 } else {
@@ -115,7 +117,7 @@ public:
             }
             poll();
             return StaticInput(std::move(catalog), std::move(plate), std::move(numerics),
-                               validated);
+                               std::move(matched), validated);
         }
     } catch (const numeric::Failure& failure) {
         return std::unexpected(failure);
