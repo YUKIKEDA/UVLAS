@@ -258,6 +258,55 @@ TEST_CASE("PG reuses a proved denominator only within budget and with exact rows
     input.columns.back().front().value -= 2147483647;
     rejects(bytes, budget.actions, Code::RankUnresolved);
 }
+TEST_CASE("PG rejects false coordinates before the provisional denominator overflows",
+          "[pg][SH-D05][N4-02][N4-08]") {
+    using namespace uvlas::structure::rank_detail;
+    using Big = boost::multiprecision::cpp_int;
+    // For p=2^31-1 and a=i*p^14, (1-a+a^2)(1+a)=1+a^3.
+    // At digit 32 the integer 1-a+a^2 appears to be 1/(1+a).
+    // At digit 64 the exact integer itself fits the recovery bound.
+    const Big p14 = boost::multiprecision::pow(Big(2147483647), 14);
+    const std::stop_token stop;
+    for (unsigned count : {12U, 18U, 20U}) {
+        CAPTURE(count);
+        const bool true_fraction = count == 12;
+        Matrix m{};
+        PgRankData base{};
+        Big lcm = 1, largest = 0;
+        std::vector<Term> target;
+        for (unsigned i = 0; i < count; ++i) {
+            const Big a = p14 * (i + 1), den = 1 + a, num = 1 - a + a * a;
+            lcm = boost::multiprecision::lcm(lcm, den);
+            largest = num;
+            m.row_scale.emplace_back(1);
+            m.scale.emplace_back(1);
+            m.columns.push_back({{i, true_fraction ? Int(den) : Int(1)}});
+            target.push_back({i, true_fraction ? Int(1) : Int(num)});
+            base.rows.push_back({PgField::R, 0, 0, {i, 0}});
+        }
+        m.selectable = count + 1;
+        m.columns.push_back(target);
+        m.scale.emplace_back(1);
+        if (count == 20) {
+            REQUIRE(lcm >= (Big(1) << 8192));
+        } else {
+            REQUIRE(lcm < (Big(1) << 8192));
+            REQUIRE(lcm >= (Big(1) << 4096));
+            if (!true_fraction)
+                REQUIRE(lcm * largest >= (Big(1) << 8192));
+        }
+        Work work{{16, 1000, budget.actions, 64, 1, PgRank::denominator_bytes()}, stop};
+        certify(m, base, work);
+        REQUIRE(base.selected.size() == count);
+        REQUIRE(base.digits == (true_fraction ? 32 : 64));
+        const auto& result = base.coordinates.back();
+        REQUIRE(result.size() == count);
+        for (unsigned i = 0; i < count; ++i) {
+            REQUIRE(result[i].column == i);
+            REQUIRE(result[i].weight * Q(m.columns[i][0].value) == Q(target[i].value));
+        }
+    }
+}
 TEST_CASE("PG fixed integer overflow leaves the source intact", "[pg][N4-08]") {
     const Q x0(1, boost::multiprecision::cpp_int(1) << 1600);
     const auto d = PgDictionary::make({1, x0, 1, 0, {}}, dictionary_budget);
