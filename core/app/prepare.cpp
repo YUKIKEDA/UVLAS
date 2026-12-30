@@ -2,6 +2,7 @@
 
 #include "app/catalog.hpp"
 #include "app/static_output.hpp"
+#include "io/external_detail.hpp"
 #include "io/static_files.hpp"
 
 namespace uvlas::app {
@@ -41,13 +42,11 @@ constexpr io::StaticFileLimits files{
     {2 * source_bytes, 2 * (source_bytes + 1), 2 * (source_bytes + 1), 2 * source_bytes},
     256 * 1024};
 
-numeric::Result<void> certify(numeric::Result<io::StaticInput> model,
+numeric::Result<void> certify(const io::PreparedStaticPlate& model,
+                              const io::StaticNumerics& policy,
                               const std::stop_token& stop) noexcept {
-    if (!model)
-        return std::unexpected(model.error());
-    const auto& policy = model->numerics();
     const auto proof = structure::shell::PlateIntegration::prepare(
-        model->plate().trial(), policy.primary, policy.independent, basis.factor_bits,
+        model.trial(), policy.primary, policy.independent, basis.factor_bits,
         {trace, trace, policy.maximum_subdivisions}, trace, stop);
     if (!proof)
         return std::unexpected(proof.error());
@@ -56,11 +55,31 @@ numeric::Result<void> certify(numeric::Result<io::StaticInput> model,
 } // namespace
 numeric::Result<void> prepare(const std::filesystem::path& path, const std::filesystem::path& si,
                               const std::stop_token& stop) noexcept {
-    return certify(io::prepare_static_files(path, si, files, stop), stop);
+    auto source = load_case(path, stop);
+    if (!source)
+        return std::unexpected(source.error());
+    return prepare(*source, si, stop);
 }
-numeric::Result<void> prepare(const io::ReferenceInput& source, const std::filesystem::path& si,
-                              const std::stop_token& stop) noexcept {
-    return certify(io::prepare_static_files(source, si, files, stop), stop);
+numeric::Result<void> prepare(const io::CheckedCase& source, const std::filesystem::path& si,
+                              const std::stop_token& stop) noexcept try {
+    using namespace io::schema_detail;
+    const auto analysis = field(ExternalAccess::root(source.input().catalog()), "analysis");
+    if (tag(analysis) == "static" && tag(analysis, "physics") == "structural") {
+        auto model = io::prepare_traction_files(source, si, files, stop);
+        if (!model)
+            return std::unexpected(model.error());
+        return certify(model->plate.local, model->numerics, stop);
+    }
+    auto model = io::prepare_static_files(source.input(), si, files, stop);
+    if (!model)
+        return std::unexpected(model.error());
+    return certify(model->plate(), model->numerics(), stop);
+} catch (numeric::Code code) {
+    return std::unexpected(numeric::Failure(code, "prepare.analysis"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(numeric::Failure(numeric::Code::ResourceExceeded, "prepare.analysis"));
+} catch (...) {
+    return std::unexpected(numeric::Failure(numeric::Code::InvalidInput, "prepare.analysis"));
 }
 namespace {
 io::StaticRunLimits run_limits() {

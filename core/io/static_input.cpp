@@ -4,6 +4,7 @@
 #include "io/static_files.hpp"
 
 #include <algorithm>
+#include <type_traits>
 #include <utility>
 
 namespace uvlas::io {
@@ -25,10 +26,20 @@ StaticInput::StaticInput(FieldCatalog&& catalog, PreparedStaticPlate&& plate,
 namespace static_detail {
 class Preparation {
 public:
-    template <class Acquire>
-    static numeric::Result<StaticInput> run(Acquire acquire, const StaticInputLimits& limits,
-                                            const std::stop_token& stop,
-                                            const ReferenceInput* source = nullptr) noexcept try {
+    template <class Parent>
+    using Prepared =
+        std::conditional_t<std::is_same_v<Parent, CheckedCase>, TractionInput, StaticInput>;
+
+    template <class Parent = ReferenceInput, class Acquire>
+    static numeric::Result<Prepared<Parent>> run(Acquire acquire, const StaticInputLimits& limits,
+                                                 const std::stop_token& stop,
+                                                 const Parent* parent = nullptr) noexcept try {
+        const auto* source = [&]() -> const ReferenceInput* {
+            if constexpr (std::is_same_v<Parent, CheckedCase>)
+                return &parent->input();
+            else
+                return parent;
+        }();
         const auto poll = [&] {
             if (stop.stop_requested())
                 throw numeric::Failure{numeric::Code::Cancelled, "static.input"};
@@ -59,20 +70,35 @@ public:
                 throw numeric::Failure{numeric::Code::ResourceExceeded, "static.source"};
             return scan(document);
         }();
-        if (!catalog.files().empty())
+        if (!std::is_same_v<Parent, CheckedCase> && !catalog.files().empty())
             return std::unexpected(numeric::Failure{numeric::Code::Unsupported, "static.external"});
         auto request = read(limits.si_id, Envelope::SiRequirements, si_limits);
         poll();
         const auto validated = std::chrono::steady_clock::now();
         std::optional<StaticPlateIssue> plate_issue;
-        auto input =
-            require(read_static_plate(catalog, request, limits.plate, budget, stop, plate_issue));
-        std::optional<std::int64_t> node;
-        auto numerics = require(read_static_numerics(catalog, input, limits.plate.each.exact,
-                                                     limits.plate.actions, budget, stop, node));
-        auto plate = require(prepare_static_plate(std::move(input), limits.preparation, stop));
-        poll();
-        return StaticInput(std::move(catalog), std::move(plate), std::move(numerics), validated);
+        auto policy = [&](const StaticPlate& plate) {
+            std::optional<std::int64_t> node;
+            return require(read_static_numerics(catalog, plate, limits.plate.each.exact,
+                                                limits.plate.actions, budget, stop, node));
+        };
+        if constexpr (std::is_same_v<Parent, CheckedCase>) {
+            ExternalLimits external{limits.case_document, limits.catalog.token,
+                                    limits.plate.each.exact, limits.plate.actions};
+            auto plate =
+                require(prepare_traction_plate(*parent, request, limits.plate, limits.preparation,
+                                               external, budget, stop, plate_issue));
+            auto numerics = policy(plate.local.input());
+            poll();
+            return TractionInput{std::move(plate), std::move(numerics), validated};
+        } else {
+            auto input = require(
+                read_static_plate(catalog, request, limits.plate, budget, stop, plate_issue));
+            auto numerics = policy(input);
+            auto plate = require(prepare_static_plate(std::move(input), limits.preparation, stop));
+            poll();
+            return StaticInput(std::move(catalog), std::move(plate), std::move(numerics),
+                               validated);
+        }
     } catch (const numeric::Failure& failure) {
         return std::unexpected(failure);
     } catch (reference_detail::Stop failure) {
@@ -86,9 +112,10 @@ public:
     } catch (...) {
         return std::unexpected(numeric::Failure{numeric::Code::InvalidInput, "static.input"});
     }
-    static numeric::Result<StaticInput> files(const ReferenceInput&, const std::filesystem::path&,
-                                              const StaticFileLimits&,
-                                              const std::stop_token&) noexcept;
+    template <class Parent>
+    static numeric::Result<Prepared<Parent>> files(const Parent&, const std::filesystem::path&,
+                                                   const StaticFileLimits&,
+                                                   const std::stop_token&) noexcept;
 };
 } // namespace static_detail
 
@@ -155,10 +182,18 @@ numeric::Result<StaticInput> prepare_static_files(const std::filesystem::path& c
         limits.input, stop);
 }
 
-numeric::Result<StaticInput> static_detail::Preparation::files(
-    const ReferenceInput& source, const std::filesystem::path& si_path,
-    const StaticFileLimits& limits, const std::stop_token& stop) noexcept {
+template <class Parent>
+numeric::Result<static_detail::Preparation::Prepared<Parent>>
+static_detail::Preparation::files(const Parent& parent, const std::filesystem::path& si_path,
+                                  const StaticFileLimits& limits,
+                                  const std::stop_token& stop) noexcept {
     Request request;
+    const auto& source = [&]() -> const ReferenceInput& {
+        if constexpr (std::is_same_v<Parent, CheckedCase>)
+            return parent.input();
+        else
+            return parent;
+    }();
     return run(
         [&](Envelope, U cap, DocumentBudget& budget) {
             auto paths = limits.path_bytes;
@@ -166,13 +201,19 @@ numeric::Result<StaticInput> static_detail::Preparation::files(
             request.pin(si_path, source.origin_->identity, budget, stop);
             return request.read(cap, limits, limits.total, budget, stop);
         },
-        limits.input, stop, &source);
+        limits.input, stop, &parent);
 }
 
 numeric::Result<StaticInput> prepare_static_files(const ReferenceInput& source,
                                                   const std::filesystem::path& si_path,
                                                   const StaticFileLimits& limits,
                                                   const std::stop_token& stop) noexcept {
+    return static_detail::Preparation::files(source, si_path, limits, stop);
+}
+numeric::Result<TractionInput> prepare_traction_files(const CheckedCase& source,
+                                                      const std::filesystem::path& si_path,
+                                                      const StaticFileLimits& limits,
+                                                      const std::stop_token& stop) noexcept {
     return static_detail::Preparation::files(source, si_path, limits, stop);
 }
 } // namespace uvlas::io

@@ -35,7 +35,7 @@ StaticNumerics policy() {
     x.minimum_step = Q(1, 256);
     x.scales.force_balance = {2, 4, 8};
     x.scales.shell_position = {1, 2, 3};
-    x.scales.aero_residual = 1;
+    x.scales.aero.emplace().aero_residual = 1;
     return x;
 }
 TEST_CASE("Static policy intersects caller resources without relaxing Case budgets",
@@ -70,6 +70,9 @@ TEST_CASE("Static policy intersects caller resources without relaxing Case budge
     REQUIRE_FALSE(none);
     REQUIRE(none.error().code == Code::ResourceExceeded);
     x.scales.shell_position[1] = 0;
+    REQUIRE_FALSE(apply_static_policy(x, settings()));
+    x = policy();
+    x.scales.aero.reset();
     REQUIRE_FALSE(apply_static_policy(x, settings()));
     x = policy();
     x.absolute = -1;
