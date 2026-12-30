@@ -565,6 +565,31 @@ TEST_CASE("Free material startup carries the steady induced transport",
             REQUIRE(abs(c - eq.transport.velocity[i][k]) <= r + eq.transport.velocity_width[i][k]);
         }
     }
+    j1::AdvanceLimits step{{budget.transient, {1ULL << 26, 90, 100}, 1e-12, .25, 8, 10},
+                           4096,
+                           budget.work,
+                           Q(1, 1000)};
+    auto& endpoint = step.solve.endpoint;
+    endpoint.projection = budget.work;
+    endpoint.projection->bytes = 24ULL << 30;
+    endpoint.plate.integration.bytes = 24ULL << 30;
+    const Q allowance = Q(step.solve.force_tolerance) * Q(step.solve.linear_fraction) / 8;
+    endpoint.value.reduced = allowance;
+    endpoint.derivative = {budget.transient.value.original, allowance};
+    const auto first =
+        j1::advance_transient(model, {result.parent, f.structure.load, wind, {}}, step);
+    if (!first)
+        FAIL(first.error().operation.data() << " code " << static_cast<int>(first.error().code));
+    const auto& next = *first->recovered.candidate;
+    REQUIRE(next.current().time == Q(1, 2));
+    REQUIRE(next.wake()->material_epoch().value == 3);
+    REQUIRE(next.wake()->rows().size() == 6);
+    REQUIRE(next.wake()->transport_converged());
+    for (std::size_t i = 0; i < 6; ++i) {
+        REQUIRE(next.wake()->rows()[i].id == result.detached[i].id);
+        REQUIRE(next.wake()->rows()[i].stencil ==
+                (i < 4 ? flow::Stencil::Trapezoid : flow::Stencil::Birth));
+    }
     model.growth.transport = flow::Transport::Prescribed;
     REQUIRE_FALSE(run());
 }
