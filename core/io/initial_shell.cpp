@@ -100,7 +100,44 @@ struct Reader {
         }
         return cells;
     }
-    std::vector<PgPatchIncrement> run(std::span<const PgGlobalPatch> patches) {
+    PgPointSide side(NodeView point, Text name) {
+        const auto token = tag(point, name);
+        if (token == "lower")
+            return PgPointSide::Lower;
+        if (token == "upper")
+            return PgPointSide::Upper;
+        check(token == "interior");
+        return PgPointSide::Interior;
+    }
+    PgTriple triple(NodeView list, Dimension dim) {
+        check(list.size() == 3);
+        admit(scalars >= 3);
+        scalars -= 3;
+        return {value(at(list, 0), dim), value(at(list, 1), dim), value(at(list, 2), dim)};
+    }
+    std::vector<PgInitialPoint> points(NodeView change) {
+        std::vector<PgInitialPoint> result;
+        const auto displacements = here(array(change, "displacements"));
+        const auto velocities = here(array(change, "velocities"));
+        const auto max = limits.coefficients.rows;
+        admit(displacements.size() <= max && velocities.size() <= max - displacements.size());
+        reserve(result, displacements.size() + velocities.size());
+        auto read = [&](NodeView list, PgInitialQuantity quantity, Dimension dim) {
+            for (auto item = list.first(); item; item = item->next()) {
+                const auto point = here(field(*item, "point"));
+                const auto target = here(field(point, "target"));
+                supported(tag(target) == "shell");
+                result.push_back({identifier(target, "id"), quantity, side(point, "side_s"),
+                                  side(point, "side_t"), triple(array(point, "coordinates"), {}),
+                                  triple(array(*item, "value"), dim),
+                                  triple(array(*item, "tolerance"), dim)});
+            }
+        };
+        read(displacements, PgInitialQuantity::Displacement, dimension("L"));
+        read(velocities, PgInitialQuantity::Velocity, dimension("L/T"));
+        return result;
+    }
+    InitialShellInput run(std::span<const PgGlobalPatch> patches) {
         tick();
         const auto root = ExternalAccess::root(catalog);
         const auto input = field(field(root, "resources"), "input");
@@ -119,6 +156,7 @@ struct Reader {
         supported(tag(initial) == "equilibrium");
         const auto change = here(field(initial, "perturbation"));
         supported(tag(change) == "physical");
+        supported(array(change, "beams").size() == 0 && array(change, "rigids").size() == 0);
         const auto shells = here(array(change, "shells"));
         check(shells.size() == patches.size());
         struct Entry {
@@ -155,12 +193,13 @@ struct Reader {
                 throw item.error();
             result.push_back(std::move(*item));
         }
+        auto checks = points(change);
         node.reset();
-        return result;
+        return {std::move(result), std::move(checks)};
     }
 };
 } // namespace
-numeric::Result<std::vector<structure::PgPatchIncrement>>
+numeric::Result<InitialShellInput>
 read_initial_shells(const FieldCatalog& catalog, const SiRows& rows,
                     std::span<const structure::PgGlobalPatch> patches, InitialShellLimits limits,
                     DocumentBudget& budget, std::optional<std::int64_t>& node,

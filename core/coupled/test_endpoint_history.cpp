@@ -326,10 +326,12 @@ void check_initial_fields(const CaseConditions& input) {
     const auto r = pg.free(pg.reference);
     const PgValues u(r.size());
     for (const auto& changes : {take(read(input)), take(read(CaseConditions("initial-cells")))}) {
-        REQUIRE(changes.size() == 1);
-        REQUIRE(changes.front().field.displacement == expected.displacement);
-        REQUIRE(changes.front().field.velocity == expected.velocity);
-        const auto state = take(initial_on_chart(pg.chart, {id, r}, {id, u}, changes, cap));
+        REQUIRE(changes.fields.size() == 1);
+        REQUIRE(changes.points.size() == 2);
+        REQUIRE(changes.fields.front().field.displacement == expected.displacement);
+        REQUIRE(changes.fields.front().field.velocity == expected.velocity);
+        const auto state = take(checked_initial(pg.chart, {id, r}, {id, u}, patches, changes.fields,
+                                                changes.points, cap));
         REQUIRE(state.velocity == expected.velocity);
         REQUIRE(state.chart == id);
         REQUIRE(state.position.size() == pg.reference.size());
@@ -345,7 +347,7 @@ void check_initial_fields(const CaseConditions& input) {
                                        memory, node);
     };
     const CaseConditions reversed("initial-reversed");
-    const auto ordered = take(both(reversed));
+    const auto ordered = take(both(reversed)).fields;
     REQUIRE(ordered.size() == 2);
     REQUIRE(ordered[0].physical == 1);
     REQUIRE(ordered[1].physical == 2);
@@ -358,7 +360,21 @@ void check_initial_fields(const CaseConditions& input) {
         REQUIRE_FALSE(invalid);
         REQUIRE(invalid.error().code == Code::InvalidInput);
     }
-    const auto scaled = take(read(CaseConditions("initial-units"))).at(0).field;
+    for (const auto* name : {"initial-units", "initial-exact", "initial-within"}) {
+        const auto source = take(read(CaseConditions(name)));
+        REQUIRE(checked_initial(pg.chart, {id, r}, {id, u}, patches, source.fields, source.points,
+                                cap));
+    }
+    for (const auto* name : {"initial-outside", "initial-duplicate-point", "initial-wrong-side",
+                             "initial-negative", "initial-wrong-speed"}) {
+        CAPTURE(name);
+        const auto source = take(read(CaseConditions(name)));
+        const auto refused =
+            checked_initial(pg.chart, {id, r}, {id, u}, patches, source.fields, source.points, cap);
+        REQUIRE_FALSE(refused);
+        REQUIRE(refused.error().code == Code::InvalidInput);
+    }
+    const auto scaled = take(read(CaseConditions("initial-units"))).fields.at(0).field;
     auto small = expected.displacement;
     for (auto& xyz_value : small)
         for (auto& component : xyz_value)

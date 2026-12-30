@@ -127,6 +127,7 @@ add_library(uvlas_operators STATIC
     structure/pg_positive.cpp
     structure/pg_stiffness_prepare.cpp
     structure/pg_initial.cpp
+    structure/pg_initial_points.cpp
     structure/pg_rank.cpp
     structure/pg_reference.cpp
     structure/pg_rank_activity.cpp

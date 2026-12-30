@@ -1,5 +1,5 @@
 #include "structure/pg_chart.hpp"
-#include "structure/pg_initial.hpp"
+#include "structure/pg_initial_points.hpp"
 #include "structure/pg_test_patch.hpp"
 
 #include <tuple>
@@ -421,5 +421,103 @@ TEST_CASE("Initial PG increments preserve every joint and fixed support without 
     REQUIRE(retry);
     REQUIRE(retry->position == out->position);
     REQUIRE(retry->velocity == out->velocity);
+}
+TEST_CASE("Initial point checks keep radical thickness terms across large offsets", "[pg][FD-08]") {
+    const auto p = patch(false, {{{1, 0}, 1}});
+    const std::array patches{block(51, p)};
+    auto g = PgGlobalConstraints::prepare(patches, {}, limits);
+    REQUIRE(g);
+    auto chart = PgSparseChart::prepare(std::move(*g), limits);
+    REQUIRE(chart);
+    const auto id = chart->data().id;
+    PgPolynomialField d, v;
+    d.p.push_back({{0, 0}, {1, 0, 0}});
+    d.c.push_back({{0, 0}, {2, 0, 0}});
+    v.c.push_back({{0, 0}, {0, 0, -2}});
+    const auto increment = initial_increment(patches.front(), d, v, budget);
+    REQUIRE(increment);
+    const std::array changes{*increment};
+    const auto tr = p.transform.required(30);
+    REQUIRE(tr);
+    PgValues huge(chart->data().free_columns.size());
+    const Q scale = boost::multiprecision::cpp_int(1) << 200;
+    for (const auto& x : *tr)
+        huge[x.column] = {scale * x.weight, 0, scale * x.weight};
+    using Side = PgPointSide;
+    using Kind = PgInitialQuantity;
+    // H=L=1, g=2. At the faces delta x=1/4 +/- sqrt(2)/8.
+    // At the layer interface zeta=3/4, delta vz=-9/64.
+    std::array points{PgInitialPoint{51,
+                                     Kind::Displacement,
+                                     Side::Interior,
+                                     Side::Upper,
+                                     {Q(1, 4), Q(1, 2), 1},
+                                     {Q(427, 1000), 0, 0},
+                                     {Q(1, 1000), 0, 0}},
+                      PgInitialPoint{51,
+                                     Kind::Displacement,
+                                     Side::Interior,
+                                     Side::Lower,
+                                     {Q(1, 4), Q(1, 2), -1},
+                                     {Q(73, 1000), 0, 0},
+                                     {Q(1, 1000), 0, 0}},
+                      PgInitialPoint{51,
+                                     Kind::Velocity,
+                                     Side::Upper,
+                                     Side::Interior,
+                                     {0, Q(1, 4), Q(3, 4)},
+                                     {0, 0, -Q(9, 64)},
+                                     {}}};
+    auto run = [&]() {
+        return checked_initial(*chart, {id, huge}, {id, huge}, patches, changes, points, budget);
+    };
+    const auto valid = run();
+    if (!valid)
+        FAIL(valid.error().operation.data() << " " << static_cast<unsigned>(valid.error().code));
+    REQUIRE(valid->position != huge);
+    const auto saved = points;
+    for (auto& point : points) {
+        point.tolerance[0] = Q(1, 10000);
+        if (point.quantity == Kind::Velocity)
+            point.value[2] += 1 / scale;
+        const auto result = run();
+        REQUIRE_FALSE(result);
+        REQUIRE(result.error().code == Code::InvalidInput);
+        REQUIRE(result.error().id);
+        REQUIRE(result.error().id->value == 51);
+        points = saved;
+    }
+    points[0].side_t = Side::Interior;
+    REQUIRE_FALSE(run());
+    points = saved;
+    points[1].coordinates[2] = -2;
+    REQUIRE_FALSE(run());
+    points = saved;
+    points[0].physical = 52;
+    REQUIRE_FALSE(run());
+    points = saved;
+    const auto empty =
+        checked_initial(*chart, {id, huge}, {id, huge}, patches, changes, {}, budget);
+    REQUIRE(empty);
+    REQUIRE(empty->position == valid->position);
+    auto frame = p.frame;
+    frame.origin[0] += 1;
+    const std::array stale{PgGlobalPatch{51, p.transform, p.partition, frame}};
+    const auto mismatch =
+        checked_initial(*chart, {id, huge}, {id, huge}, stale, changes, points, budget);
+    REQUIRE_FALSE(mismatch);
+    REQUIRE(mismatch.error().code == Code::StaleGeneration);
+    auto small = budget;
+    small.rows = points.size() - 1;
+    const auto over =
+        checked_initial(*chart, {id, huge}, {id, huge}, patches, changes, points, small);
+    REQUIRE_FALSE(over);
+    REQUIRE(over.error().code == Code::ResourceExceeded);
+    std::stop_source stop;
+    stop.request_stop();
+    const auto cancelled = checked_initial(*chart, {id, huge}, {id, huge}, patches, changes, points,
+                                           budget, stop.get_token());
+    REQUIRE_FALSE(cancelled);
+    REQUIRE(cancelled.error().code == Code::Cancelled);
 }
 } // namespace
