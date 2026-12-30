@@ -89,7 +89,7 @@ numeric::Result<std::string> static_destination(const ReferenceInput& source) no
 }
 numeric::Result<std::string> publish_static(const ReferenceInput& source,
                                             const std::string& destination, const Rational& step,
-                                            const StaticNumerics* policy,
+                                            unsigned intervals, const StaticNumerics* policy,
                                             const numeric::Result<StaticRun>& run,
                                             const std::stop_token& stop) noexcept try {
     const auto& root = ref::RestartAccess::root(source);
@@ -100,7 +100,8 @@ numeric::Result<std::string> publish_static(const ReferenceInput& source,
     const auto raw = doc.snapshot();
     std::string provenance = "{\"case_sha256\":\"" + hex(doc.identity()->digest) +
                              "\",\"wake_age_step_seconds\":\"" + step.str() +
-                             "\",\"build\":" + info->json;
+                             "\",\"wake_age_intervals\":" + std::to_string(intervals) +
+                             ",\"build\":" + info->json;
     if (policy)
         provenance += ",\"si_sha256\":\"" + hex(policy->requirements.digest) + "\"";
     provenance += "}\n";

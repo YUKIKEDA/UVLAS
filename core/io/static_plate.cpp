@@ -385,7 +385,8 @@ class Reader {
             throw Code::PrecisionUnresolved;
         auto capacity = field(field(root, "numerics"), "wake_rows");
         expect(capacity, "limited");
-        check(index(field(capacity, "maximum_rows")) > 0);
+        out_.wake_capacity = index(field(capacity, "maximum_rows"));
+        check(out_.wake_capacity > 0);
         auto flow = field(root, "flow");
         expect(flow, "known");
         empty(flow, "events");
@@ -542,18 +543,23 @@ read_static_plate(const FieldCatalog& catalog, const InputDocument& request,
 } catch (...) {
     return std::unexpected(numeric::Failure(numeric::Code::InvalidInput, "plate.input"));
 }
-numeric::Result<coupled::j1::Conditions>
-StaticPlate::conditions(coupled::transfer::Key key, const Rational& age_step) const noexcept try {
+numeric::Result<coupled::j1::Conditions> StaticPlate::conditions(coupled::transfer::Key key,
+                                                                 const Rational& age_step,
+                                                                 unsigned intervals) const noexcept
+    try {
     if (fields_.quantities.empty() || key.patch != fields_.shell)
         return std::unexpected(
             numeric::Failure(numeric::Code::StaleGeneration, "plate.conditions"));
     if (!fields_.chordwise || !fields_.spanwise)
         return std::unexpected(numeric::Failure(numeric::Code::Unsupported, "plate.flow"));
-    if (age_step <= 0)
+    if (!intervals || age_step <= 0)
         return std::unexpected(numeric::Failure(numeric::Code::InvalidInput, "plate.step"));
+    if (intervals > fields_.wake_capacity)
+        return std::unexpected(
+            numeric::Failure(numeric::Code::ResourceExceeded, "plate.wake_rows"));
     return coupled::j1::Conditions{
         key,   fields_.chordwise, fields_.spanwise, age_step, fields_.transport, wind_, origin_,
-        core_, density_};
+        core_, density_,          intervals};
 } catch (...) {
     return std::unexpected(numeric::Failure(numeric::Code::ResourceExceeded, "plate.conditions"));
 }
