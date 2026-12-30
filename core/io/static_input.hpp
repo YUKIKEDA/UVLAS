@@ -63,6 +63,7 @@ class ReferenceInput;
 // A transient Case owns its equilibrium inputs and SI-converted initial fields.
 // This adapter admits only the first fixed interval, without a restart.
 class PrescribedInput final {
+    friend class static_detail::Preparation;
     StaticInput equilibrium_;
     InitialInterval interval_;
     InitialShellInput perturbation_;
@@ -71,10 +72,6 @@ class PrescribedInput final {
         : equilibrium_(std::move(equilibrium)),
           interval_(std::move(interval)),
           perturbation_(std::move(perturbation)) {}
-    friend numeric::Result<PrescribedInput>
-    prepare_prescribed_input(std::span<const std::byte>, std::span<const std::byte>,
-                             const StaticInputLimits&, const std::stop_token&) noexcept;
-
     friend numeric::Result<PrescribedInput>
     prepare_prescribed_files(const ReferenceInput&, const std::filesystem::path&,
                              const StaticFileLimits&, const std::stop_token&) noexcept;

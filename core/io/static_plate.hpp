@@ -41,6 +41,7 @@ class Reader;
 /// approval of numerical policies, error budgets or the converged branch.
 class StaticPlate {
     friend class plate_detail::Reader;
+    friend class static_detail::Preparation;
     StaticPlate() = default;
     PlateFields fields_{};
     aero::Position wind_{}, origin_{};
