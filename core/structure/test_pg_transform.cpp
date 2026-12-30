@@ -1,3 +1,4 @@
+#include "structure/pg_initial.hpp"
 #include "structure/pg_transform.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -161,6 +162,42 @@ TEST_CASE("PG transform preserves the selected basis and all 33 fields on separa
     m.gram.front() = {0, 0};
     REQUIRE(std::ranges::equal(given->units(), generated->units()));
     verify(d.data(), *generated);
+}
+TEST_CASE("PG initial fields on a clipped curved patch recover all 33 dictionary maps",
+          "[pg][FD-08][SH-D03]") {
+    const auto d = dictionary();
+    auto rank = select(d);
+    Identity m(rank, 2, 1);
+    const auto t =
+        PgTransform::certify(transfer_on_success(rank), m.gram, 2, m.candidate, 1, budget);
+    REQUIRE(t);
+    constexpr PgTraceLimits cap{10000, 1000000, 10'000'000'000, 2'000'000'000, 32768};
+    const auto& b = t->basis();
+    constexpr std::array fields{&PgPolynomialField::r, &PgPolynomialField::p,
+                                &PgPolynomialField::c};
+    for (unsigned k = 0; k < 33; ++k) {
+        CAPTURE(k);
+        PgCellField cell{0, 0, {}};
+        for (const auto& [i, x] : original(d.data(), b, k)) {
+            const auto& row = b.rows.at(i);
+            (cell.field.*fields.at(static_cast<unsigned>(row.field)))
+                .push_back({row.power, {0, x, 0}});
+        }
+        std::vector<PgCellField> local{cell};
+        const auto result = initial_increment(*t, PgPolynomialField{}, local, cap);
+        REQUIRE(result);
+        const auto coords = t->required(k);
+        REQUIRE(coords);
+        PgValues want(b.selected.size());
+        for (const auto& term : *coords)
+            want.at(term.column)[1] = term.weight;
+        REQUIRE(result->velocity == want);
+        REQUIRE(result->displacement == PgValues(want.size()));
+        local.push_back({0, 1, {}});
+        const auto extra = initial_increment(*t, PgPolynomialField{}, local, cap);
+        REQUIRE_FALSE(extra);
+        REQUIRE(extra.error().code == Code::InvalidInput);
+    }
 }
 TEST_CASE("PG interval congruence uses both row sums and the exact decimal threshold",
           "[pg][SH-D03][N4-02]") {

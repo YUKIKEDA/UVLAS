@@ -185,6 +185,34 @@ def restart_cases(path: Path, declaration: bytes | None) -> None:
         )["initial"]
         write("nonzero")
         write("zero-width")
+        doc["units"].update(length="mm", time="ms")
+        write("initial-units")
+        doc["units"].update(length="m", time="s")
+        shell = doc["initial"]["perturbation"]["shells"][0]
+        shell["displacement"] = {
+            "kind": "half_cells",
+            "cells": [
+                {
+                    "cell": [s, t],
+                    "r": {
+                        "terms": [
+                            {
+                                "powers": [k, 0],
+                                "value": [0, 0, {"numerator": str(v), "denominator": "1600"}],
+                            }
+                            for k, v in enumerate(((2 * s + 1) ** 2, 2 * (2 * s + 1), 1))
+                        ]
+                    },
+                    "p": {"terms": []},
+                    "c": {"terms": []},
+                }
+                for s in range(2)
+                for t in range(2)
+            ],
+        }
+        write("initial-cells")
+        shell["displacement"]["cells"].pop()
+        write("initial-missing")
         return
     del doc["initial"]
     doc["restart"] = {
