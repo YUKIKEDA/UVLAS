@@ -219,6 +219,7 @@ std::vector<BoundStrength> columns(Reader& in, const Topology& top, bool present
 
 struct WakeHistoryCodec {
     static void encode(Writer& out, const WakeGrowth& s, numeric::Generation generation) {
+        check(!s.shifted_, incompatible);
         const auto& model = s.model_;
         out.word(magic);
         out.word(generation.value);

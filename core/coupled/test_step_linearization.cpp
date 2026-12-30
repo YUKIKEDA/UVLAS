@@ -1,6 +1,9 @@
+#include "aero/wake_history.hpp"
 #include "coupled/advance_j1.hpp"
 #include "coupled/initial_j1.hpp"
 #include "coupled/test_recovery_trial.hpp"
+
+#include <catch2/generators/catch_generators.hpp>
 
 namespace {
 using Parent = j1::TransientParent::Owner;
@@ -219,5 +222,96 @@ TEST_CASE("A step tangent refuses stale or incomplete parents and unbalanced end
     d = s.zero(parent);
     prediction.positions.front().position[1].hi -= .125;
     reject(Code::NonlinearUnconverged);
+}
+TEST_CASE("Fixed age retires a complete strip and shifts material history by birth ID",
+          "[J1-D04][J1-D05][UW-D04]") {
+    const auto transport = GENERATE(flow::Transport::Prescribed, flow::Transport::Free);
+    TestStep s(transport);
+    const auto p = s.advance(s.advance(s.initial()));
+    auto d = s.zero(p);
+    d.current.time = p->current().time;
+    d.earlier.time = p->earlier().time;
+    d.earlier.origin = PlateOrigin::Physical;
+    d.prior = d.circulation;
+    d.initial.clear();
+    std::vector<flow::MaterialPosition> positions;
+    for (const auto& row : p->wake()->rows()) {
+        d.material.push_back({row.id, {}, {}});
+        auto id = row.id;
+        ++id.epoch.value;
+        positions.push_back({id, row.position});
+    }
+    for (const auto& band : p->wake()->bands())
+        if (band.epoch != p->wake()->epoch())
+            d.released.push_back({band.trailing, band.epoch, {}});
+    REQUIRE(d.material.size() == 4);
+    REQUIRE(d.released.size() == 2);
+    auto& t = s.t;
+    auto key = p->grid().key;
+    ++key.trial;
+    j1::TransientInput x{p,
+                         key,
+                         p->current().time + t.model.plate.step,
+                         {{t.id, t.r}, {t.id, t.u}, {t.id, t.zero}},
+                         positions,
+                         t.wind,
+                         {}};
+    auto& c = s.controls.solve;
+    c.endpoint.flow.growth.material_points = 4;
+    auto apply = [&](const auto& v, std::uint64_t intervals = 2, std::stop_token token = {}) {
+        return j1::apply_fixed_age_linearization(t.model, x, v, {intervals}, c, token);
+    };
+    // An arbitrary perturbation of the retired point cannot supply the
+    // surviving BDF2 row. With prescribed transport even its strength has
+    // no influence on the old TE velocity. Free transport still uses that TE.
+    d.material[0].position[0].hi = 17;
+    if (transport == flow::Transport::Prescribed)
+        d.released[0].mu.hi = 1;
+    d.material[2].position[0].hi = .875;
+    d.material[2].previous[0].hi = .5;
+    const auto first = take(apply(d));
+    const auto& shifted = *first.action.candidate->wake();
+    REQUIRE(shifted.shifted_window());
+    REQUIRE(shifted.epoch().value == 3);
+    REQUIRE(shifted.rows().size() == 4);
+    REQUIRE(shifted.bands().size() == 3);
+    REQUIRE(shifted.bands().front().epoch.value == 1);
+    REQUIRE(shifted.rows()[0].id == d.material[2].id);
+    REQUIRE(shifted.rows()[2].stencil == flow::Stencil::Birth);
+    REQUIRE(first.next.owner == p);
+    REQUIRE(first.next.material.size() == 4);
+    REQUIRE(first.next.released.size() == 2);
+    REQUIRE(first.next.material[0].id == d.material[0].id);
+    REQUIRE(first.next.released[0].epoch == d.released[0].epoch);
+    REQUIRE(total(first.next.released[0].mu) == 0);
+    // At zero circulation the in-plane motion is passive:
+    // delta X_new = (4 * 7/8 - 1/2) / 3, not a copied age slot.
+    REQUIRE(std::abs(total(first.next.material[0].position[0]) - 1) < 1e-12);
+    REQUIRE(total(first.next.material[0].previous[0]) == .875);
+    const auto second = take(apply(first.next));
+    REQUIRE(second.next.owner == p);
+    for (const auto& row : second.next.material)
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            REQUIRE(std::abs(total(row.position[axis])) < 1e-12);
+            REQUIRE(std::abs(total(row.previous[axis])) < 1e-12);
+        }
+    auto saved = flow::save_wake_history(shifted, {1}, {1ULL << 20, c.endpoint.flow.growth});
+    REQUIRE_FALSE(saved);
+    REQUIRE(saved.error().code == Code::CheckpointIncompatible);
+    REQUIRE_FALSE(shifted.trial({}, {}, c.endpoint.flow.growth));
+    REQUIRE_FALSE(apply(d, 1));
+    REQUIRE_FALSE(apply(d, 0));
+    std::stop_source stop;
+    stop.request_stop();
+    REQUIRE_FALSE(apply(d, 2, stop.get_token()));
+    d.wind = xyz(1, 0, 0);
+    REQUIRE_FALSE(apply(d));
+    d.wind = {};
+    // Tiny in-plane drift passes transport tolerances but is not a fixed point.
+    x.wind = xyz(0x1p-48, -2, 0);
+    const auto drift = apply(d);
+    REQUIRE_FALSE(drift);
+    REQUIRE(drift.error().code == Code::NonlinearUnconverged);
+    REQUIRE_FALSE(p->wake()->shifted_window());
 }
 } // namespace
