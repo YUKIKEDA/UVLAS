@@ -72,6 +72,17 @@ struct Example {
         return {std::move(parent), {id, zero}, wind, {}};
     }
 };
+TEST_CASE("Zero Case allowance admits exact force and transport balance",
+          "[J1-D01][J1-D02][UW-D03]") {
+    const Example s(flow::Transport::Prescribed);
+    auto strict = budget;
+    strict.solve.endpoint.projection.reset();
+    strict.solve.force_tolerance = 0;
+    strict.solve.endpoint.flow.growth.transport.emplace();
+    const auto first = take(j1::advance_transient(s.m, s.input(s.initial, xyz(0, -2, 0)), strict));
+    REQUIRE(first.step.fractions.empty());
+    REQUIRE(first.recovered.candidate->wake()->transport_converged());
+}
 TEST_CASE("Prescribed transport predicts births and old points on distinct stencils",
           "[J1-D01][J1-D02]") {
     const Example s(flow::Transport::Prescribed);

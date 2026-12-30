@@ -6,6 +6,7 @@
 #include "io/prescribed_checkpoint.hpp"
 #include "io/static_files.hpp"
 #include "io/traction_execution.hpp"
+#include "io/transport_policy.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -221,11 +222,14 @@ integrate(const io::CheckedCase& checked, const std::filesystem::path* resume,
     const auto flow = lower(scales.aero->aero_residual);
     const auto h = lower(requested);
     const io::Rational radius = io::Rational(force) / 10000000000LL;
+    const auto transport = io::material_transport(*policy, requested);
+    if (!transport)
+        return fail(transport.error());
     const coupled::j1::InitialLimits initial{
         {{exact, exact, std::min(20U, policy->maximum_subdivisions)},
          {steady.reference, steady.bytes, steady.actions, steady.conversion, steady.contact},
-         {{1000000, steady.contact, cfg.solver.tangent.induction, 1e-18, 1e-18, 1e-18, 1e-12,
-           1e-12},
+         {{1000000, steady.contact, cfg.solver.tangent.induction, 1e-18, 1e-18, 1e-18, 1e-12, 1e-12,
+           *transport},
           2000,
           10000000,
           1e-12,
@@ -239,15 +243,18 @@ integrate(const io::CheckedCase& checked, const std::filesystem::path* resume,
         exact};
     const io::Rational tolerance = policy->absolute * io::Rational(force);
     coupled::j1::AdvanceLimits controls{
-        {initial.transient, {64ULL << 20}, lower(tolerance), .25, 30, 12},
+        {initial.transient, {64ULL << 20}, tolerance == 0 ? 0. : lower(tolerance), .25, 30, 12},
         4096,
         exact,
         io::Rational(speed) / 1000};
     controls.solve.endpoint.projection = exact;
     controls.solve.endpoint.projection->bytes = 24ULL << 30;
     controls.solve.endpoint.plate.integration.bytes = 24ULL << 30;
-    const io::Rational allowance = io::Rational(controls.solve.force_tolerance) *
-                                   io::Rational(controls.solve.linear_fraction) / 8;
+    // A zero physical allowance still needs a positive search budget
+    // for derivatives. The primal force and its interval are checked
+    // separately against the exact zero bound in the Newton solve.
+    const auto search = tolerance == 0 ? radius : io::Rational(controls.solve.force_tolerance);
+    const io::Rational allowance = search * io::Rational(controls.solve.linear_fraction) / 8;
     controls.solve.endpoint.value.reduced = allowance;
     controls.solve.endpoint.derivative.reduced = allowance;
     Samples samples(*prepared, cfg.observations, stop, static_cast<std::uint64_t>(cadence));
