@@ -1,0 +1,10 @@
+{
+  "numpy": "1.26.4",
+  "scipy": "1.13.1",
+  "order": "MMD_AT_PLUS_A",
+  "scaled": false,
+  "a_nnz": 590359,
+  "error": "MemoryError",
+  "detail": "",
+  "peak_kib": 1752212
+}
