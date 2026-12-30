@@ -202,8 +202,31 @@ DynamicAction replay(const TransientModel& model, const TransientInput& x, const
             if (t.column != pivot.column)
                 add(air.width[t.column], air.width[pivot.column], abs(t.weight) / diagonal, w);
     }
+    PgValues unit;
     for (std::size_t i = 0; i < nf; ++i) {
-        same(a.reduced_width[i] == air.width[d.free_columns[i]]);
+        auto& reduced = air.width[d.free_columns[i]];
+        if (std::ranges::any_of(
+                reduced, [&](const auto& xk) { return xk > limits.transient.value.reduced; })) {
+            // Reconstruct this absolute column sum from the original force
+            // bounds, not from intermediate pivot magnitudes.
+            if (unit.empty()) {
+                storage<PgTriple>(w, nf, 3);
+                unit.resize(nf);
+            }
+            unit[i][0] = 1;
+            const auto column =
+                take(chart.tangent({d.id, unit}, limits.transient.plate.chart, w.stop));
+            unit[i][0] = 0;
+            reduced = {};
+            for (std::size_t j = 0; j < n; ++j) {
+                w.charge();
+                auto radius = out.force_width[j];
+                for (auto& component : radius)
+                    component += out.internal_width;
+                add(reduced, radius, abs(column[j][0]), w);
+            }
+        }
+        same(a.reduced_width[i] == reduced);
         for (unsigned k = 0; k < 3; ++k) {
             const auto& width = a.reduced_width[i][k];
             if (width > limits.transient.value.reduced)

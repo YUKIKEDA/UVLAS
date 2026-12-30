@@ -1,5 +1,6 @@
 #pragma once
 
+#include "coupled/advance_j1.hpp"
 #include "coupled/material_start.hpp"
 #include "io/static_input.hpp"
 #include "io/static_observations.hpp"
@@ -36,4 +37,26 @@ struct PrescribedStart {
 start_prescribed_plate(const PrescribedInput&, coupled::transfer::Key, const StaticRunLimits&,
                        const coupled::j1::InitialLimits&,
                        const std::stop_token& stop = {}) noexcept;
+// Receives read-only views only at physical boundaries. Consumers copy the
+// output they need before returning. No trial or Taylor state is emitted.
+class PrescribedRecorder {
+public:
+    virtual ~PrescribedRecorder() = default;
+    [[nodiscard]] virtual numeric::Result<void> begin(const coupled::j1::TransientModel&,
+                                                      const PrescribedStart&) noexcept = 0;
+    [[nodiscard]] virtual numeric::Result<void>
+    accept(const coupled::j1::TransientModel&, const coupled::j1::AcceptedStep&,
+           const numeric::ExecutionRecord&) noexcept = 0;
+};
+// Internal integration result. The accepted endpoint retains the last two
+// time levels and the entire material sheet. No output sampling is implied.
+struct PrescribedRun {
+    PrescribedStart start;
+    coupled::j1::AcceptedStep last;
+    numeric::ExecutionRecord execution;
+};
+[[nodiscard]] numeric::Result<PrescribedRun>
+run_prescribed_plate(const PrescribedInput&, coupled::transfer::Key, const StaticRunLimits&,
+                     const coupled::j1::InitialLimits&, const coupled::j1::AdvanceLimits&,
+                     const std::stop_token& stop = {}, PrescribedRecorder* = nullptr) noexcept;
 } // namespace uvlas::io
