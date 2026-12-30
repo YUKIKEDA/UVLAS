@@ -1,0 +1,14 @@
+9b6c2fb3fada7d3ce90672dab962fc4213b831e901011e3a7e25007ac14fe00a  nodal.py
+57c3e9b5a97a71750771d6a00ef73bfe0305cbcab07291d9f0d84bd57007e4b1  wing.py
+f2ab7c1570326c1dda41741f791f0342a8064ada31f0e3e4bfd725f2deb75f96  nodal.cpp
+cdc441eca1c05419f28d8f1ec9dc65c9e6d9ce494ccc0689bb9d9f47a14e29c6  first.json
+59347478093081efb5cf4044a7ff1d1090f7a45f19e31be112072cd0f4fc86e6  result.json
+6257edec26487c9385f392131e484f7108a74ef5bc25882e91c4dcd7544cd76a  protocol.md
+d7e89a67c65fce433543bdd3525f660105464d2015cc5d7c610aecd018f19576  ../wing-root-action-rd/blend.py
+1489c6bbfce6702b227399de3e2508982987aca33231bf888f15ca713e58093c  ../wing-root-action-rd/action.json
+f5b131605d7b965a7c4d9d31276e9817341237edcade3e047ef1c1d95e4e5c1d  ../spar-elastic-inertia-rd/check.py
+019170b71848680c1d17dbb55dc5ba86c09ab94bf87df74b7e75a4bedb32c142  ../../../../core/structure/beam.hpp
+4336a6414aa571a3d8088cc85f3de9ee74631ae6e47fdbfc8e568ed39567d3ac  ../../../../core/structure/beam.cpp
+c3e8d000d3469254b4c6ceb0e072b0c1bf22930e117f2031e228513bbf475b68  diagnose.py
+6e4171413762b6925fc963f67613d8effce870eababbf4281ac81a9bd4f56ae7  differences.json
+052b1183eff571e11e9763b69fffb0e1a1f7e4d40f2ebc7be4a35f0eb61c474c  ../wing-root-action-rd/assembled_action.py
