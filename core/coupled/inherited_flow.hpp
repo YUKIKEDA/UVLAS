@@ -21,6 +21,7 @@ struct FixedAgeRates {
     std::vector<aero::detail::Motion> motions;
     structure::Rational speed_conversion;
 };
+enum class Inheritance { FixedAge, Material };
 struct InheritedFlow {
     structure::PgFixedInitial state;
     transfer::Prepared wing;
@@ -32,5 +33,5 @@ struct InheritedFlow {
 inherit_prescribed(const structure::shell::PlateTrial&, const Equilibrium&,
                    std::uint64_t next_trial, std::span<const structure::PgPatchIncrement>,
                    std::span<const structure::PgInitialPoint>, const Limits&,
-                   const std::stop_token& stop = {}) noexcept;
+                   const std::stop_token& stop = {}, Inheritance = Inheritance::FixedAge) noexcept;
 } // namespace uvlas::coupled::j1

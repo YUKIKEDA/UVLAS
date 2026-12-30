@@ -1,5 +1,6 @@
 #pragma once
 
+#include "coupled/material_start.hpp"
 #include "io/static_input.hpp"
 #include "io/static_observations.hpp"
 #include "io/static_policy.hpp"
@@ -24,4 +25,15 @@ struct StaticRun {
 [[nodiscard]] numeric::Result<StaticRun>
 run_static_plate(const StaticInput&, coupled::transfer::Key, const Rational& age_step,
                  const StaticRunLimits&, const std::stop_token& stop = {}) noexcept;
+// The Case supplies h for both the age discretization and the Taylor
+// auxiliary. This initial frame is not an accepted transient step.
+struct PrescribedStart {
+    StaticRun steady;
+    coupled::j1::MaterialStart initial;
+    numeric::ExecutionRecord execution;
+};
+[[nodiscard]] numeric::Result<PrescribedStart>
+start_prescribed_plate(const PrescribedInput&, coupled::transfer::Key, const StaticRunLimits&,
+                       const coupled::j1::InitialLimits&,
+                       const std::stop_token& stop = {}) noexcept;
 } // namespace uvlas::io

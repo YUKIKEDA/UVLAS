@@ -147,9 +147,12 @@ FixedAgeRates age_rates(const transfer::Prepared& wing, const aero::detail::Reta
 numeric::Result<InheritedFlow>
 inherit_prescribed(const shell::PlateTrial& trial, const Equilibrium& eq, std::uint64_t next,
                    std::span<const PgPatchIncrement> fields, std::span<const PgInitialPoint> points,
-                   const Limits& limits, const std::stop_token& stop) noexcept try {
+                   const Limits& limits, const std::stop_token& stop, Inheritance source) noexcept
+    try {
     grid::Work work{limits.actions, stop};
     work.tick();
+    if (source != Inheritance::FixedAge && source != Inheritance::Material)
+        throw Code::InvalidInput;
     validate(trial, eq, next);
     const auto& old = eq.solution.wing;
     const auto& chart = trial.chart;
@@ -189,7 +192,7 @@ inherit_prescribed(const shell::PlateTrial& trial, const Equilibrium& eq, std::u
                                                      old.rows, limits.wing, stop));
     qualify(rows, eq.nonpenetration_scale, work);
     std::optional<FixedAgeRates> rates;
-    if (a.intervals >= 2)
+    if (source == Inheritance::FixedAge && a.intervals >= 2)
         rates = age_rates(wing, rows, a, limits, work);
     return InheritedFlow{std::move(state), std::move(wing), std::move(rows), std::move(a),
                          std::move(rates)};
