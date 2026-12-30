@@ -1,0 +1,85 @@
+{
+  "cancellation": 1.0,
+  "bound_rows": 910,
+  "first": {
+    "row_delta": 0.0,
+    "forward": {
+      "absolute": 1.8318679906315083e-15,
+      "relative": 8.968856401134051e-06,
+      "frobenius": 4.431998776499803e-17,
+      "min_row_norm": 7.285562839283007e-11,
+      "max_row_norm": 2.9911411302008917,
+      "peak_key": 23596,
+      "degree": 12,
+      "row_norm": 8.141611695461793e-11,
+      "column": 245,
+      "peak_absolute": 7.302094617039036e-16
+    },
+    "reverse": {
+      "absolute": 2.609024107869118e-15,
+      "relative": 9.153655155642164e-06,
+      "frobenius": 4.4279268284241106e-17,
+      "min_row_norm": 7.285562839283007e-11,
+      "max_row_norm": 2.9911411302008917,
+      "peak_key": 23596,
+      "degree": 12,
+      "row_norm": 8.141611695461793e-11,
+      "column": 245,
+      "peak_absolute": 7.452550587140039e-16
+    }
+  },
+  "rounded": {
+    "row_delta": 2.0834567205818457e-05,
+    "forward": {
+      "absolute": 1.790234627208065e-15,
+      "relative": 1.0754075038482932e-15,
+      "frobenius": 4.0246721373640807e-17,
+      "min_row_norm": 7.285562839283008e-11,
+      "max_row_norm": 2.991141130200892,
+      "peak_key": 23556,
+      "degree": 4,
+      "row_norm": 0.9162321546287311,
+      "column": 369,
+      "peak_absolute": 9.853229343548264e-16
+    },
+    "reverse": {
+      "absolute": 2.55351295663786e-15,
+      "relative": 1.6038106509585056e-15,
+      "frobenius": 4.014485623023313e-17,
+      "min_row_norm": 7.285562839283008e-11,
+      "max_row_norm": 2.991141130200892,
+      "peak_key": 21927,
+      "degree": 7,
+      "row_norm": 0.4696388162680414,
+      "column": 99,
+      "peak_absolute": 7.532117356342304e-16
+    }
+  },
+  "exact": {
+    "row_delta": 2.0834567205818457e-05,
+    "forward": {
+      "absolute": 1.700029006457271e-15,
+      "relative": 1.0754075038482932e-15,
+      "frobenius": 4.022662544676572e-17,
+      "min_row_norm": 7.285562839283008e-11,
+      "max_row_norm": 2.991141130200892,
+      "peak_key": 23556,
+      "degree": 4,
+      "row_norm": 0.9162321546287311,
+      "column": 369,
+      "peak_absolute": 9.853229343548264e-16
+    },
+    "reverse": {
+      "absolute": 2.55351295663786e-15,
+      "relative": 1.603766474760936e-15,
+      "frobenius": 4.0121698898260375e-17,
+      "min_row_norm": 7.285562839283008e-11,
+      "max_row_norm": 2.991141130200892,
+      "peak_key": 21927,
+      "degree": 7,
+      "row_norm": 0.46963881626804127,
+      "column": 99,
+      "peak_absolute": 7.531909887770964e-16
+    }
+  }
+}
