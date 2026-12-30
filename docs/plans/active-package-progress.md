@@ -160,7 +160,9 @@ G2では梁の独立検証を終えた。G4では既知の全根と照合し、[
 | ② 同じ定常点で繰り返し作用させられるか | [閉端の退役と履歴の移動](https://github.com/YUKIKEDA/UVLAS/pull/929)、[全履歴の二歩](https://github.com/YUKIKEDA/UVLAS/pull/946)、[移動前後で異なる尺度](https://github.com/YUKIKEDA/UVLAS/pull/951)を検査 | 速度ごとの定常枝を接続 |
 | ③ 揚力のある翼で非線形計算と一致するか | [鉛直力0.314 N](https://github.com/YUKIKEDA/UVLAS/pull/948)の[全892成分](https://github.com/YUKIKEDA/UVLAS/pull/952)のうち一方向で、[中央差分](https://github.com/YUKIKEDA/UVLAS/pull/956)との変位差は約8.21×10⁻¹⁵ m。[尺度変換](https://github.com/YUKIKEDA/UVLAS/pull/955)を含めた[211項目](https://github.com/YUKIKEDA/UVLAS/pull/958)も合格 | 速度・刻みと方向を広げ、作用全体の成分別誤差を評価 |
 | ④ 固有対を元の物理量で検査できるか | [既知の小行列で左右の候補を検査](https://github.com/YUKIKEDA/UVLAS/pull/959)。5ケース94項目が合格。[既知の8次系](https://github.com/YUKIKEDA/UVLAS/pull/960)で絶対値の大きい共役対を抽出。[J1を候補抽出器に渡す実作用](https://github.com/YUKIKEDA/UVLAS/pull/961)で892成分を照合 | J1の随伴作用、元残差と非貫通条件、モードの識別と探索範囲の認定 |
-| ⑤ 揚力のある翼で候補を抽出できるか | [892成分で最初の抽出](https://github.com/YUKIKEDA/UVLAS/pull/963)。探索空間3、反復上限1で6作用、収束0件。未解決として棄却した（279.036秒、再試験376.982秒） | 探索空間8でも13作用、767.943秒で収束0件。平衡の前処理を再利用し、反復上限の影響を調べる |
+| ⑤ 揚力のある翼で候補を抽出できるか | [892成分で最初の抽出](https://github.com/YUKIKEDA/UVLAS/pull/963)。探索空間3、反復上限1で6作用、収束0件。未解決として棄却した（279.036秒、再試験376.982秒） | 探索空間8でも13作用、767.943秒で収束0件。反復上限の影響を調べる |
+
+同じ平衡で右前処理の分解とPGの接線を再利用した（dfa2ced3）。論理CPUを固定し、同じ方向の正負を与えた3巡の最短時間は、統合前36.3683秒、G3の高速化を統合後24.4449秒、再利用後16.5447秒だった。892成分は3版で一致した。別の統合試験では探索空間3で6作用、175.658秒、収束0件だった。速度掃引の所要時間は未計測である。
 
 ## G5　実務性能
 
