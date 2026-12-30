@@ -2,6 +2,7 @@
 #include "coupled/history_comparison.hpp"
 #include "io/case_history.hpp"
 #include "io/flutter_arnoldi.hpp"
+#include "numeric/multiplier_rates.hpp"
 
 namespace uvlas::io {
 // Fixed for the lifetime of one prepared equilibrium. The caller supplies
@@ -42,7 +43,7 @@ public:
         return quota_;
     }
     // The original physical operator shares the search's forward quota.
-    [[nodiscard]] numeric::Result<numeric::PairCheck>
+    [[nodiscard]] numeric::Result<numeric::CheckedRates>
     check_right(const numeric::ArnoldiCandidates&, std::size_t index, std::uint64_t scope,
                 const std::stop_token& = {}) noexcept;
     // Candidate generation alone never discharges the physical requirements.

@@ -134,7 +134,7 @@ public:
     }
 };
 } // namespace
-numeric::Result<numeric::PairCheck>
+numeric::Result<numeric::CheckedRates>
 FlutterExtraction::check_right(const numeric::ArnoldiCandidates& batch, std::size_t index,
                                std::uint64_t scope, const std::stop_token& stop) noexcept try {
     if (busy_.test_and_set())
@@ -176,9 +176,10 @@ FlutterExtraction::check_right(const numeric::ArnoldiCandidates& batch, std::siz
     const PhysicalHistory op(*point_, work_, verification);
     auto result = numeric::check_right_ritz(op, batch, index, diagonal_, policy_.multiplier,
                                             accuracy, limits, quota_, stop);
+    auto rated = numeric::with_rates(std::move(result), point_->model().plate.step, stop);
     if (auto clock = point_->execution(stop); !clock)
         return std::unexpected(clock.error());
-    return result;
+    return rated;
 } catch (Code code) {
     return std::unexpected(Failure(code, "flutter.check_right"));
 } catch (const std::bad_alloc&) {

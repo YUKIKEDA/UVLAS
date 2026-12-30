@@ -113,4 +113,14 @@ Result<MultiplierRates> multiplier_rates(Multiplier z, const Q& step,
 } catch (...) {
     return std::unexpected(Failure(Code::PrecisionUnresolved, "j1.multiplier_rates"));
 }
+Result<CheckedRates> with_rates(Result<PairCheck>&& checked,
+                                const boost::multiprecision::cpp_rational& step,
+                                const std::stop_token& stop) noexcept {
+    if (!checked)
+        return std::unexpected(checked.error());
+    auto rates = multiplier_rates(checked->eigenvalue, step, stop);
+    if (!rates)
+        return std::unexpected(rates.error());
+    return CheckedRates{std::move(*checked), std::move(*rates)};
+}
 } // namespace uvlas::numeric
