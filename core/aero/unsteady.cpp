@@ -110,7 +110,8 @@ struct Endpoint {
             if (strength.contains(e.id))
                 edges.try_emplace(e.id, e);
         const auto m = bound.trailing().size();
-        const auto wake = p1::checked_product(2, p1::checked_product(m, in.epoch.value));
+        const auto wake = p1::checked_product(
+            2, p1::checked_product(m, in.window ? in.window->intervals : in.epoch.value));
         Count queries = p1::checked_add(p1::checked_product(4, n), edges.size());
         if (in.parent->model().transport == Transport::Free) {
             const auto targets = p1::checked_add(in.positions.size(), bound.attached().size());
@@ -144,7 +145,7 @@ struct Endpoint {
     }
     void rebuild() {
         const BoundFrame frame{in.bound, gamma, in.wind, in.epoch, in.model, in.input_revision};
-        out.candidate = take(in.parent->trial(frame, in.positions, limits.growth, stop));
+        out.candidate = take(in.parent->trial(frame, in.positions, limits.growth, stop, in.window));
         p1::combine(out.usage, out.candidate->usage());
         motions.clear();
         for (const auto& p : out.candidate->geometry()->topology().input().points)
@@ -329,6 +330,9 @@ numeric::Result<UnsteadySolution> endpoint::factor(const UnsteadyInput& input,
     p1::check(stop);
     require(input.parent && input.bound && input.mapping);
     const auto& parent = *input.parent;
+    require(!parent.shifted_window());
+    if (input.window)
+        require(input.window->intervals && input.window->intervals == parent.epoch().value);
     require(&input.mapping->topology() == &input.bound->topology() &&
                 input.epoch.value == p1::checked_add(parent.epoch().value, 1) &&
                 input.model.value == parent.model().id.value &&

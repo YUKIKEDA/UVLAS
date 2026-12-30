@@ -45,6 +45,7 @@ struct Problem {
     }
     Q factor;
     PgValues zero;
+    std::optional<aero::detail::FixedAge> window{};
     // Positions are free coordinates, whereas stored velocities are physical.
     void kinematics(State& y) const {
         const auto& columns = m.plate.trial.chart.data().free_columns;
@@ -93,7 +94,7 @@ struct Problem {
                                    seed.origin};
         const TransientDirection direction{seed.parent, y.key, {{id, dr}, {id, dv}, {id, zero}},
                                            dx,          {},    {}};
-        auto action = step_detail::evaluate(m, value, direction, history, c.endpoint, stop);
+        auto action = step_detail::evaluate(m, value, direction, history, c.endpoint, stop, window);
         check();
         return take(std::move(action));
     }
@@ -398,6 +399,50 @@ void validate_history(const StepVariation& d, const TransientModel& m, Work& wor
         validate({state->id, state->velocity}, id, chart.equations().data().columns, work);
     }
 }
+bool equal_position(const aero::Position& a, const aero::Position& b) {
+    return std::ranges::equal(a, b, [](auto x, auto y) { return x.hi == y.hi && x.lo == y.lo; });
+}
+// At a fixed point every stored physical state must recur at equal age.
+// Comparing residuals alone would also admit a converged travelling transient.
+void verify_fixed_point(const TransientAction& a, Work& work) {
+    const auto& parent = *a.parent;
+    const auto& child = *a.candidate;
+    const auto& w = *parent.wake();
+    const auto& v = *child.wake();
+    auto require = [](bool ok) {
+        if (!ok)
+            throw Failure(Code::NonlinearUnconverged, "j1.step.fixed_point");
+    };
+    for (const auto* state : {&parent.earlier(), &child.current()}) {
+        require(state->position == parent.current().position);
+        require(state->velocity == parent.current().velocity);
+    }
+    require(equal_position(w.wind(), v.wind()));
+    auto same = [&](auto x, auto y, auto eq) {
+        require(std::ranges::equal(x, y, [&](const auto& p, const auto& q) {
+            work.charge();
+            return eq(p, q);
+        }));
+    };
+    auto gamma = [](const auto& x, const auto& y) {
+        return x.face == y.face && words(x.gamma) == words(y.gamma);
+    };
+    same(w.circulation(), v.circulation(), gamma);
+    same(w.prior_circulation(), v.prior_circulation(), gamma);
+    same(w.bands(), v.bands(), [](const auto& x, const auto& y) {
+        return x.trailing == y.trailing && x.epoch.value + 1 == y.epoch.value &&
+               words(x.mu) == words(y.mu);
+    });
+    same(w.front(), v.front(), [](const auto& x, const auto& y) {
+        return x.id.point == y.id.point && equal_position(x.position, y.position);
+    });
+    same(w.rows(), v.rows(), [](const auto& x, const auto& y) {
+        return x.id.point == y.id.point && x.id.epoch.value + 1 == y.id.epoch.value &&
+               equal_position(x.position, y.position) && equal_position(x.parent, y.parent) &&
+               x.previous.has_value() == y.previous.has_value() &&
+               (!x.previous || equal_position(*x.previous, *y.previous));
+    });
+}
 // Shift the same material ID, never a neighbouring row. A new row's old
 // position is the old attached TE displacement, not a fabricated age slot.
 StepVariation shift(const StepVariation& d, const TransientAction& a, const numeric::Correction& z,
@@ -429,18 +474,35 @@ StepVariation shift(const StepVariation& d, const TransientAction& a, const nume
     next.material.reserve(wake.rows().size());
     for (const auto& row : wake.rows()) {
         work.charge();
-        const auto old = row.stencil == flow::Stencil::Birth
-                             ? attached(row.id.point)
-                             : d.material.at(next.material.size()).position;
+        const auto old = [&] {
+            if (row.stencil == flow::Stencil::Birth)
+                return attached(row.id.point);
+            const auto offset = wake.shifted_window() ? wake.front().size() : 0;
+            const auto& prior = d.material.at(offset + next.material.size());
+            if (prior.id != row.id)
+                throw Code::StaleGeneration;
+            return prior.position;
+        }();
         next.material.push_back({row.id, {component(), component(), component()}, old});
+    }
+    if (wake.shifted_window()) {
+        if (next.material.size() != d.material.size() || next.released.size() != d.released.size())
+            throw Code::StaleGeneration;
+        next.owner = d.owner;
+        next.current.time = d.current.time;
+        next.earlier.time = d.earlier.time;
+        for (std::size_t i = 0; i < next.material.size(); ++i)
+            next.material[i].id = d.material[i].id;
+        for (std::size_t i = 0; i < next.released.size(); ++i)
+            next.released[i].epoch = d.released[i].epoch;
     }
     return next;
 }
-} // namespace
 numeric::Result<StepLinearization>
-apply_step_linearization(const TransientModel& m, const TransientInput& x, const StepVariation& d,
-                         const TransientControls& c, const std::stop_token& stop,
-                         numeric::ExecutionBudget* execution) noexcept {
+apply_linearization(const TransientModel& m, const TransientInput& x, const StepVariation& d,
+                    const TransientControls& c, const std::stop_token& stop,
+                    numeric::ExecutionBudget* execution,
+                    std::optional<flow::FixedAge> window) noexcept {
     return attempt([&] {
         Work work{c.endpoint.plate.integration, stop};
         work.charge();
@@ -474,6 +536,9 @@ apply_step_linearization(const TransientModel& m, const TransientInput& x, const
         validate(x.structure.velocity, id, n, work);
         validate(x.structure.load, id, count, work);
         validate_history(d, m, work);
+        if (window && (!window->intervals || window->intervals != x.parent->wake()->epoch().value ||
+                       !equal_position(d.wind, {})))
+            throw Code::InvalidInput;
         storage<PgTriple>(work, 6 * count + 3 * n, 3);
         storage<Point>(work, x.positions.size());
         storage<flow::PastMotion>(work, x.positions.size());
@@ -498,7 +563,8 @@ apply_step_linearization(const TransientModel& m, const TransientInput& x, const
         const auto& s = x.structure;
         const TransientSeed seed{x.parent,    x.key,  s.position, s.load,
                                  x.positions, x.wind, x.origin};
-        const Problem problem{m, seed, c, stop, execution, 3 / (2 * m.plate.step), PgValues(count)};
+        const Problem problem{
+            m, seed, c, stop, execution, 3 / (2 * m.plate.step), PgValues(count), window};
         State y{x.key,
                 {s.position.values.begin(), s.position.values.end()},
                 {},
@@ -509,6 +575,8 @@ apply_step_linearization(const TransientModel& m, const TransientInput& x, const
         const auto source = problem.evaluate(y, {}, {}, &history);
         if (!source.candidate->wake()->transport_converged() || collect(source, c, false).merit > 1)
             throw Failure(Code::NonlinearUnconverged, "j1.step.base");
+        if (window)
+            verify_fixed_point(source, work);
         const auto rows = source.candidate->wake()->rows();
         y.x.clear();
         for (const auto& row : rows)
@@ -528,5 +596,19 @@ apply_step_linearization(const TransientModel& m, const TransientInput& x, const
         return StepLinearization{std::move(next), std::move(action), old.direction_error,
                                  residual.merit, solution.actions};
     });
+}
+} // namespace
+numeric::Result<StepLinearization>
+apply_step_linearization(const TransientModel& m, const TransientInput& x, const StepVariation& d,
+                         const TransientControls& c, const std::stop_token& stop,
+                         numeric::ExecutionBudget* execution) noexcept {
+    return apply_linearization(m, x, d, c, stop, execution, {});
+}
+numeric::Result<StepLinearization>
+apply_fixed_age_linearization(const TransientModel& m, const TransientInput& x,
+                              const StepVariation& d, aero::detail::FixedAge window,
+                              const TransientControls& c, const std::stop_token& stop,
+                              numeric::ExecutionBudget* execution) noexcept {
+    return apply_linearization(m, x, d, c, stop, execution, window);
 }
 } // namespace uvlas::coupled::j1

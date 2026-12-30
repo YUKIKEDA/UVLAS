@@ -138,18 +138,19 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::start(GrowthModel model, BoundFra
                                                      std::stop_token stop) noexcept {
     return evaluate(nullptr, model, frame, {}, limits, stop);
 }
-numeric::Result<WakeGrowth::Owner> WakeGrowth::trial(BoundFrame frame,
-                                                     std::span<const MaterialPosition> positions,
-                                                     GrowthLimits limits,
-                                                     std::stop_token stop) const noexcept {
+numeric::Result<WakeGrowth::Owner>
+WakeGrowth::trial(BoundFrame frame, std::span<const MaterialPosition> positions,
+                  GrowthLimits limits, std::stop_token stop,
+                  std::optional<FixedAge> window) const noexcept {
+    if (shifted_)
+        return std::unexpected(numeric::Failure(Code::InvalidInput, "wake.shifted_parent"));
     const Prior prior{epoch_, bound_, front_, rows_, bands_, gamma_, converged_};
-    return evaluate(&prior, model_, frame, positions, limits, stop);
+    return evaluate(&prior, model_, frame, positions, limits, stop, window);
 }
-numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const Prior* parent, GrowthModel model,
-                                                        BoundFrame frame,
-                                                        std::span<const MaterialPosition> positions,
-                                                        GrowthLimits limits,
-                                                        std::stop_token stop) noexcept try {
+numeric::Result<WakeGrowth::Owner>
+WakeGrowth::evaluate(const Prior* parent, GrowthModel model, BoundFrame frame,
+                     std::span<const MaterialPosition> positions, GrowthLimits limits,
+                     std::stop_token stop, std::optional<FixedAge> window) noexcept try {
     p1::check(stop);
     require(frame.bound && scalar(model.step).low.m > 0 && scalar(model.radius).low.m > 0 &&
             (model.transport == Transport::Free || model.transport == Transport::Prescribed));
@@ -167,10 +168,16 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const Prior* parent, Gro
         require(parent->converged_, Code::NonlinearUnconverged);
         same_model(parent->bound_->topology(), top, stop);
     }
-    const Count count = p1::checked_product(n, frame.epoch.value);
+    if (window)
+        require(parent && window->intervals && window->intervals == parent->epoch_.value);
+    // The retained material keeps its actual birth epoch. Drop the oldest
+    // strip before geometry, contact, circulation and induction are evaluated.
+    const Count first = window ? 1 : 0;
+    const Count intervals = frame.epoch.value - first;
+    const Count count = p1::checked_product(n, intervals);
     require(count <= limits.material_points, Code::ResourceExceeded);
     require(count == positions.size());
-    const Count strips = p1::checked_product(m, frame.epoch.value);
+    const Count strips = p1::checked_product(m, intervals);
     const auto wind = vector(frame.wind);
     std::shared_ptr<WakeGrowth> state(new WakeGrowth);
     auto& out = *state;
@@ -181,6 +188,7 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const Prior* parent, Gro
     if (parent)
         out.prior_ = parent->gamma_;
     out.epoch_ = frame.epoch;
+    out.shifted_ = window.has_value();
     if (model.transport == Transport::Free) {
         out.usage_.reservation = take(plan_p1(top.facets().size(), p1::checked_product(2, strips),
                                               p1::checked_add(n, count)));
@@ -219,27 +227,29 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const Prior* parent, Gro
         out.birth_velocities_.reserve(n);
         for (const auto& node : parent->front_)
             out.birth_velocities_.push_back(node.velocity);
-        out.bands_ = parent->bands_;
+        const auto kept = std::span(parent->bands_).subspan(first * m);
+        out.bands_.assign(kept.begin(), kept.end());
         for (auto& old : out.bands_) {
             old.column = column(old.mu);
             columns.push_back(old.column);
         }
         for (Ord i = 0; i < count; ++i) {
             p1::check(stop);
-            const auto id = take(top.release(static_cast<numeric::Index>(i % n), {i / n}));
+            const auto id = take(top.release(static_cast<numeric::Index>(i % n), {first + i / n}));
             const auto x = proposed.at(id);
             const auto& p = *points.at(id.point);
             mesh.points.push_back({next(mesh.point), p.map, p.map_version, x, x});
-            const bool birth = i >= parent->rows_.size();
+            const auto source = first * n + i;
+            const bool birth = source >= parent->rows_.size();
             if (!birth)
-                require(id == parent->rows_[i].id, Code::StaleGeneration);
+                require(id == parent->rows_[source].id, Code::StaleGeneration);
             const Position& old =
-                birth ? parent->front_[i % n].position : parent->rows_[i].position;
+                birth ? parent->front_[i % n].position : parent->rows_[source].position;
             out.rows_.push_back({id,
                                  mesh.point,
                                  x,
                                  old,
-                                 birth ? std::nullopt : std::optional{parent->rows_[i].parent},
+                                 birth ? std::nullopt : std::optional{parent->rows_[source].parent},
                                  {},
                                  birth ? Stencil::Birth : Stencil::Bdf2,
                                  {}});
@@ -256,10 +266,10 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const Prior* parent, Gro
     }
     // Each front references the NEW bound column. Adjacent strips share
     // the same signed trace, independent of neighbouring spanwise bands.
-    for (Ord row = 0; row < frame.epoch.value; ++row) {
+    for (Ord row = 0; row < intervals; ++row) {
         auto vertex = [&](Ord k, numeric::Index index) {
             const auto j = static_cast<Ord>(index);
-            return k == frame.epoch.value ? out.front_[j].id.point : out.rows_[k * n + j].vertex;
+            return k == intervals ? out.front_[j].id.point : out.rows_[k * n + j].vertex;
         };
         for (Ord j = 0; j < m; ++j) {
             p1::check(stop);

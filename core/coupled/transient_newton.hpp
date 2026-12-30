@@ -60,4 +60,13 @@ struct StepLinearization {
 apply_step_linearization(const TransientModel&, const TransientInput&, const StepVariation&,
                          const TransientControls&, const std::stop_token& stop = {},
                          numeric::ExecutionBudget* execution = nullptr) noexcept;
+// Apply the homogeneous full-history action at an exact fixed point. Input
+// positions use the actual successive material IDs (birth epochs 1..R).
+// The diagnostic action retains those IDs. Only next is rebound to the
+// unchanged equilibrium owner, so it can be applied again without truncation.
+[[nodiscard]] numeric::Result<StepLinearization>
+apply_fixed_age_linearization(const TransientModel&, const TransientInput&, const StepVariation&,
+                              aero::detail::FixedAge, const TransientControls&,
+                              const std::stop_token& stop = {},
+                              numeric::ExecutionBudget* execution = nullptr) noexcept;
 } // namespace uvlas::coupled::j1

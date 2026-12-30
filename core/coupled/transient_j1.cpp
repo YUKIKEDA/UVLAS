@@ -214,7 +214,8 @@ transient_action(const TransientModel& model, const TransientInput& x, const Tra
 numeric::Result<TransientAction>
 step_detail::evaluate(const TransientModel& model, const TransientInput& x,
                       const TransientDirection& dx, const MappedHistory* history,
-                      const TransientLimits& limits, const std::stop_token& stop) noexcept {
+                      const TransientLimits& limits, const std::stop_token& stop,
+                      std::optional<flow::FixedAge> window) noexcept {
     return attempt([&] {
         Work work{limits.plate.integration, stop};
         check_model(model, limits, work);
@@ -241,7 +242,8 @@ step_detail::evaluate(const TransientModel& model, const TransientInput& x,
         const flow::UnsteadyInput input{parent.wake(), map.contact,     map.kinematics,
                                         map.stations,  x.positions,     parent.initial(),
                                         epoch,         model.growth.id, model.growth.input_revision,
-                                        x.wind,        x.origin,        model.air_density};
+                                        x.wind,        x.origin,        model.air_density,
+                                        window};
         storage<flow::InitialRate>(work, parent.initial().size());
         std::vector<flow::InitialRate> fixed;
         fixed.reserve(parent.initial().size());
