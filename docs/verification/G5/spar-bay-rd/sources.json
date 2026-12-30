@@ -1,0 +1,126 @@
+[
+  {
+    "id": "G5-spar-bay-geometry.py",
+    "sha256": "d3608cac434979e3faf6c12dae8ba19ab96221ef158eb3b3575ef71011156351"
+  },
+  {
+    "id": "G5-spar-bay-motion.py",
+    "sha256": "0bb51f167b91ece9a18c607744f3021fd482b3ff789fc01b5c5f29c3dff303cd"
+  },
+  {
+    "id": "G5-spar-bay-mechanics.py",
+    "sha256": "80d0fb62ff26db347b3f269cdf167f2b7e1e1df8a81f36278979db1bf93990c4"
+  },
+  {
+    "id": "G5-spar-bay-variational.py",
+    "sha256": "7a753766c6141ce0919860cef60fcdbcbe399e2687d26c54fd4064f851065281"
+  },
+  {
+    "id": "G5-spar-bay-width.py",
+    "sha256": "f27b0cf94ad7d42ad65c6d13d8bb3a4fe9255448bf362cf4f8367da1c486468d"
+  },
+  {
+    "id": "G5-spar-bay-span.py",
+    "sha256": "13290e75eb305e7cd47bfccf3a7334ca8d09d77198fd3d227a4609c3e6b28752"
+  },
+  {
+    "id": "G5-spar-bay-assembled.cpp",
+    "sha256": "d3702653dd400b28568fe4c32c48126966fe59b367ddd8edf5ad485140a3ec60"
+  },
+  {
+    "id": "G5-spar-bay-augment.py",
+    "sha256": "d2e1d71aaeb2838b7215f562ab649585feaa4100581acce03e56b3a1f5595d44"
+  },
+  {
+    "id": "G5-spar-bay-solid.py",
+    "sha256": "5f16dcadbc285725a9e3a79c027f356fffc3d98ec6ca89393a818ea18e0a519e"
+  },
+  {
+    "id": "G5-spar-bay-solid.json",
+    "sha256": "459aba7ceacee871cca41dc6b45cc7ea2734ac5d4fa31ce6ad13215c1b865b41"
+  },
+  {
+    "id": "G5-spar-bay-compare.py",
+    "sha256": "d86dc5fdb5deffeab8dfe2133ef6b747c0ff66fd95cc4dc127060bb01cb9d301"
+  },
+  {
+    "id": "G5-spar-bay-candidate.json",
+    "sha256": "1faf5825c4763b0e5a8c869c3bf5da41f092496a79a91bb38ec0381a15c256b9"
+  },
+  {
+    "id": "G5-spar-bay-pg_coefficients.cpp",
+    "sha256": "51a5372d19db32614b2eca785acc04926b56f76d374962f2f9e3d8107d2f2bd2"
+  },
+  {
+    "id": "G5-spar-bay-pg_dictionary.cpp",
+    "sha256": "b8a047d3dee37c64c9fc9a20811d0f61ccefb3040b246ce7e8979e6b26262f48"
+  },
+  {
+    "id": "G5-spar-bay-pg_rank.cpp",
+    "sha256": "af104f2b0a71a9b26188bd25922646a061cac874ebe52de819702c41a1f2c76d"
+  },
+  {
+    "id": "G5-spar-bay-pg_rank_activity.cpp",
+    "sha256": "ee831cb72f62bf34fb54b312e73829d3638c3dd5ce798a55bcdd32b9ec27f3bc"
+  },
+  {
+    "id": "G5-spar-bay-pg_rank_proof.cpp",
+    "sha256": "5b7a3a8d7375d2c560d701b96877c2197120022aa9dda4940073701823a03e6f"
+  },
+  {
+    "id": "G5-spar-bay-audit.json",
+    "sha256": "03582f1d3cd1ada8a0f01603fbac1c9ddd3601a960b6841d825fbc55d3e5e8c8"
+  },
+  {
+    "id": "G5-spar-bay-audit.py",
+    "sha256": "af5480b0472408c7a8f5064a4725fb45822fb5a04ab952700784725d961b1b4c"
+  },
+  {
+    "id": "G5-spar-bay-basis.inc",
+    "sha256": "687c378bf7101ec9e410549c734ced9c7579002b6c025f2cc93e58fca765611a"
+  },
+  {
+    "id": "G5-spar-bay-elastic.py",
+    "sha256": "33f6a5c68674fdd6991b75c4b98eb1b2cc06e93fa2997b327b459e5929fc33b8"
+  },
+  {
+    "id": "G5-spar-bay-extract.py",
+    "sha256": "d8e83927fe428ad37466785db8ca1881cd19e05830914ee9143ace8b6228ece2"
+  },
+  {
+    "id": "G5-spar-bay-high.json",
+    "sha256": "9399b46b83f36fa39ff37a7475552fe3fdaf9dbec0fcf67d4e453e576796e870"
+  },
+  {
+    "id": "G5-spar-bay-integration-plan.md",
+    "sha256": "b5dfc6b2a36573fceda94c904dacd0f1b6663715d4ac16d6a62b094e93b52344"
+  },
+  {
+    "id": "G5-spar-bay-jets.py",
+    "sha256": "2b23afb351d303603718c23bf65231d9193ab6be32b4c0d33779a91d9dce1dea"
+  },
+  {
+    "id": "G5-spar-bay-protocol.md",
+    "sha256": "1174fc7dfbd7e9361dc254c423c57d5b5bcaf444a60c9a311a09fb7fb7b6ef46"
+  },
+  {
+    "id": "G5-spar-bay-reference.json",
+    "sha256": "45a9bf9c19dd8bb626a80bf69d7060e70d04d7873c3fc29d9cab0737af13d3e8"
+  },
+  {
+    "id": "G5-spar-bay-refine.py",
+    "sha256": "5ebfcaebde38a3c191c30487fe74c3b498b72dfb04b210f301c8d140ec562ca2"
+  },
+  {
+    "id": "G5-spar-bay-result.json",
+    "sha256": "5f02712ed950154871660ef59d5c2db13db4f7e6a700be7340c4d3954c17f5c1"
+  },
+  {
+    "id": "G5-spar-bay-scaled.py",
+    "sha256": "b5cc309eeb502dbd5507b3b6c66f4b39f21c8d048b4148d8706825b53d107ccf"
+  },
+  {
+    "id": "G5-spar-bay-solve.py",
+    "sha256": "870969eef126ac0d89d27aeafe84ef7522642793ca7daad691f41d41007495d5"
+  }
+]
