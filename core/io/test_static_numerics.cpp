@@ -118,9 +118,10 @@ TEST_CASE("Static primary and constraint scales retain distinct SI components", 
     REQUIRE(s.reaction_moment[0] == s.multiplier_work);
     REQUIRE(s.reaction_force[0] == Rational(1, 1000));
     REQUIRE(s.constraint_position[1] == Rational(1, 1000));
-    REQUIRE(s.wake_position[2] == Rational(1, 1000));
-    REQUIRE(s.circulation == Rational(1, 1000000));
-    REQUIRE(s.aero_residual == Rational(1, 1000));
+    REQUIRE(s.aero);
+    REQUIRE(s.aero->wake_position[2] == Rational(1, 1000));
+    REQUIRE(s.aero->circulation == Rational(1, 1000000));
+    REQUIRE(s.aero->aero_residual == Rational(1, 1000));
 }
 TEST_CASE("Missing settings, invalid scales and non-independent rules fail explicitly",
           "[CS-03][IO4-01]") {

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -83,6 +84,34 @@ class Prepare(unittest.TestCase):
                 self.verify(0)
                 self.assertEqual(self.model.read_bytes(), (inputs / f"{label}.json").read_bytes())
                 self.assertEqual(self.si.read_bytes(), (inputs / f"{label}.si").read_bytes())
+
+    def test_structural_traction_uses_checked_files_and_fresh_si(self):
+        fixtures = Path(__file__).resolve().parents[2] / "tests/io/fixtures/r05-dead-traction-v1"
+        requirements = inputs.parent / "schema-inputs"
+        for route in ("parametric", "gmsh", "nastran"):
+            with self.subTest(route=route):
+                base = shutil.copytree(fixtures / route, self.root / route)
+                path = base / "case.json"
+                request = requirements / f"{route}.request"
+                other = requirements / (
+                    "gmsh.request" if route == "parametric" else "parametric.request"
+                )
+                self.command(path, "--si-requirements", request, code=0)
+                self.command(path, "--si-requirements", other, code=2)
+                if binding:
+                    self.python(path, request, 0)
+                    owned = uvlas.load_case(path)
+                    self.assertTrue(owned.ok)
+                # Observation data is external even for a parametric model.
+                # A new acquisition must reject the substitution, while the
+                # retained Case keeps its original checked bytes.
+                (base / "observations.json").write_bytes(b"{}")
+                self.command(path, "--si-requirements", request, code=2)
+                if binding:
+                    self.python(path, request, 2)
+                    self.python(owned.value, request, 0)
+                    self.python(owned.value, other, 2)
+                self.assertFalse((base / "results").exists())
 
     def test_insufficient_quadrature_is_not_a_syntax_failure(self):
         # Keep the same material, observation set and generous execution budgets.

@@ -41,7 +41,7 @@ int run(int argc, Char** argv, std::basic_string_view<Char> command,
             return failure("--build-info", result.error());
         return std::puts(result->json.c_str()) < 0 || std::fflush(stdout) != 0 ? 1 : 0;
     }
-    if ((argc == 7 || argc == 9) && View(argv[1]) == solve) {
+    if ((argc == 5 || argc == 7 || argc == 9) && View(argv[1]) == solve) {
         const Char* requirements = nullptr;
         const Char* increment = nullptr;
         unsigned intervals = 0;
@@ -65,17 +65,19 @@ int run(int argc, Char** argv, std::basic_string_view<Char> command,
             } else
                 return 2;
         }
-        if (!requirements || !increment)
+        if (!requirements || (intervals && !increment))
             return 2;
         std::string seconds;
-        for (auto c : View(increment)) {
-            if (static_cast<unsigned>(c) > 127 || seconds.size() >= 1024)
-                return 2;
-            seconds.push_back(static_cast<char>(c));
-        }
-        auto answer = uvlas::app::run_static(std::filesystem::path(argv[2]),
-                                             std::filesystem::path(requirements), seconds,
-                                             intervals ? intervals : 1);
+        if (increment)
+            for (auto c : View(increment)) {
+                if (static_cast<unsigned>(c) > 127 || seconds.size() >= 1024)
+                    return 2;
+                seconds.push_back(static_cast<char>(c));
+            }
+        auto answer = uvlas::app::run_static(
+            std::filesystem::path(argv[2]), std::filesystem::path(requirements),
+            increment ? std::optional<std::string_view>(seconds) : std::nullopt,
+            intervals ? intervals : 1);
         if (!answer)
             return failure("run", answer.error());
 #ifdef _WIN32
@@ -98,7 +100,7 @@ int run(int argc, Char** argv, std::basic_string_view<Char> command,
         std::fputs("usage: uvlas --build-info | uvlas si-catalog case.json | uvlas prepare "
                    "case.json --si-requirements "
                    "requirements.json | uvlas run case.json --si-requirements requirements.json "
-                   "--wake-age-step-seconds S [--wake-age-intervals N]\n",
+                   "[--wake-age-step-seconds S [--wake-age-intervals N]]\n",
                    stderr);
         return 2;
     }

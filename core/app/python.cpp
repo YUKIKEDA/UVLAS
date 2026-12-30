@@ -158,7 +158,7 @@ PYBIND11_MODULE(uvlas, m) {
         "prepare",
         [](const io::CheckedCase& source, py::handle si) {
             return with_path(si, [&](const auto& requirements) {
-                return invoke([&] { return app::prepare(source.input(), requirements); });
+                return invoke([&] { return app::prepare(source, requirements); });
             });
         },
         py::arg("case").none(false), py::kw_only(), py::arg("si_requirements"));
@@ -174,9 +174,29 @@ PYBIND11_MODULE(uvlas, m) {
         py::arg("path"), py::kw_only(), py::arg("si_requirements"));
     m.def(
         "run",
+        [](const io::CheckedCase& source, py::handle si) {
+            return with_path(si, [&](const auto& requirements) {
+                return invoke(
+                    [&] { return app::run_static(source, requirements, std::nullopt, 1); });
+            });
+        },
+        py::arg("case").none(false), py::kw_only(), py::arg("si_requirements"));
+    m.def(
+        "run",
+        [](py::handle path, py::handle si) {
+            return with_path(path, [&](const auto& input) {
+                return with_path(si, [&](const auto& requirements) {
+                    return invoke(
+                        [&] { return app::run_static(input, requirements, std::nullopt, 1); });
+                });
+            });
+        },
+        py::arg("path"), py::kw_only(), py::arg("si_requirements"));
+    m.def(
+        "run",
         [](const io::CheckedCase& source, py::handle si, py::handle age, py::handle count) {
             return with_path(si, [&](const auto& requirements) {
-                return execute(source.input(), requirements, age, count);
+                return execute(source, requirements, age, count);
             });
         },
         py::arg("case").none(false), py::kw_only(), py::arg("si_requirements"),
