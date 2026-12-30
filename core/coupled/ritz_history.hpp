@@ -31,5 +31,6 @@ private:
     HistoryView view_;
     numeric::EigenStamp frozen_;
     double limit_;
+    mutable FixedAgeWorkspace reusable_;
 };
 } // namespace uvlas::coupled::j1

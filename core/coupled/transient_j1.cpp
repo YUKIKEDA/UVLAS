@@ -306,20 +306,18 @@ numeric::Result<Owner> start_transient(const TransientModel& model, InitialFrame
 }
 numeric::Result<TransientAction>
 transient_action(const TransientModel& model, const TransientInput& x, const TransientDirection& dx,
-                 const TransientLimits& limits, const std::stop_token& stop) noexcept {
-    return step_detail::evaluate(model, x, dx, nullptr, limits, stop);
-}
-numeric::Result<TransientAction>
-step_detail::evaluate(const TransientModel& model, const TransientInput& x,
-                      const TransientDirection& dx, const MappedHistory* history,
-                      const TransientLimits& limits, const std::stop_token& stop,
-                      std::optional<flow::FixedAge> window) noexcept {
+                 const TransientLimits& limits, const std::stop_token& stop, TransientPoint* point,
+                 const step_detail::MappedHistory* history,
+                 std::optional<flow::FixedAge> window) noexcept {
     return attempt([&] {
         Work work{limits.plate.integration, stop};
         check_model(model, limits, work);
         cap(limits.value, work);
         cap(limits.derivative, work);
         const auto epoch = FrameBuilder::verify(model, x, dx, work);
+        const auto reuse = point && point->plate_.bound();
+        if (reuse && (point->parent_ != x.parent || point->key_ != x.key))
+            throw Failure(Code::StaleGeneration, "j1.point");
         const auto& parent = *x.parent;
         if (!parent.wake()->transport_converged())
             throw Failure(Code::NonlinearUnconverged, "j1.transport_parent");
@@ -374,10 +372,13 @@ step_detail::evaluate(const TransientModel& model, const TransientInput& x,
         auto loads = take(plate_forces(motion, flow_result, limits.mapping.actions, stop));
         auto f = assemble(chart, state.load, loads.value, limits.value, work, 0, &bound);
         auto df = assemble(chart, delta.load, loads.derivative, limits.derivative, work, 0, &bound);
+        Bdf2Point pending;
+        auto* retained = reuse ? &point->plate_ : &pending;
         auto structure_result = take(plate_bdf2(
             model.plate, x.time, {state.position, state.velocity, {chart.data().id, f.total}},
             {delta.position, delta.velocity, {chart.data().id, df.total}},
-            {parent.current(), parent.earlier()}, stencil, limits.plate, stop, limits.projection));
+            {parent.current(), parent.earlier()}, stencil, limits.plate, stop, limits.projection,
+            point ? retained : nullptr));
         if (limits.projection) {
             f.width = assemble(chart, state.load, loads.value, limits.value, work,
                                structure_result.internal_width, &bound)
@@ -390,6 +391,11 @@ step_detail::evaluate(const TransientModel& model, const TransientInput& x,
         storage<PgTriple>(work, 2 * (endpoint.position.size() + endpoint.velocity.size()), 3);
         auto next = FrameBuilder::make(model, x.key, flow_result.value.candidate, endpoint,
                                        parent.current(), {}, work, x.parent);
+        if (point && !reuse) {
+            point->parent_ = x.parent;
+            point->key_ = x.key;
+            point->plate_ = std::move(pending);
+        }
         return TransientAction{x.parent,
                                std::move(next),
                                std::move(structure_result),

@@ -10,7 +10,8 @@ numeric::Result<ScaledHistoryProduct>
 apply_scaled_history(const TransientModel& m, const TransientInput& x,
                      aero::detail::FixedAge window, std::span<const numeric::WordPair> z,
                      const HistoryScaling& scales, const TransientControls& c,
-                     const std::stop_token& stop, numeric::ExecutionBudget* execution) noexcept {
+                     const std::stop_token& stop, numeric::ExecutionBudget* execution,
+                     FixedAgeWorkspace* reusable) noexcept {
     using namespace structure::chart_detail;
     return attempt([&] {
         Work work{scales.workspace, stop};
@@ -52,8 +53,8 @@ apply_scaled_history(const TransientModel& m, const TransientInput& x,
             work.check(gap);
             in = std::max(in, gap);
         }
-        auto physical =
-            apply_history_vector(m, x, window, buffer, scales.physical_gap, c, stop, execution);
+        auto physical = apply_history_vector(m, x, window, buffer, scales.physical_gap, c, stop,
+                                             execution, reusable);
         if (!physical)
             throw physical.error();
         for (std::size_t i = 0; i < z.size(); ++i) {
