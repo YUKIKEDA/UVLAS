@@ -1,0 +1,94 @@
+[
+  {
+    "id": "G5-spar-curved-rd-geometry.py",
+    "sha256": "d3608cac434979e3faf6c12dae8ba19ab96221ef158eb3b3575ef71011156351"
+  },
+  {
+    "id": "G5-spar-curved-rd-motion.py",
+    "sha256": "0bb51f167b91ece9a18c607744f3021fd482b3ff789fc01b5c5f29c3dff303cd"
+  },
+  {
+    "id": "G5-spar-curved-rd-mechanics.py",
+    "sha256": "80d0fb62ff26db347b3f269cdf167f2b7e1e1df8a81f36278979db1bf93990c4"
+  },
+  {
+    "id": "G5-spar-global-rd-variational.py",
+    "sha256": "7a753766c6141ce0919860cef60fcdbcbe399e2687d26c54fd4064f851065281"
+  },
+  {
+    "id": "G5-spar-global-rd-width.py",
+    "sha256": "f27b0cf94ad7d42ad65c6d13d8bb3a4fe9255448bf362cf4f8367da1c486468d"
+  },
+  {
+    "id": "G5-spar-global-rd-span.py",
+    "sha256": "13290e75eb305e7cd47bfccf3a7334ca8d09d77198fd3d227a4609c3e6b28752"
+  },
+  {
+    "id": "G5-spar-space-rd-nodes.py",
+    "sha256": "bff8c2466074d33c3dbb0418e1953bc7845158a03b4b4528763c7c5605bb66b3"
+  },
+  {
+    "id": "G5-spar-overlap-rd-mass.py",
+    "sha256": "00f35142e80de934e46a0f488cacbfbe6060ff92ad5dafaa550154c5b79b388b"
+  },
+  {
+    "id": "G5-spar-tangent-rd-element.py",
+    "sha256": "c6d657a56a9ca44ca84f6e56ae795820fce6b83f1e6bed7988241cc7c2901395"
+  },
+  {
+    "id": "G5-spar-tangent-rd-direct.py",
+    "sha256": "d16362c0fe8aa01f37a063dcb8cb48066daa3ad548fe13b7a839c1ff57254f14"
+  },
+  {
+    "id": "G5-spar-mixed-rd-analytic.py",
+    "sha256": "0b45176565ed6a533cc0fcfb86c0322d5cd0005c353e632254c8330e9450b289"
+  },
+  {
+    "id": "G5-spar-mixed-rd-fields.py",
+    "sha256": "203379d56f2a87a466d9d468f5d9ca1449492b20f67e780f992fe08e38225122"
+  },
+  {
+    "id": "G5-spar-mixed-rd-points.py",
+    "sha256": "5cdf32fada12453bb3d2ebb6e8958ff40063b1e1f4a85ee21d1053f8e03d7538"
+  },
+  {
+    "id": "G5-spar-inplane-rd-storage.json",
+    "sha256": "e5a69071cc7b3d2abbc0ec818c41dbb8bde429967d2103850a5bf6b8fc4b0428"
+  },
+  {
+    "id": "G5-spar-sparse-rd-cross-plan.md",
+    "sha256": "7c2cf42fb76700d38406ebae8df87622527e04d9dbc9404f49b0f3428eb9b579"
+  },
+  {
+    "id": "G5-spar-sparse-rd-cross.json",
+    "sha256": "9ef0cbab5a4cc416d8935f3505c01f418bec1a7c360dd74476bfffc73026378e"
+  },
+  {
+    "id": "G5-spar-sparse-rd-cross.py",
+    "sha256": "d57adcfe541b76ebecb0af533a19585dc2d15d28c6897ed0b2809d12c1058e3e"
+  },
+  {
+    "id": "G5-spar-sparse-rd-mesh.py",
+    "sha256": "ab24853f9a0afe21f69b585cf784b9aae8c898050d81002b764230d264e6069e"
+  },
+  {
+    "id": "G5-spar-sparse-rd-probe.py",
+    "sha256": "845be89e3fb4b62677c3c9ca12b46eca98029d071749d6f789648bb944a46bbc"
+  },
+  {
+    "id": "G5-spar-sparse-rd-protocol.md",
+    "sha256": "c8bfa226e7eb557484789828a7bf37c3b97921702a6be384a6944b0459a78f0b"
+  },
+  {
+    "id": "G5-spar-sparse-rd-pullback.py",
+    "sha256": "674fcc2ad472ce4467848a5918e7b5493b4fa61c3bc8f738b5bf2dd8af86ca92"
+  },
+  {
+    "id": "G5-spar-sparse-rd-result.json",
+    "sha256": "73cc7fbdf9dd65b74f32117821ef544d44c7cf99310c05b0c6aa11e97abe571f"
+  },
+  {
+    "id": "G5-spar-sparse-rd-sparse_wing.py",
+    "sha256": "d5236c21616b86a9ef8093fcd4742a743021b26ea41796c1353836fae0e4bf58"
+  }
+]
