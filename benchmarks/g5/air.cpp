@@ -332,16 +332,29 @@ void sample(const WakeGrowth& wake, const Mesh& mesh, const std::string& mode) {
 } // namespace
 int main(int argc, char** argv) try {
     if (argc != 2)
-        throw std::runtime_error(
-            "expected dense, station, station-single, station-shared, edge or material");
+        throw std::runtime_error("expected dense, station, station-single, station-shared, "
+                                 "station-repeat, edge or material");
     const std::string mode = argv[1];
     require(mode == "dense" || mode == "station" || mode == "station-single" ||
-            mode == "station-shared" || mode == "edge" || mode == "material");
+            mode == "station-shared" || mode == "station-repeat" || mode == "edge" ||
+            mode == "material");
     std::cout << std::setprecision(17) << "mode," << mode << std::endl;
     Stage total;
     Mesh mesh;
     auto geometry = mesh.prepare();
     auto wake = sheet(geometry, mode == "dense" ? 1 : 2);
+    if (mode == "station-repeat") {
+        // The paired driver alternates two executables at one CPU. Retain
+        // only the immutable geometry and wake, never a local evaluation.
+        for (int trial = 0; trial < 3; ++trial) {
+            std::cout << "ready," << trial << std::endl;
+            std::string command;
+            require(std::getline(std::cin, command) && command == "run");
+            sample(*wake, mesh, "station-shared");
+        }
+        std::cout << "done" << std::endl;
+        return 0;
+    }
     if (mode == "dense")
         dense(*wake, mesh);
     else

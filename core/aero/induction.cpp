@@ -293,19 +293,69 @@ Jet scaled(const Jet& a, const Interval& factor) {
     ScalarFrame frame;
     return differentiated(a.value * factor, [&](auto i) { return a.d[i] * factor; });
 }
+// In the local coordinates prepared above x[0].value is exactly zero.
+// Each axis depends only on that axis of the target and the three vertices.
+// Keep -seed + seed*(beta1+beta2) in the original interval order.
+V displacement(const Geometry& g, const Vector<Interval>& beta) {
+    ScalarFrame frame;
+    const auto origin = -g.seed + g.seed * (beta[1] + beta[2]);
+    const auto first = -(g.seed * beta[1]);
+    const auto second = -(g.seed * beta[2]);
+    V r;
+    for (std::size_t a = 0; a < 3; ++a) {
+        r[a] = Jet(g.r[0][a].value - g.x[1][a].value * beta[1] - g.x[2][a].value * beta[2]);
+        r[a].d[a] = g.seed;
+        r[a].d[3 + a] = origin;
+        r[a].d[6 + a] = first;
+        r[a].d[9 + a] = second;
+    }
+    return r;
+}
+Jet distance_squared(const V& r) {
+    ScalarFrame frame;
+    Jet square(r[0].value * r[0].value + r[1].value * r[1].value + r[2].value * r[2].value);
+    // The two product-rule terms have identical outward-rounded endpoints.
+    // The other axes and the radius column contribute exact zero.
+    for (std::size_t i = 0; i < 12; ++i) {
+        const auto& x = r[i % 3];
+        const auto term = x.d[i] * x.value;
+        square.d[i] = term + term;
+    }
+    return square;
+}
+V divide_kernel(const V& numerator, const Jet& d, std::stop_token stop) {
+    ScalarFrame frame;
+    const auto square = differentiated(d.value * d.value, [&](auto i) {
+        const auto term = d.d[i] * d.value;
+        return term + term;
+    });
+    // Interval division already multiplies by an outward reciprocal.
+    // Division of the exact unit gives the same two endpoints. Form each
+    // reciprocal once and reuse it in every column, including radius.
+    const auto value = square_root(d.value, stop);
+    const auto slope = Interval(1) / (Interval(2) * value);
+    const auto radical = differentiated(value, [&](auto i) { return d.d[i] * slope; });
+    const auto denominator = square * radical;
+    const auto inverse = Interval(1) / denominator.value;
+    V kernel;
+    for (std::size_t a = 0; a < 3; ++a) {
+        const auto& x = numerator[a];
+        const auto q = x.value * inverse;
+        kernel[a] =
+            differentiated(q, [&](auto i) { return (x.d[i] - q * denominator.d[i]) * inverse; });
+    }
+    return kernel;
+}
 void sample(Triangle& sum, const Geometry& g, const V& area, const Interval& factor, const Node& u,
             const Node& v, std::stop_token stop) {
     const auto tail = Interval(1) - u.coordinate;
     const Vector<Interval> beta{tail * (Interval(1) - v.coordinate), u.coordinate,
                                 tail * v.coordinate};
-    V r;
-    for (std::size_t a = 0; a < 3; ++a)
-        r[a] = g.r[0][a] - scaled(g.x[1][a], beta[1]) - scaled(g.x[2][a], beta[2]) +
-               scaled(g.x[0][a], beta[1] + beta[2]);
-    const Jet square = dot(r, r), d = square + g.core2;
+    const V r = displacement(g, beta);
+    const Jet square = distance_squared(r), d = square + g.core2;
     const Jet dn = dot(r, area);
     const V numerator = area * (square - g.core2 - g.core2) - r * (dn + dn + dn);
-    const V kernel = numerator / (d * d * root(d, stop));
+    const V kernel = divide_kernel(numerator, d, stop);
     const auto weight = factor * tail * u.weight * v.weight;
     for (std::size_t i = 0; i < 3; ++i) {
         const auto w = weight * beta[i];
