@@ -50,6 +50,7 @@ struct Radii {
     std::vector<Scalar> vertex_force, normal_speed, material_speed;
     std::vector<Scalar> trailing_speed; // TE probes when requested.
     std::uint64_t actions{};
+    Scalar moment{}; // magnitude about world zero
 };
 [[nodiscard]] numeric::Result<Radii> propagate(const Input&, Limits, const std::stop_token& = {},
                                                const numeric::ExecutionBudget* = nullptr) noexcept;

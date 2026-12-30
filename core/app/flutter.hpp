@@ -5,6 +5,16 @@
 #include "io/flutter_track.hpp"
 
 namespace uvlas::app {
+// Diagnostic state only. A visit becomes accepted after queue submission.
+struct FlutterStatus {
+    std::optional<io::SourceDigest> requirements;
+    std::optional<io::FlutterTrial> accepted, pending;
+    struct Rejection {
+        std::size_t candidate;
+        numeric::ResidualCheck bound;
+    };
+    std::optional<Rejection> residual;
+};
 // Only the equilibrium is transferred. The search, branch, interval and
 // queue trial are borrowed for the duration of the call.
 struct FlutterVisitor {
@@ -19,10 +29,12 @@ struct FlutterVisitor {
 // certify coverage of the intervals or the existence of a flutter boundary.
 [[nodiscard]] numeric::Result<void> visit_flutter(const io::CheckedCase&,
                                                   const std::filesystem::path& si, FlutterVisitor&,
-                                                  const std::stop_token& = {}) noexcept;
+                                                  const std::stop_token& = {},
+                                                  FlutterStatus* = nullptr) noexcept;
 // Return the owned mechanical sweep only after the queue has accepted
 // every point. This has no authority to declare physical coverage.
 [[nodiscard]] numeric::Result<io::FlutterTrack> track_flutter(const io::CheckedCase&,
                                                               const std::filesystem::path& si,
-                                                              const std::stop_token& = {}) noexcept;
+                                                              const std::stop_token& = {},
+                                                              FlutterStatus* = nullptr) noexcept;
 } // namespace uvlas::app

@@ -1,5 +1,6 @@
 #include "app/catalog.hpp"
 #include "app/flutter.hpp"
+#include "app/static_output.hpp"
 #include "coupled/advance_j1.hpp"
 #include "coupled/history_comparison.hpp"
 #include "coupled/test_original_columns.hpp"
@@ -23,11 +24,14 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <iterator>
+#include <sstream>
 #include <string>
 
 namespace {
@@ -719,6 +723,61 @@ auto flutter_point(const std::string& label, std::uint64_t branch = 1, const Rat
     return prepare_flutter_point(*checked, directory / (label + ".si"), policy, branch, speed, {},
                                  progress);
 }
+TEST_CASE("Flutter failure publishes exact trial speeds and the limiting residual",
+          "[CS-02][IO4-01][J1-D08][N4-08]") {
+    namespace fs = std::filesystem;
+    namespace app = uvlas::app;
+    namespace num = uvlas::numeric;
+    const auto root = fs::temp_directory_path() /
+                      ("uvlas-flutter-status-" +
+                       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    REQUIRE(fs::create_directory(root));
+    struct Cleanup {
+        const fs::path& root;
+        ~Cleanup() {
+            std::error_code error;
+            fs::remove_all(root, error);
+        }
+    } cleanup{root};
+    const auto path = root / "case.json";
+    REQUIRE(fs::copy_file(fs::path(UVLAS_PLATE_INPUTS) / "solve-flutter-extract.json", path));
+    const auto input = app::load_case(path);
+    REQUIRE(input);
+    app::FlutterStatus state;
+    state.requirements = SourceDigest{};
+    state.accepted = FlutterTrial{{}, {}, Rational(1, 4), 1, 3, 0, {}, 6};
+    state.pending = FlutterTrial{{}, {}, Rational(1, 4), 1, 5, 3, 6, Rational(19, 3)};
+    state.residual = app::FlutterStatus::Rejection{2, {902, 0.25, 0.125, 0.375, 0.0625}};
+    auto publish = [&]() {
+        return app::publish_static(
+            input->input(), "results", nullptr, 0, nullptr,
+            std::unexpected(num::Failure(Code::PrecisionUnresolved, "eigenpair.check")), {},
+            &state);
+    };
+    auto result = publish();
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().code == Code::PrecisionUnresolved);
+    auto read = [&]() {
+        std::ifstream file(root / "results/status.json");
+        REQUIRE(file);
+        return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    const auto raw = read();
+    REQUIRE(raw.contains("\"last_accepted\":3,"));
+    REQUIRE(
+        raw.contains(R"("accepted_trial":{"branch":1,"attempt":3,"parent":0,"speed_m_s":"6"})"));
+    REQUIRE(
+        raw.contains(R"("pending_trial":{"branch":1,"attempt":5,"parent":3,"speed_m_s":"19/3"})"));
+    REQUIRE(raw.contains(
+        R"("residual":{"candidate":2,"row":902,"center":0.25,"radius":0.125,"upper":0.375,"budget":0.0625})"));
+    REQUIRE_FALSE(fs::exists(root / "results/observations.csv"));
+    state.residual.reset();
+    auto duplicate = publish();
+    REQUIRE_FALSE(duplicate);
+    REQUIRE(std::string_view(duplicate.error().operation.data()) == "run.output");
+    REQUIRE(read() == raw);
+    REQUIRE(std::distance(fs::directory_iterator(root), fs::directory_iterator{}) == 2);
+}
 TEST_CASE("Flutter visits predicted and corrected points in speed and coverage order",
           "[CS-02][IO4-01][J1-D04][J1-D07][J1-D08]") {
     namespace app = uvlas::app;
@@ -761,12 +820,13 @@ TEST_CASE("Flutter visits predicted and corrected points in speed and coverage o
             return {};
         }
     } visitor;
+    app::FlutterStatus journal;
     auto run = [&](std::string name, const std::stop_token& stop = {}) {
         const auto directory = std::filesystem::path(UVLAS_PLATE_INPUTS);
         const auto label = "solve-flutter-visit" + name + "-free-zero";
         auto checked = app::load_case(directory / (label + ".json"));
         REQUIRE(checked);
-        return app::visit_flutter(*checked, directory / (label + ".si"), visitor, stop);
+        return app::visit_flutter(*checked, directory / (label + ".si"), visitor, stop, &journal);
     };
     SECTION("limits apply before a partial visit") {
         for (auto suffix : {"-global", "-local"}) {
@@ -795,6 +855,9 @@ TEST_CASE("Flutter visits predicted and corrected points in speed and coverage o
         REQUIRE_FALSE(failed);
         REQUIRE(failed.error().code == Code::RankUnresolved);
         REQUIRE(std::string_view(failed.error().operation.data()) == "test.visit");
+        REQUIRE_FALSE(journal.accepted);
+        REQUIRE(journal.pending);
+        REQUIRE(journal.pending->attempt == 1);
     }
     SECTION("two branches and three intervals including a shared endpoint") {
         const auto ok = run("");
@@ -803,6 +866,10 @@ TEST_CASE("Flutter visits predicted and corrected points in speed and coverage o
         REQUIRE(ok.error().code == Code::ResourceExceeded);
         REQUIRE(std::string_view(ok.error().operation.data()) == "flutter.point_limit");
         REQUIRE(visitor.seen == 5);
+        REQUIRE(journal.accepted);
+        REQUIRE(journal.accepted->attempt == 5);
+        REQUIRE(journal.accepted->speed == 8);
+        REQUIRE_FALSE(journal.pending);
     }
 }
 TEST_CASE("Flutter visits the upper endpoint only after two corrections on the same branch",
@@ -1197,7 +1264,7 @@ TEST_CASE("History diagonal follows both PG frames and each material ID in physi
     }
 }
 TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physical modes",
-          "[CS-02][J1-D07][SH-D03][N4-06]") {
+          "[CS-02][J1-D07][J1-D08][SH-D03][N4-06]") {
     namespace num = uvlas::numeric;
     const auto dir = std::filesystem::path(UVLAS_PLATE_INPUTS);
     const std::string label = "solve-flutter-scales-free-zero";
@@ -1219,6 +1286,7 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
     FlutterProgress progress;
     CaseHistory::Parent parent;
     FlutterTrack track{trace, {2, 100000}};
+    FlutterTrack isolated{trace, {2, 100000}};
     auto modes = [&](std::uint64_t speed) {
         auto input = flutter_point(label, 1, speed, progress);
         REQUIRE(input);
@@ -1242,7 +1310,7 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
         const auto& free = chart.data().free_columns;
         const auto& eq = chart.equations().data();
         std::vector<FlutterMode> result;
-        std::vector<num::CheckedRates> checks;
+        std::vector<uvlas::io::CheckedMode> checks;
         pair.requested.residual.scope = pair.requested.normalization.scope = 1;
         pair.diagonal.assign((*point)->order(), 1.);
         pair.eigenvalue.real.hi = 1.;
@@ -1275,7 +1343,11 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
             result.push_back(std::move(*mode));
             auto rated = num::with_rates(num::Result<num::PairCheck>(pair), search->step);
             REQUIRE(rated);
-            checks.push_back(std::move(*rated));
+            checks.push_back({std::move(rated->pair), std::move(rated->rates), {}});
+            checks.back().endpoint_loads.real.key = k;
+            checks.back().endpoint_loads.imag.key = k;
+            checks.back().endpoint_loads.real.mapping[1] = i + 1.;
+            checks.back().endpoint_loads.imag.solve[4] = i + 2.;
         }
         FlutterTrial trial{search->source.digest,
                            search->requirements.digest,
@@ -1287,7 +1359,7 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
                            speed};
         unsigned calls = 0;
         bool fail = false;
-        auto provide = [&](std::size_t i) -> num::Result<num::CheckedRates> {
+        auto provide = [&](std::size_t i) -> num::Result<uvlas::io::CheckedMode> {
             ++calls;
             if (fail && i == 1)
                 return std::unexpected(num::Failure(Code::PrecisionUnresolved, "test.second"));
@@ -1314,6 +1386,14 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
             REQUIRE(mismatch.error().code == Code::StaleGeneration);
             REQUIRE(track.points().size() == 1);
             --checks[0].pair.requested.residual.scope;
+            for (auto* load : {&checks[1].endpoint_loads.real, &checks[1].endpoint_loads.imag}) {
+                ++load->key.trial;
+                auto stale_load = track.append(*search, trial, **point, stamp, 2, provide);
+                REQUIRE_FALSE(stale_load);
+                REQUIRE(stale_load.error().code == Code::StaleGeneration);
+                REQUIRE(track.points().size() == 1);
+                --load->key.trial;
+            }
         } else {
             CaseHistory::Regularity unresolved{};
             unresolved.rank.kind = num::BranchKind::Unresolved;
@@ -1334,6 +1414,17 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
         if (!appended)
             FAIL(appended.error().operation.data()
                  << " code " << static_cast<int>(appended.error().code));
+        // A manufactured isolated oscillatory mode crosses the unit circle.
+        auto one = checks.at(2);
+        one.pair.eigenvalue = {{speed == 6 ? 0.5 : 1., 0}, {0.5, 0}};
+        auto rates = num::multiplier_rates(one.pair.eigenvalue, search->step);
+        REQUIRE(rates);
+        one.rates = *rates;
+        auto single = isolated.append(*search, trial, **point, stamp, 1,
+                                      [&](std::size_t) -> num::Result<CheckedMode> { return one; });
+        if (!single)
+            FAIL(single.error().operation.data()
+                 << " code " << static_cast<int>(single.error().code));
         auto duplicate = track.append(*search, trial, **point, stamp, 2, provide);
         REQUIRE_FALSE(duplicate);
         REQUIRE(duplicate.error().code == Code::StaleGeneration);
@@ -1365,7 +1456,48 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
     REQUIRE(last.roots.size() == 2);
     REQUIRE(last.angles == std::vector<num::AngleDecision>{num::AngleDecision::Within});
     REQUIRE(last.roots.front().rates.at_static_boundary);
+    REQUIRE(last.roots.front().endpoint_loads.real.mapping[1] == 1.);
+    REQUIRE(last.roots.front().endpoint_loads.imag.solve[4] == 2.);
     REQUIRE(last.roots.front().pair.vector.back().imag.hi == 1.);
+    constexpr FlutterQueueLimits qlim{65536, 4, 2};
+    auto qualify = [](const TrackedSpectrum& p, std::size_t j) -> num::Result<ModeQualification> {
+        REQUIRE(p.roots.at(j).endpoint_loads.real.key.generation == p.trial.attempt);
+        return ModeQualification{Rational(1, 10000), true};
+    };
+    unsigned links = 0;
+    auto confirm = [&](const TrackedSpectrum& l, std::size_t i, const TrackedSpectrum& r,
+                       std::size_t j) -> num::Result<bool> {
+        ++links;
+        return l.trial.attempt == r.trial.parent && i == 0 && j == 0;
+    };
+    auto clustered = track.scan(6, qlim, qualify, confirm);
+    REQUIRE(clustered);
+    REQUIRE(clustered->interrupted);
+    REQUIRE(clustered->intervals.empty());
+    REQUIRE(links == 0);
+    auto signed_scan = isolated.scan(6, qlim, qualify, confirm);
+    REQUIRE(signed_scan);
+    REQUIRE(links == 1);
+    REQUIRE(signed_scan->intervals.size() == 1);
+    REQUIRE(signed_scan->intervals.front().lower.speed == 6);
+    REQUIRE(signed_scan->intervals.front().upper.speed == 7);
+    auto unknown = isolated.scan(6, qlim, {}, confirm);
+    REQUIRE(unknown);
+    REQUIRE(unknown->intervals.empty());
+    auto unlinked = isolated.scan(6, qlim, qualify, {});
+    REQUIRE(unlinked);
+    REQUIRE(unlinked->intervals.empty());
+    auto nonseed = isolated.scan(7, qlim, qualify, confirm);
+    REQUIRE_FALSE(nonseed);
+    REQUIRE(nonseed.error().code == Code::InvalidInput);
+    auto exhausted = isolated.scan(6, {65536, 1, 2}, qualify, confirm);
+    REQUIRE_FALSE(exhausted);
+    REQUIRE(exhausted.error().code == Code::ResourceExceeded);
+    std::stop_source cancel_scan;
+    cancel_scan.request_stop();
+    auto cancelled = isolated.scan(6, qlim, qualify, confirm, cancel_scan.get_token());
+    REQUIRE_FALSE(cancelled);
+    REQUIRE(cancelled.error().code == Code::Cancelled);
     auto first = std::span(left_bank).first(2);
     auto second = std::span(right_bank).first(2);
     constexpr num::SearchLimits budget{2, 100000};
@@ -1414,8 +1546,9 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
     REQUIRE_FALSE(FlutterMode::match(first, second, *search, budget, trace.integer_bits));
 }
 FlutterExtraction::Owner native_point(const std::string& label,
-                                      uvlas::numeric::EigenStamp* stamp = nullptr) {
-    auto input = flutter_point(label);
+                                      uvlas::numeric::EigenStamp* stamp = nullptr,
+                                      const Rational& speed = 8) {
+    auto input = flutter_point(label, 1, speed);
     REQUIRE(input);
     const auto& data = input->plate().input().data();
     REQUIRE(data.window);
@@ -1435,6 +1568,55 @@ FlutterExtraction::Owner native_point(const std::string& label,
     if (!result)
         FAIL(result.error().operation.data() << " code " << static_cast<int>(result.error().code));
     return std::move(*result);
+}
+TEST_CASE("Native six metre per second physical residual audit",
+          "[.ritz-audit][CS-02][J1-D07][N4-07]") {
+    std::string label;
+    SECTION("baseline") {
+        label = "solve-flutter-extract";
+    }
+    SECTION("wider search") {
+        label = "solve-flutter-wide-search";
+    }
+    if (label.empty())
+        return;
+    auto point = native_point(label, nullptr, 6);
+    const auto batch = point->extract();
+    if (!batch)
+        FAIL(batch.error().cause.operation.data()
+             << " code " << static_cast<int>(batch.error().cause.code) << " actions "
+             << point->forward().used);
+    REQUIRE_FALSE(batch->candidates.empty());
+    for (std::size_t i = 0; i < batch->candidates.size(); ++i) {
+        std::optional<uvlas::numeric::ResidualCheck> diagnostic;
+        const auto candidate = point->check_right(*batch, i, 1, {}, &diagnostic);
+        CAPTURE(i, point->forward().used, batch->candidates[i].value);
+        if (!diagnostic) {
+            if (!candidate)
+                FAIL(candidate.error().operation.data()
+                     << " code " << static_cast<int>(candidate.error().code));
+            FAIL("Missing original residual");
+        }
+        const auto& r = *diagnostic;
+        std::ostringstream message;
+        message << std::scientific << std::setprecision(16) << "row " << r.row << " center "
+                << r.center << " radius " << r.radius << " envelope " << r.envelope << " budget "
+                << r.budget;
+        INFO(message.str());
+        REQUIRE(r.budget <= 1e-12);
+        REQUIRE(r.envelope >= r.center);
+        REQUIRE(r.envelope >= r.radius);
+        REQUIRE(r.row < 908);
+        if (candidate) {
+            REQUIRE(r.envelope <= r.budget);
+            REQUIRE(r.envelope == candidate->pair.residual_upper);
+            REQUIRE(candidate->rates.principal);
+        } else {
+            REQUIRE(candidate.error().code == Code::PrecisionUnresolved);
+            REQUIRE(candidate.error().component == static_cast<uvlas::numeric::Index>(r.row));
+            REQUIRE(r.envelope > r.budget);
+        }
+    }
 }
 TEST_CASE("Native physical recheck rejects a false mode after both bounded actions",
           "[.][CS-02][J1-D05][N4-07][N4-08]") {
@@ -1458,6 +1640,40 @@ TEST_CASE("Native physical recheck rejects a false mode after both bounded actio
     REQUIRE(check.error().code == Code::PrecisionUnresolved);
     REQUIRE(std::string_view(check.error().operation.data()) == "eigenpair.check");
     REQUIRE(point->forward().used == 2);
+}
+TEST_CASE("Retired history zero root retains both endpoint loads without another action",
+          "[.endpoint-load][CS-02][J1-D05][J1-D07][N4-07]") {
+    uvlas::numeric::EigenStamp stamp{};
+    auto point = native_point("solve-flutter-extract", &stamp);
+    uvlas::numeric::ArnoldiCandidates probe{};
+    probe.stamp = stamp;
+    auto& mode = probe.candidates.emplace_back();
+    mode.vector.resize(point->diagonal().size());
+    REQUIRE(mode.vector.size() == 908);
+    // The previous position of a retiring particle is never sampled.
+    // An exact null mode tests the success path without declaring a
+    // physical flutter mode or dividing endpoint observations by zero.
+    mode.vector.at(871) = 1.;
+    auto checked = point->check_right(probe, 0, 1);
+    if (!checked)
+        FAIL(checked.error().operation.data()
+             << " code " << static_cast<int>(checked.error().code));
+    REQUIRE(checked->rates.kind == uvlas::numeric::RootKind::Zero);
+    REQUIRE_FALSE(checked->rates.principal);
+    REQUIRE(checked->pair.actions == 2);
+    REQUIRE(point->forward().used == 2);
+    const uvlas::coupled::transfer::Key key{stamp.model, stamp.generation, 1, 5, stamp.trial};
+    point.reset();
+    for (auto* load : {&checked->endpoint_loads.real, &checked->endpoint_loads.imag}) {
+        REQUIRE(load->key == key);
+        for (unsigned j = 0; j < 6; ++j) {
+            const auto& value = load->local[j];
+            REQUIRE(abs(Rational(value.center.hi) + Rational(value.center.lo)) <=
+                    Rational(value.radius));
+            REQUIRE(load->mapping[j] >= 0);
+            REQUIRE(load->solve[j] >= 0);
+        }
+    }
 }
 TEST_CASE("Native flutter respects cancellation and action limits across calls",
           "[.][CS-02][J1-D05][N4-07][N4-08]") {
@@ -2141,6 +2357,7 @@ TEST_CASE("Two-panel Case original coefficients and mapping inputs",
         auto other = comparison.admit(live, verify.limits, t.model, copy);
         REQUIRE_FALSE(other);
         REQUIRE(other.error().code == Code::StaleGeneration);
+        std::optional<j1::EndpointLoad> positive;
         for (unsigned pass = 0; pass < 2; ++pass) {
             if (pass)
                 direction[material + 3 * 6 + 3].hi *= -1;
@@ -2150,6 +2367,46 @@ TEST_CASE("Two-panel Case original coefficients and mapping inputs",
                      << " code " << static_cast<int>(result.error().code) << " pass " << pass);
             REQUIRE(result->require_complete());
             REQUIRE(result->component_error.size() == 908);
+            REQUIRE(result->endpoint_load);
+            const auto& load = *result->endpoint_load;
+            REQUIRE(load.key == k);
+            for (unsigned a = 0; a < 3; ++a) {
+                REQUIRE(load.origin[a].hi == x.origin[a].hi);
+                REQUIRE(load.origin[a].lo == x.origin[a].lo);
+            }
+            auto component = [](const auto& v) {
+                const Rational scale =
+                    v.exponent >= 0 ? Rational(boost::multiprecision::cpp_int(1) << v.exponent)
+                                    : Rational(1, boost::multiprecision::cpp_int(1) << -v.exponent);
+                return std::pair{Rational((Rational(v.center.hi) + Rational(v.center.lo)) * scale),
+                                 Rational(Rational(v.radius) * scale)};
+            };
+            bool active_force = false, active_moment = false;
+            for (unsigned j = 0; j < 6; ++j) {
+                const auto [center, local] = component(load.local[j]);
+                const auto& flow = result->step.action.flow;
+                const auto measured = component(j < 3 ? flow.force[j] : flow.moment[j - 3]);
+                REQUIRE(center == measured.first);
+                REQUIRE(local == measured.second);
+                REQUIRE(load.mapping[j] >= 0);
+                REQUIRE(load.solve[j] >= 0);
+                const Rational total = local + Rational(load.mapping[j]) + Rational(load.solve[j]);
+                if (abs(center) > total)
+                    (j < 3 ? active_force : active_moment) = true;
+                if (positive) {
+                    const auto [opposite, gap] = component(positive->local[j]);
+                    REQUIRE(abs(opposite + center) <= gap + Rational(positive->mapping[j]) +
+                                                          Rational(positive->solve[j]) + total);
+                }
+                const auto value = center.convert_to<double>();
+                const auto radius = local.convert_to<double>();
+                CAPTURE(j, value, radius, load.mapping[j], load.solve[j]);
+                REQUIRE(total >= 0);
+            }
+            REQUIRE(active_force);
+            REQUIRE(active_moment);
+            if (!pass)
+                positive = load;
             const auto& err = result->component_error;
             const auto max_error = [&](std::size_t start, std::size_t n) {
                 double peak = 0;

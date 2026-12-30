@@ -102,11 +102,18 @@ class PhysicalHistory final : public numeric::PhysicalAction {
     CaseHistory& point_;
     const ExtractionWork& work_;
     const coupled::j1::HistoryVerification& comparison_;
+    mutable std::array<coupled::j1::EndpointLoad, 2> loads_{};
+    mutable std::size_t filled_{};
 
 public:
     PhysicalHistory(CaseHistory& point, const ExtractionWork& work,
                     const coupled::j1::HistoryVerification& comparison) noexcept
         : point_(point), work_(work), comparison_(comparison) {}
+    EndpointLoads finish() const {
+        if (filled_ != 2)
+            throw Code::PrecisionUnresolved;
+        return {loads_[0], loads_[1]};
+    }
     numeric::EigenStamp stamp() const noexcept override {
         return work_.stamp;
     }
@@ -128,15 +135,23 @@ public:
             return std::unexpected(Failure(Code::InvalidInput, "flutter.product"));
         if (auto complete = product->require_complete(); !complete)
             return std::unexpected(complete.error());
+        // check_eigenpair applies the restored real column, then the imaginary one.
+        if (!product->endpoint_load || filled_ >= loads_.size() ||
+            product->endpoint_load->key != point_.endpoint_key())
+            return std::unexpected(Failure(Code::StaleGeneration, "flutter.endpoint_load"));
+        loads_[filled_++] = *product->endpoint_load;
         for (std::size_t i = 0; i < y.size(); ++i)
             y[i] = {product->values[i], *product->component_error[i]};
         return {};
     }
 };
 } // namespace
-numeric::Result<numeric::CheckedRates>
+numeric::Result<CheckedMode>
 FlutterExtraction::check_right(const numeric::ArnoldiCandidates& batch, std::size_t index,
-                               std::uint64_t scope, const std::stop_token& stop) noexcept try {
+                               std::uint64_t scope, const std::stop_token& stop,
+                               std::optional<numeric::ResidualCheck>* residual) noexcept try {
+    if (residual)
+        residual->reset();
     if (busy_.test_and_set())
         throw Code::InvalidInput;
     Release release{busy_};
@@ -165,8 +180,8 @@ FlutterExtraction::check_right(const numeric::ArnoldiCandidates& batch, std::siz
     if (diagonal_.size() > remaining / pair_stride)
         throw Code::ResourceExceeded;
     const auto pair_bytes = diagonal_.size() * pair_stride;
-    const numeric::PairLimits limits{policy_.limits.order, pair_bytes,
-                                     work_.workspace.integer_bits};
+    const numeric::PairLimits limits{policy_.limits.order, pair_bytes, work_.workspace.integer_bits,
+                                     residual};
     if (!comparison_)
         comparison_.emplace(work_.stamp, point_->model(), point_->endpoint());
     const coupled::j1::HistoryVerification verification{
@@ -179,7 +194,9 @@ FlutterExtraction::check_right(const numeric::ArnoldiCandidates& batch, std::siz
     auto rated = numeric::with_rates(std::move(result), point_->model().plate.step, stop);
     if (auto clock = point_->execution(stop); !clock)
         return std::unexpected(clock.error());
-    return rated;
+    if (!rated)
+        return std::unexpected(rated.error());
+    return CheckedMode{std::move(rated->pair), std::move(rated->rates), op.finish()};
 } catch (Code code) {
     return std::unexpected(Failure(code, "flutter.check_right"));
 } catch (const std::bad_alloc&) {

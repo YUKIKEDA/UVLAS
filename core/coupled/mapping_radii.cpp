@@ -233,16 +233,21 @@ Radii evaluate(const Input& in, Work& work) {
             wind + field(edge * half) +
             (mapped(in.surface_velocity[i]) + mapped(in.surface_velocity[j])) * half;
         // Up to two traces per edge, half the load per endpoint.
-        const Q error = (rho * strength * relative * edge).mixed / (p == 1 ? 2 : 1);
-        out.vertex_force[i] += error;
-        out.vertex_force[j] += error;
+        const auto share = rho * strength * relative * edge * (p == 1 ? half : Envelope{1});
+        out.vertex_force[i] += share.mixed;
+        out.vertex_force[j] += share.mixed;
+        // The edge midpoint is the mean of its endpoints. Differentiate
+        // the moment arm as well as the load along the packing segment.
+        out.moment += (edge * share).mixed;
     }
     for (std::size_t j = 0; j < in.facets.size(); ++j) {
         work.charge();
         if (in.facets[j].bound) {
-            const Q error = (rho * areas[j] * Envelope{0, in.direction_rate}).mixed / 6;
-            for (auto id : in.facets[j].ids)
-                out.vertex_force[id] += error;
+            const auto share = rho * areas[j] * Envelope{0, in.direction_rate} * Envelope{Q(1, 6)};
+            for (auto id : in.facets[j].ids) {
+                out.vertex_force[id] += share.mixed;
+                out.moment += (points[id] * share).mixed;
+            }
         }
     }
     for (std::size_t i = n; i < points.size(); ++i)

@@ -274,6 +274,8 @@ Result<PairCheck> check_right_ritz(const PhysicalAction& op, const ArnoldiCandid
                                    std::size_t index, std::span<const double> diagonal,
                                    double multiplier, PairAccuracy accuracy, PairLimits limits,
                                    ActionQuota& quota, const std::stop_token& stop) noexcept try {
+    if (limits.residual)
+        limits.residual->reset();
     if (stop.stop_requested())
         throw Code::Cancelled;
     if (batch.stamp != op.stamp())

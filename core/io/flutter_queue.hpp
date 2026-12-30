@@ -69,6 +69,13 @@ class FlutterQueue final {
 public:
     [[nodiscard]] static numeric::Result<FlutterQueue>
     make(const FlutterSearch&, FlutterQueueLimits, const std::stop_token& = {}) noexcept;
+    // Replay only scheduling decisions. Cross-check every accepted point
+    // against the independent keys of the retained spectra and the saved
+    // next trial. Never call the equilibrium or eigensolver in replay.
+    [[nodiscard]] static numeric::Result<FlutterQueue>
+    restore(const FlutterSearch&, FlutterQueueLimits, std::span<const FlutterAttempt> journal,
+            std::span<const FlutterRange> saved, std::span<const FlutterTrial> spectra,
+            const std::optional<FlutterTrial>& pending, const std::stop_token& = {}) noexcept;
     // An empty queue can still contain stopped ranges. Inspect ranges()
     // before reporting any covered domain. Neither method runs a solver.
     [[nodiscard]] numeric::Result<std::optional<FlutterTrial>>

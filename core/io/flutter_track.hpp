@@ -1,4 +1,6 @@
 #pragma once
+#include "io/critical_intervals.hpp"
+#include "io/flutter_extraction.hpp"
 #include "io/flutter_mode.hpp"
 #include "io/flutter_queue.hpp"
 #include "numeric/multiplier_rates.hpp"
@@ -11,11 +13,15 @@ namespace uvlas::io {
 // displacement matches, never a unique physical mode ID or stability.
 struct TrackedSpectrum {
     FlutterTrial trial;
-    std::vector<numeric::CheckedRates> roots;
+    std::vector<CheckedMode> roots;
     std::vector<FlutterMode> modes;
     std::vector<numeric::RootGroup> from_parent;
     std::vector<numeric::AngleDecision> angles; // same ordering as from_parent
     std::optional<CaseHistory::Regularity> regularity;
+};
+struct ModeQualification {
+    std::optional<Rational> uncertainty;
+    bool eligible{};
 };
 class FlutterTrack final {
     std::list<TrackedSpectrum> points_;
@@ -24,7 +30,16 @@ class FlutterTrack final {
     numeric::SearchLimits matching_;
 
 public:
-    using Check = std::function<numeric::Result<numeric::CheckedRates>(std::size_t)>;
+    // Callbacks inspect the actual checked roots. They cannot replace rates,
+    // parentage, MAC groups or angles. Missing evidence never proves a sign.
+    using Qualify =
+        std::function<numeric::Result<ModeQualification>(const TrackedSpectrum&, std::size_t)>;
+    using Confirm = std::function<numeric::Result<bool>(const TrackedSpectrum&, std::size_t,
+                                                        const TrackedSpectrum&, std::size_t)>;
+    [[nodiscard]] numeric::Result<CriticalScan> scan(std::uint64_t seed, FlutterQueueLimits,
+                                                     const Qualify&, const Confirm&,
+                                                     const std::stop_token& = {}) const noexcept;
+    using Check = std::function<numeric::Result<CheckedMode>(std::size_t)>;
     FlutterTrack(structure::PgTraceLimits cap, numeric::SearchLimits matching) noexcept
         : cap_(cap), matching_(matching) {}
     [[nodiscard]] const auto& points() const& noexcept {

@@ -171,6 +171,103 @@ TEST_CASE("Flutter queue advances only by corrected same-branch steps", "[CS-02]
         REQUIRE(next);
         REQUIRE_FALSE(next->has_value());
     };
+    auto all_cuts = [&](const FlutterQueue& original) {
+        const auto journal = original.journal();
+        auto running = FlutterQueue::make(*search, allowed);
+        REQUIRE(running);
+        std::vector<FlutterTrial> spectra;
+        for (std::size_t n = 0; n <= journal.size(); ++n) {
+            CAPTURE(n);
+            const std::optional<FlutterTrial> pending =
+                n < journal.size() ? std::optional{journal[n].trial} : std::nullopt;
+            auto restored = FlutterQueue::restore(*search, allowed, journal.first(n),
+                                                  running->ranges(), spectra, pending);
+            REQUIRE(restored);
+            REQUIRE(restored->journal().size() == n);
+            for (const auto& entry : journal.subspan(n)) {
+                auto trial = restored->next();
+                REQUIRE(trial);
+                REQUIRE(*trial == entry.trial);
+                REQUIRE(restored->submit(entry.trial, entry.report));
+            }
+            done(*restored);
+            REQUIRE(restored->journal().size() == journal.size());
+            REQUIRE(restored->ranges().size() == original.ranges().size());
+            for (std::size_t i = 0; i < original.ranges().size(); ++i) {
+                const auto& a = original.ranges()[i];
+                const auto& b = restored->ranges()[i];
+                REQUIRE(a.branch == b.branch);
+                REQUIRE(a.parent == b.parent);
+                REQUIRE(a.accepted == b.accepted);
+                REQUIRE(a.state == b.state);
+            }
+            if (n < journal.size())
+                REQUIRE(running->submit(journal[n].trial, journal[n].report));
+            if (n < journal.size() &&
+                (journal[n].report == R::Seed || journal[n].report == R::Corrected))
+                spectra.push_back(journal[n].trial);
+        }
+    };
+    SECTION("queue replay rejects a missing or stale spectrum and a changed next trial") {
+        auto q = FlutterQueue::make(*search, allowed);
+        REQUIRE(q);
+        run(*q, 2, 6, R::Seed);
+        run(*q, 1, 6, R::Seed);
+        const auto pending = q->next();
+        REQUIRE(pending);
+        REQUIRE(*pending);
+        std::vector keys{q->journal()[0].trial, q->journal()[1].trial};
+        auto restore = [&] {
+            return FlutterQueue::restore(*search, allowed, q->journal(), q->ranges(), keys,
+                                         *pending);
+        };
+        REQUIRE(restore());
+        std::vector ranges(q->ranges().begin(), q->ranges().end());
+        ranges.back().state = S::Rejected;
+        REQUIRE_FALSE(
+            FlutterQueue::restore(*search, allowed, q->journal(), ranges, keys, *pending));
+        ranges.pop_back();
+        REQUIRE_FALSE(
+            FlutterQueue::restore(*search, allowed, q->journal(), ranges, keys, *pending));
+        std::swap(keys.front(), keys.back());
+        auto swapped = restore();
+        REQUIRE_FALSE(swapped);
+        REQUIRE(swapped.error().code == Code::CheckpointCorrupt);
+        std::swap(keys.front(), keys.back());
+        keys.front().requirements[0] ^= 1;
+        auto stale = restore();
+        REQUIRE_FALSE(stale);
+        REQUIRE(stale.error().code == Code::CheckpointIncompatible);
+        keys.front().requirements[0] ^= 1;
+        auto wrong = *pending;
+        wrong->speed += Rational(1, boost::multiprecision::cpp_int(1) << 80);
+        REQUIRE_FALSE(
+            FlutterQueue::restore(*search, allowed, q->journal(), q->ranges(), keys, wrong));
+        REQUIRE_FALSE(FlutterQueue::restore(*search, allowed, q->journal(), q->ranges(), keys, {}));
+        auto short_log = q->journal().first(1);
+        REQUIRE_FALSE(
+            FlutterQueue::restore(*search, allowed, short_log, q->ranges(), keys, keys.back()));
+        std::vector log(q->journal().begin(), q->journal().end());
+        log[1].report = R::Corrected;
+        REQUIRE_FALSE(FlutterQueue::restore(*search, allowed, log, q->ranges(), keys, *pending));
+        log[1] = log[0];
+        REQUIRE_FALSE(FlutterQueue::restore(*search, allowed, log, q->ranges(), keys, *pending));
+        auto tiny =
+            FlutterQueue::restore(*search, {256, 32, 1}, q->journal(), q->ranges(), keys, *pending);
+        REQUIRE_FALSE(tiny);
+        REQUIRE(tiny.error().code == Code::ResourceExceeded);
+        std::stop_source cancel;
+        cancel.request_stop();
+        auto halted = FlutterQueue::restore(*search, allowed, q->journal(), q->ranges(), keys,
+                                            *pending, cancel.get_token());
+        REQUIRE_FALSE(halted);
+        REQUIRE(halted.error().code == Code::Cancelled);
+        keys.pop_back();
+        REQUIRE_FALSE(restore());
+        const auto unchanged = q->next();
+        REQUIRE(unchanged);
+        REQUIRE(*unchanged == *pending);
+    }
     SECTION(
         "overlap is a union, equal speeds remain separate across branches, global cap applies") {
         const auto size = search->intervals.size();
@@ -186,6 +283,7 @@ TEST_CASE("Flutter queue advances only by corrected same-branch steps", "[CS-02]
         run(*q, 1, 7, R::Corrected);
         run(*q, 2, 8, R::Corrected);
         done(*q);
+        all_cuts(*q);
         REQUIRE(q->journal().size() == 5);
         REQUIRE(q->ranges()[0].lower() == 8);
         REQUIRE(q->ranges()[1].lower() == 7);
@@ -312,6 +410,7 @@ TEST_CASE("Flutter queue advances only by corrected same-branch steps", "[CS-02]
             run(*q, 1, 7, R::Reduce);
             run(*q, 1, Rational(13, 2), R::Reduce);
             done(*q);
+            all_cuts(*q);
             REQUIRE(q->ranges()[0].state == S::RetryLimit);
             REQUIRE(q->ranges()[0].parent == 1);
             REQUIRE(q->journal().back().trial.parent == 1);
@@ -329,6 +428,7 @@ TEST_CASE("Flutter queue advances only by corrected same-branch steps", "[CS-02]
         run(*q, 1, Rational(13, 2), R::Corrected);
         run(*q, 1, 7, R::Corrected);
         done(*q);
+        all_cuts(*q);
         REQUIRE(q->journal()[2].trial.parent == 1);
         REQUIRE(q->journal()[3].trial.parent == 3);
         REQUIRE(q->ranges()[0].state == S::ReachedUpper);

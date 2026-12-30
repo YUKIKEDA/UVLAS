@@ -64,6 +64,7 @@ TEST_CASE("PG changes at a single station only affect its normal equation", "[J1
     std::stop_source stop;
     stop.request_stop();
     reject(Code::Cancelled, cap, stop.get_token());
+    REQUIRE(out->moment == 0);
     s.velocity.direction_gap = 0;
     x.stationary = true;
     x.wind_direction = 1;
@@ -121,6 +122,18 @@ TEST_CASE("PG changes at a single station only affect its normal equation", "[J1
     REQUIRE(out->normal_speed.at(0) == 0);
     REQUIRE(out->material_speed == std::vector<Q>(4));
     REQUIRE(out->vertex_force.at(0) > 0);
+    REQUIRE(out->moment > 0);
+    // Translate both bound triangles by dx. At unit density and unit
+    // circulation rate the exact moment changes by area*dx about y.
+    x.strength = 0;
+    for (unsigned i = 0; i < 4; ++i)
+        data.points[i].gap = low;
+    auto translated = propagate(x, cap);
+    REQUIRE(translated);
+    REQUIRE(translated->moment >= low / 2);
+    for (unsigned i = 0; i < 4; ++i)
+        data.points[i].gap = 0;
+    x.strength = 1;
     data.points[0].gap = -low;
     reject(Code::InvalidInput);
     data.points[0].gap = 0;

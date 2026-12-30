@@ -102,7 +102,8 @@ Q lower(const Q& center, double radius) {
     return a > 0 ? a : Q(0);
 }
 struct Bounds {
-    Q maximum{};
+    Q maximum{}, center{}, radius{};
+    std::size_t row{};
     std::optional<double> beta;
     // Exact arithmetic over both input words and the returned image
     // eliminates aggregation roundoff. The action uncertainty remains.
@@ -116,7 +117,13 @@ struct Bounds {
         const Q u = product(l, x) - product(m, y), v = product(l, y) + product(m, x);
         const Q numerator2 = norm2(abs(a - u) + Q(real.error), abs(b - v) + Q(imag.error));
         const Q scaled = numerator2 * square(row_scale(p.side, p.diagonal[i]) / Q(p.multiplier));
-        maximum = std::max(maximum, scaled);
+        if (scaled > maximum) {
+            maximum = scaled;
+            row = i;
+            const Q weight = square(row_scale(p.side, p.diagonal[i]) / Q(p.multiplier));
+            center = norm2(a - u, b - v) * weight;
+            radius = norm2(Q(real.error), Q(imag.error)) * weight;
+        }
         if (!accuracy.backward || numerator2 == 0)
             return;
         // In beta the common physical row and eigenvalue scales cancel.
@@ -137,6 +144,8 @@ struct Bounds {
 Result<PairCheck> check_eigenpair(const PhysicalAction& op, const PhysicalPair& p,
                                   PairAccuracy accuracy, PairLimits limits, ActionQuota& quota,
                                   const std::stop_token& stop) noexcept try {
+    if (limits.residual)
+        limits.residual->reset();
     const auto n = p.vector.size();
     auto inspect = [&] {
         if (stop.stop_requested())
@@ -215,6 +224,23 @@ Result<PairCheck> check_eigenpair(const PhysicalAction& op, const PhysicalPair& 
     for (std::size_t i = 0; i < n; ++i) {
         inspect();
         bounds.add(result, accuracy, i, real[i], imag[i]);
+    }
+    if (limits.residual) {
+        const auto enclose = [&](const Q& squared) {
+            return upper(std::numeric_limits<double>::max(),
+                         [&](const Q& t) { return squared <= square(t) * norm.peak; });
+        };
+        const ResidualCheck report{bounds.row, enclose(bounds.center), enclose(bounds.radius),
+                                   enclose(bounds.maximum), accuracy.residual.budget};
+        inspect();
+        *limits.residual = report;
+    }
+    if (bounds.maximum > square(Q(accuracy.residual.budget)) * norm.peak) {
+        Failure failure(Code::PrecisionUnresolved, "eigenpair.check");
+        failure.id = PhysicalId{accuracy.residual.observation};
+        if (std::in_range<Index>(bounds.row))
+            failure.component = static_cast<Index>(bounds.row);
+        throw failure;
     }
     result.residual_upper = upper(accuracy.residual.budget, [&](const Q& t) {
         return bounds.maximum <= square(t) * norm.peak;
