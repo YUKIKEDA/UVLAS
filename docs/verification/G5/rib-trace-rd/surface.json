@@ -1,0 +1,26 @@
+[
+  {
+    "prime": 65519,
+    "web": false,
+    "middle": 417,
+    "offset": 570
+  },
+  {
+    "prime": 65519,
+    "web": true,
+    "middle": 417,
+    "offset": 570
+  },
+  {
+    "prime": 8191,
+    "web": false,
+    "middle": 417,
+    "offset": 570
+  },
+  {
+    "prime": 8191,
+    "web": true,
+    "middle": 417,
+    "offset": 570
+  }
+]
