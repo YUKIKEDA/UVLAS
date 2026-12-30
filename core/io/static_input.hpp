@@ -63,6 +63,7 @@ class ReferenceInput;
 // A transient Case owns its equilibrium inputs and SI-converted initial fields.
 // This adapter admits only the first fixed interval, without a restart.
 class PrescribedInput final {
+    friend class CaseHistory;
     friend class static_detail::Preparation;
     StaticInput equilibrium_;
     InitialInterval interval_;

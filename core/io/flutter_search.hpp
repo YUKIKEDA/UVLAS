@@ -34,4 +34,10 @@ read_flutter_search(const FieldCatalog&, const InputDocument&, const StaticPlate
 [[nodiscard]] numeric::Result<FlutterSearch>
 prepare_flutter_search(const CheckedCase&, const std::filesystem::path&, const StaticFileLimits&,
                        const std::stop_token& = {}) noexcept;
+// One explicit reference-seeded point inside the Case search domain.
+// This alone says nothing about continuation or a branch's coverage.
+[[nodiscard]] numeric::Result<StaticInput>
+prepare_flutter_point(const CheckedCase&, const std::filesystem::path&, const StaticFileLimits&,
+                      std::uint64_t branch, const Rational& speed,
+                      const std::stop_token& = {}) noexcept;
 } // namespace uvlas::io

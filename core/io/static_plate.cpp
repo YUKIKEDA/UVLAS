@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace uvlas::io::plate_detail {
 using namespace external_detail;
@@ -357,17 +358,40 @@ class Reader {
         certify(node, x, Rational(hi) + Rational(lo));
         return {hi, lo};
     }
-    void flow(NodeView root, InitialInterval* transient) {
+    NodeView select_branch(NodeView analysis, std::optional<U> selected) {
+        if (!selected)
+            return field(analysis, "branch");
+        for (auto branch = field(analysis, "branches").first(); branch; branch = branch->next()) {
+            if (identifier(here(*branch), "id") == *selected)
+                return *branch;
+        }
+        throw numeric::Failure(Code::InvalidInput, "flutter.branch");
+    }
+    void closed_window(NodeView analysis, NodeView retention) {
+        expect(retention, "closed_window");
+        auto h = value(analysis, "step"), duration = value(retention, "duration"),
+             distance = value(retention, "distance"), error = value(retention, "error_budget");
+        check(h > 0 && duration > 0 && distance > 0 && error > 0);
+        const Rational n = duration / h;
+        if (denominator(n) != 1)
+            throw numeric::Failure(Code::Unsupported, "flutter.fractional_window");
+        admit(n <= std::numeric_limits<unsigned>::max());
+        out_.window.emplace(FlutterWindow{std::move(h), std::move(duration), std::move(distance),
+                                          std::move(error), n.convert_to<unsigned>()});
+    }
+    void flow(NodeView root, InitialInterval* transient, std::optional<U> selected) {
         auto analysis = field(root, "analysis");
-        expect(analysis, transient ? "transient" : "static");
+        check(!transient || !selected);
+        expect(analysis, selected ? "flutter" : transient ? "transient" : "static");
         supported(tag(analysis, "physics") == "coupled" && !root.find("restart"));
         if (!transient)
             check(!root.find("initial"));
         empty(analysis, "loads");
-        auto branch = field(analysis, "branch");
+        auto branch = select_branch(analysis, selected);
         out_.branch = identifier(branch, "id");
         expect(field(branch, "seed"), "reference");
-        expect(field(branch, "continuation"), "fixed");
+        if (!selected)
+            expect(field(branch, "continuation"), "fixed");
         if (transient) {
             const auto initial = field(root, "initial");
             expect(initial, "equilibrium");
@@ -383,7 +407,7 @@ class Reader {
             const Rational steps = transient->end / transient->step;
             check(denominator(steps) == 1);
             transient->maximum_steps = index(field(field(root, "resources"), "maximum_steps"));
-        } else {
+        } else if (!selected) {
             auto speed = field(analysis, "speed");
             expect(speed, "value");
             out_.speed = value(speed, "value");
@@ -391,7 +415,10 @@ class Reader {
         }
         auto wake = field(analysis, "wake");
         expect(wake, "active");
-        expect(field(wake, "retention"), "all");
+        if (selected)
+            closed_window(analysis, field(wake, "retention"));
+        else
+            expect(field(wake, "retention"), "all");
         auto convection = field(wake, "convection");
         out_.free_transport = tag(here(convection)) == "free";
         if (out_.free_transport) {
@@ -410,6 +437,8 @@ class Reader {
         expect(capacity, "limited");
         out_.wake_capacity = index(field(capacity, "maximum_rows"));
         check(out_.wake_capacity > 0);
+        if (out_.window)
+            admit(out_.window->intervals <= out_.wake_capacity);
         auto flow = field(root, "flow");
         expect(flow, "known");
         empty(flow, "events");
@@ -524,13 +553,14 @@ public:
         return {take(prepare_static_plate(std::move(result_), basis, stop_)), std::move(world),
                 std::move(local), id, boundary};
     }
-    StaticPlate run(const InputDocument& request, InitialInterval* transient) {
+    StaticPlate run(const InputDocument& request, InitialInterval* transient,
+                    std::optional<U> selected) {
         convert(request);
         auto root = schema_detail::ExternalAccess::root(catalog_);
         auto model = field(root, "model");
         solid(model);
         surface(only(model, "aero_surfaces"));
-        flow(root, transient);
+        flow(root, transient, selected);
         step();
         return std::move(result_);
     }
@@ -559,10 +589,11 @@ prepare_traction_plate(const CheckedCase& source, const InputDocument& request,
 numeric::Result<StaticPlate>
 read_static_plate(const FieldCatalog& catalog, const InputDocument& request,
                   StaticPlateLimits limits, DocumentBudget& budget, std::stop_token stop,
-                  std::optional<StaticPlateIssue>& issue, InitialInterval* transient) noexcept try {
+                  std::optional<StaticPlateIssue>& issue, InitialInterval* transient,
+                  std::optional<std::uint64_t> selected) noexcept try {
     InitialInterval interval{};
     auto value = plate_detail::Reader(catalog, limits, budget, stop, issue.emplace())
-                     .run(request, transient ? &interval : nullptr);
+                     .run(request, transient ? &interval : nullptr, selected);
     if (transient)
         *transient = std::move(interval);
     issue.reset();

@@ -10,7 +10,7 @@ namespace uvlas::io {
 // The PG trial and endpoint contain borrowed views. Keep both their
 // owners and the reusable equilibrium at stable addresses.
 class CaseHistory final {
-    std::unique_ptr<const PrescribedInput> source_;
+    std::unique_ptr<const StaticInput> source_;
     coupled::j1::TransientModel model_;
     coupled::j1::TransientControls controls_;
     structure::PgValues velocity_, load_;
@@ -19,9 +19,14 @@ class CaseHistory final {
     numeric::ExecutionBudget clock_;
     coupled::j1::FixedAgeWorkspace workspace_;
     std::size_t order_;
-    CaseHistory(std::unique_ptr<const PrescribedInput>, coupled::j1::TransientModel,
+    CaseHistory(std::unique_ptr<const StaticInput>, coupled::j1::TransientModel,
                 coupled::j1::TransientControls, coupled::j1::TransientParent::Owner,
                 const coupled::j1::Conditions&, numeric::ExecutionBudget&&, std::size_t);
+
+    static numeric::Result<std::unique_ptr<CaseHistory>>
+    prepare_equilibrium(StaticInput&&, const Rational* transient_step, coupled::transfer::Key,
+                        const StaticRunLimits&, const coupled::j1::TransientControls&,
+                        const std::stop_token&) noexcept;
 
 public:
     using Owner = std::unique_ptr<CaseHistory>;
@@ -32,6 +37,11 @@ public:
                                                         const StaticRunLimits&,
                                                         const coupled::j1::TransientControls&,
                                                         const std::stop_token& = {}) noexcept;
+    // A native flutter Case fixes both h and the physical time window.
+    // The requested strip count must agree with that window exactly.
+    [[nodiscard]] static numeric::Result<Owner>
+    prepare_flutter(StaticInput&&, coupled::transfer::Key, const StaticRunLimits&,
+                    const coupled::j1::TransientControls&, const std::stop_token& = {}) noexcept;
     [[nodiscard]] std::size_t order() const noexcept {
         return order_;
     }
