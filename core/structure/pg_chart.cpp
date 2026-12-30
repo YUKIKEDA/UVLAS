@@ -280,42 +280,129 @@ numeric::Result<PgValues> PgSparseChart::lift(PgChartInput r, PgChartInput rhs,
         return solve(equations_.data(), data_, Mode::Supplied, &r, &rhs, work);
     });
 }
+namespace {
+// Accumulate a sparse column in the same row order as add(). Reduction
+// can wait until the next pivot consumes the sum or an unreduced pair
+// touches the width limit. In either case the exact reduced numerator
+// and denominator determine whether the original bit budget is met.
+class TransposeSum {
+    using Integer = boost::multiprecision::cpp_int;
+    Integer num_{}, den_{1};
+    bool exceeds(Size limit) const {
+        return boost::multiprecision::msb(den_) >= limit ||
+               (num_ && boost::multiprecision::msb(abs(num_)) >= limit);
+    }
+
+public:
+    void set(const Q& q) {
+        num_ = numerator(q);
+        den_ = denominator(q);
+    }
+    void add_product(const Q& x, const Q& weight, Work& work) {
+        work.charge();
+        if (!x || !weight)
+            return;
+        const Integer a = numerator(x) * numerator(weight);
+        const Integer b = denominator(x) * denominator(weight);
+        if (!num_) {
+            num_ = a;
+            den_ = b;
+        } else if (den_ == b) {
+            num_ += a;
+        } else if (den_ % b == 0) {
+            num_ += a * (den_ / b);
+        } else {
+            const Integer common = boost::multiprecision::gcd(den_, b);
+            const Integer factor = b / common;
+            num_ *= factor;
+            num_ += a * (den_ / common);
+            den_ *= factor;
+        }
+        if (exceeds(work.cap.integer_bits)) {
+            set(value());
+            if (exceeds(work.cap.integer_bits))
+                throw Code::ResourceExceeded;
+        }
+    }
+    Q value() const {
+        return Q(num_, den_);
+    }
+};
+using TransposeRow = std::array<TransposeSum, 3>;
+static_assert(sizeof(TransposeRow) <= sizeof(PgTriple));
+inline void accumulate(TransposeRow& row, const PgTriple& x, const Q& weight, Work& work) {
+    work.check(weight);
+    for (unsigned i = 0; i < 3; ++i)
+        row[i].add_product(x[i], weight, work);
+}
+inline PgTriple reduce(const TransposeRow& row) {
+    return {row[0].value(), row[1].value(), row[2].value()};
+}
+
+PgDual dual_load(const PgGlobalData& g, const PgChartData& d, PgChartInput f, PgTraceLimits limits,
+                 const std::stop_token& stop, PgValues* support) {
+    Work work{limits, stop};
+    check(g, work);
+    validate(f, d.id, g.columns, work);
+    storage<PgTriple>(work, g.columns, 3);
+    storage<PgTriple>(work, d.free_columns.size(), 3);
+    storage<PgTriple>(work, g.original.size(), 3);
+    std::vector<TransposeRow> residual(g.columns);
+    for (std::size_t i = 0; i < g.columns; ++i)
+        for (unsigned k = 0; k < 3; ++k)
+            residual[i][k].set(f.values[i][k]);
+    PgDual out;
+    out.lambda.resize(g.original.size());
+    out.free_force.reserve(d.free_columns.size());
+    for (const auto& p : d.pivots) {
+        auto& x = out.lambda[p.original];
+        for (unsigned k = 0; k < 3; ++k) {
+            x[k] = residual[p.column][k].value() / p.upper[p.diagonal].weight;
+            work.check(x[k]);
+        }
+        for (const auto& t : p.upper)
+            if (t.column != p.column)
+                accumulate(residual[t.column], x, -t.weight, work);
+    }
+    for (const auto j : d.free_columns) {
+        work.charge();
+        out.free_force.push_back(reduce(residual[j]));
+    }
+    for (auto j = d.pivots.size(); j-- > 0;) {
+        const auto& p = d.pivots[j];
+        for (const auto& t : p.lower)
+            add(out.lambda[d.pivots[t.column].original], out.lambda[p.original], -t.weight, work);
+    }
+    work.charge(0);
+    if (support) {
+        // Every pivot and every free column has now been consumed.
+        // Reuse the same column storage for the original constraint
+        // transpose, independent of how the chart was factorized.
+        Work replay{limits, stop};
+        check(g, replay);
+        validate({g.id, out.lambda}, g.id, g.original.size(), replay);
+        storage<PgTriple>(replay, g.columns, 3);
+        std::ranges::fill(residual, TransposeRow{});
+        for (std::size_t i = 0; i < out.lambda.size(); ++i)
+            for (const auto& term : g.entries(i))
+                accumulate(residual[term.column], out.lambda[i], term.weight, replay);
+        support->reserve(g.columns);
+        for (const auto& row : residual)
+            support->push_back(reduce(row));
+        replay.charge(0);
+    }
+    return out;
+}
+} // namespace
 numeric::Result<PgDual> PgSparseChart::transpose(PgChartInput f, PgTraceLimits limits,
                                                  const std::stop_token& stop) const noexcept {
+    return attempt([&] { return dual_load(equations_.data(), data_, f, limits, stop, nullptr); });
+}
+numeric::Result<PgReactions> PgSparseChart::reactions(PgChartInput f, PgTraceLimits limits,
+                                                      const std::stop_token& stop) const noexcept {
     return attempt([&] {
-        Work work{limits, stop};
-        const auto& g = equations_.data();
-        const auto& d = data_;
-        check(g, work);
-        validate(f, d.id, g.columns, work);
-        storage<PgTriple>(work, g.columns, 3);
-        storage<PgTriple>(work, d.free_columns.size(), 3);
-        storage<PgTriple>(work, g.original.size(), 3);
-        PgValues residual(f.values.begin(), f.values.end());
-        PgDual out;
-        out.lambda.resize(g.original.size());
-        out.free_force.reserve(d.free_columns.size());
-        for (const auto& p : d.pivots) {
-            auto& x = out.lambda[p.original];
-            for (unsigned k = 0; k < 3; ++k) {
-                x[k] = residual[p.column][k] / p.upper[p.diagonal].weight;
-                work.check(x[k]);
-            }
-            for (const auto& t : p.upper)
-                if (t.column != p.column)
-                    add(residual[t.column], x, -t.weight, work);
-        }
-        for (const auto j : d.free_columns) {
-            work.charge();
-            out.free_force.push_back(std::move(residual[j]));
-        }
-        for (auto j = d.pivots.size(); j-- > 0;) {
-            const auto& p = d.pivots[j];
-            for (const auto& t : p.lower)
-                add(out.lambda[d.pivots[t.column].original], out.lambda[p.original], -t.weight,
-                    work);
-        }
-        work.charge(0);
+        PgReactions out;
+        out.dual = dual_load(equations_.data(), data_, f, limits, stop, &out.support);
         return out;
     });
 }
