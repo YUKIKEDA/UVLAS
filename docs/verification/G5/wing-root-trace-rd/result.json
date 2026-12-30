@@ -1,0 +1,37 @@
+{
+  "modular": {
+    "prime": 65003,
+    "width": 4636,
+    "irreducible": 3,
+    "non_square": [
+      50248,
+      4,
+      52083
+    ],
+    "points": 160
+  },
+  "interior": {
+    "volume": 42,
+    "pg_upper": 37,
+    "pg_plus_span_powers": 37,
+    "lower": {
+      "pg": 37,
+      "z": 28,
+      "combined": 61
+    }
+  },
+  "global": {
+    "volume": 48,
+    "pg_upper": 43,
+    "pg_plus_span_powers": 43,
+    "lower": {
+      "pg": 43,
+      "z": 28,
+      "combined": 67
+    }
+  },
+  "first_strip_internal_remaining": 209,
+  "boundary_remaining": 462,
+  "pg_remaining": 13083,
+  "with_auxiliary_and_beam": 50691
+}
