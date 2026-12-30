@@ -1,0 +1,26 @@
+[
+  {
+    "id": "G5-spar-lift-protocol.md",
+    "sha256": "4a7b933012a8b700a45770f70c32684c24ae3fd3ae125336f4d5ed5faade5c30"
+  },
+  {
+    "id": "G5-spar-lift-lift.py",
+    "sha256": "622361063bd3686e5d6cd01fddc58de288b984e2f4c0045afe9608923f3bd4df"
+  },
+  {
+    "id": "G5-spar-lift-result-v1.json",
+    "sha256": "6dd5f86553d217508c008b421c120ab14d82c33915b7d7201f20a7dc84bd70af"
+  },
+  {
+    "id": "G5-spar-lift-diagnostic-plan.md",
+    "sha256": "5d5d1c82abf893bc2ca1411ee8acb03e3e8501613f207d67ae35b04c0d82c962"
+  },
+  {
+    "id": "G5-spar-lift-diagnose.py",
+    "sha256": "9150831238393107ad8037b3eaccd9d9544fa8bcbbcee87e067aa87ea8ba7f97"
+  },
+  {
+    "id": "G5-spar-lift-result-v2.json",
+    "sha256": "40165c5187255b044e20e56e9b9364963934f58a8c1539870309c4cdf379c22d"
+  }
+]
