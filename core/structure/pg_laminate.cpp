@@ -1,5 +1,7 @@
 #include "structure/pg_laminate.hpp"
 
+#include "structure/pg_laminate_orientation.hpp"
+
 #include <new>
 #include <stdexcept>
 #include <type_traits>
@@ -78,6 +80,8 @@ numeric::Result<Action> integrate_laminate(const PgTransform& transform, const P
         }
         out.stress.push_back(std::move(local->stress.front()));
     }
+    detail::certify_orientation(transform, frame.length, p, state.position, limits.orientation,
+                                stop);
     return out;
 } catch (const Failure& f) {
     return std::unexpected(f);

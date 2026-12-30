@@ -9,7 +9,10 @@ using namespace uvlas::structure::shell;
 using Q = Rational;
 using S = Scalar;
 using uvlas::numeric::Code;
-constexpr LaminateLimits limits{{2'000'000'000, 8192}, 100'000'000, {10'000'000, 10'000'000}};
+constexpr LaminateLimits limits{{2'000'000'000, 8192},
+                                100'000'000,
+                                {10'000'000, 10'000'000},
+                                {100'000'000, 10'000'000, 8192, 512}};
 
 constexpr double stretch = 1.125;
 struct Panel {
@@ -334,5 +337,97 @@ TEST_CASE("A physical PG Gram transform preserves the full curved laminate actio
     compare_dual(t, target->force, result->force);
     compare_dual(t, target->tangent, result->tangent);
     compare_dual(t, target->mass, result->mass);
+}
+
+// The n=1 position functions are tensor quadratic Bernstein polynomials.
+// Supply an exact chart map through the full raw dictionary. The fixed
+// synthetic inverse transform has diagonal 2 and one entry (0,1)=1.
+void folded_chart(Panel& m, bool positive, int quadratic = 0) {
+    const auto& b = m.transform.basis();
+    std::vector<PgTriple> raw(m.x.size());
+    for (std::size_t i = 0; i < b.source.size(); ++i) {
+        const auto& col = b.source[i];
+        PgTriple coeff{};
+        if (col.kind == PgKind::Position) {
+            const auto a = col.index / 3;
+            const Q s(a, 2), t(col.index % 3, 2);
+            if (quadratic != 0)
+                coeff = {s, t, 0};
+            else {
+                coeff[0] = s - (a == 2 ? Q(5, 2) : Q(0)) + (positive ? t : Q(0));
+                coeff[1] = positive ? Q(t - 5 * s * t - s) : Q(t - 3 * s * t);
+            }
+        } else if (col.kind == PgKind::Director)
+            coeff[2] = 1;
+        else if (col.kind == PgKind::Quadratic)
+            coeff[2] = quadratic;
+        else
+            continue;
+        for (const auto& term : b.coordinates.at(33 + i))
+            for (unsigned j = 0; j < 3; ++j)
+                raw.at(term.column)[j] += term.weight * coeff[j];
+    }
+    for (std::size_t i = 0; i < raw.size(); ++i)
+        for (unsigned j = 0; j < 3; ++j) {
+            const Q q = 2 * raw[i][j] + (i == 0 ? raw[1][j] : Q(0));
+            m.x[i][j] = q.convert_to<S>();
+        }
+}
+TEST_CASE("Curved prisms distinguish an interior inversion from an inconclusive hull",
+          "[pg][SH-D04][SH-D07][N4-02]") {
+    auto m = panel();
+    const Rules rules;
+    const std::array<PgRuleNode, 2> strips{{{Q(1, 8), Q(1, 2)}, {Q(7, 8), Q(1, 2)}}};
+    const auto q = rule(m.partition, strips, rules.pair_rule);
+    folded_chart(m, false);
+    // x=s-5s^2/2, y=t-3st, z=h/sqrt(g). The sign is independent of
+    // thickness. The three vertices and every rule point miss the fold.
+    const auto sign = [](const Q& s) -> Q { return (1 - 5 * s) * (1 - 3 * s); };
+    REQUIRE(sign(0) > 0);
+    REQUIRE(sign(Q(1, 2)) > 0);
+    for (const auto& v : q.data().volumes)
+        REQUIRE(sign(v.location.u / 2) > 0);
+    REQUIRE(sign(Q(1, 4)) < 0);
+    const auto inverted = m.run(q);
+    REQUIRE_FALSE(inverted);
+    REQUIRE(inverted.error().code == Code::GeometryInvalid);
+    folded_chart(m, true);
+    // x=s-5s^2/2+t, y=t-5st-s gives (1-5s)^2+1+5t >= 1.
+    auto budget = limits;
+    budget.orientation.splits = 0;
+    const auto uncertain = m.run(q, budget);
+    REQUIRE_FALSE(uncertain);
+    REQUIRE(uncertain.error().code == Code::PrecisionUnresolved);
+    const auto safe = m.run(q);
+    REQUIRE(safe);
+    budget.orientation.visits = 0;
+    const auto exhausted = m.run(q, budget);
+    REQUIRE_FALSE(exhausted);
+    REQUIRE(exhausted.error().code == Code::ResourceExceeded);
+}
+
+TEST_CASE("A tapered curved ply can invert beyond the outermost depth sample",
+          "[pg][SH-D04][SH-D07][N4-02]") {
+    auto m = panel();
+    const Rules rules;
+    const auto q = rule(m.partition, rules.mid, rules.pair_rule);
+    // x=s, y=t, z=h/sqrt(g)+c*h^2/2, h=zeta*(1+2s)/32.
+    // The extremal magnitude of c*h*sqrt(g) is at s=1/2 and |zeta|=1.
+    // There g=65/64, so |c|=16 reverses a face while |c|=15 is safe.
+    for (const int sign : {-1, 1}) {
+        for (const auto& sample : q.data().volumes) {
+            const auto& v = m.partition.data().volumes[sample.volume];
+            const Q s = sample.location.u / 2;
+            const Q zeta = v.lower + (v.upper - v.lower) * sample.location.depth;
+            const Q h = zeta * (1 + 2 * s) / 32;
+            REQUIRE(256 * h * h * (1 + s * s / 16) < 1);
+        }
+        folded_chart(m, false, sign * 16);
+        const auto bad = m.run(q);
+        REQUIRE_FALSE(bad);
+        REQUIRE(bad.error().code == Code::GeometryInvalid);
+        folded_chart(m, false, sign * 15);
+        REQUIRE(m.run(q));
+    }
 }
 } // namespace
