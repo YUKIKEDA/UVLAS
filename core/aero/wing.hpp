@@ -68,6 +68,13 @@ struct RetainedRows {
 [[nodiscard]] numeric::Result<RetainedRows> retained_residual(const WingInput&,
                                                               std::span<const WingRow>, WingLimits,
                                                               std::stop_token = {}) noexcept;
+// Circulatory loads only, evaluated on the current map with the inherited
+// face strengths. Neither a circulation solve nor an SI compatibility gate.
+// The caller checks the returned rows and supplies H GammaDot separately.
+[[nodiscard]] numeric::Result<WingCost> plan_retained_loads(const WingInput&) noexcept;
+[[nodiscard]] numeric::Result<WingSolution> retained_loads(const WingInput&,
+                                                           std::span<const WingRow>, WingLimits,
+                                                           std::stop_token = {}) noexcept;
 [[nodiscard]] numeric::Result<WingCost> plan_wing(const WingInput&) noexcept;
 [[nodiscard]] numeric::Result<WingSolution> solve_wing(const WingInput&, WingLimits,
                                                        std::stop_token = {}) noexcept;
