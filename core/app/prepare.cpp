@@ -71,6 +71,12 @@ numeric::Result<void> prepare(const io::CheckedCase& source, const std::filesyst
             return std::unexpected(model.error());
         return certify(model->plate.local, model->numerics, stop);
     }
+    if (tag(analysis) == "transient" && tag(analysis, "physics") == "coupled") {
+        auto model = io::prepare_prescribed_files(source.input(), si, files, stop);
+        if (!model)
+            return std::unexpected(model.error());
+        return certify(model->equilibrium().plate(), model->equilibrium().numerics(), stop);
+    }
     auto model = io::prepare_static_files(source.input(), si, files, stop);
     if (!model)
         return std::unexpected(model.error());

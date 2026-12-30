@@ -4,6 +4,7 @@
 #include "io/static_numerics.hpp"
 
 #include <chrono>
+#include <filesystem>
 #include <utility>
 
 namespace uvlas::io {
@@ -52,6 +53,8 @@ public:
 [[nodiscard]] numeric::Result<StaticInput>
 prepare_static_input(std::span<const std::byte> case_bytes, std::span<const std::byte> si_bytes,
                      const StaticInputLimits&, const std::stop_token& stop = {}) noexcept;
+struct StaticFileLimits;
+class ReferenceInput;
 // A transient Case owns its equilibrium inputs and SI-converted initial fields.
 // This adapter admits only the first fixed interval, without a restart.
 class PrescribedInput final {
@@ -66,6 +69,10 @@ class PrescribedInput final {
     friend numeric::Result<PrescribedInput>
     prepare_prescribed_input(std::span<const std::byte>, std::span<const std::byte>,
                              const StaticInputLimits&, const std::stop_token&) noexcept;
+
+    friend numeric::Result<PrescribedInput>
+    prepare_prescribed_files(const ReferenceInput&, const std::filesystem::path&,
+                             const StaticFileLimits&, const std::stop_token&) noexcept;
 
 public:
     PrescribedInput(PrescribedInput&&) noexcept = default;

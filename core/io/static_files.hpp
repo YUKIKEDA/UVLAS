@@ -22,6 +22,9 @@ prepare_static_files(const std::filesystem::path& case_path, const std::filesyst
 [[nodiscard]] numeric::Result<StaticInput>
 prepare_static_files(const ReferenceInput& source, const std::filesystem::path& si_path,
                      const StaticFileLimits&, const std::stop_token& stop = {}) noexcept;
+[[nodiscard]] numeric::Result<PrescribedInput>
+prepare_prescribed_files(const ReferenceInput&, const std::filesystem::path&,
+                         const StaticFileLimits&, const std::stop_token& stop = {}) noexcept;
 struct TractionInput {
     TractionPlate plate;
     StaticNumerics numerics;
