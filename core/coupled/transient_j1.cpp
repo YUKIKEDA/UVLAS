@@ -2,6 +2,7 @@
 
 #include "coupled/force_assembly.hpp"
 #include "coupled/material_parent.hpp"
+#include "coupled/transient_history_detail.hpp"
 #include "structure/pg_chart_detail.hpp"
 
 #include <bit>
@@ -190,6 +191,13 @@ numeric::Result<Owner> start_transient(const TransientModel& model, InitialFrame
 numeric::Result<TransientAction>
 transient_action(const TransientModel& model, const TransientInput& x, const TransientDirection& dx,
                  const TransientLimits& limits, const std::stop_token& stop) noexcept {
+    return step_detail::evaluate(model, x, dx, nullptr, limits, stop);
+}
+numeric::Result<TransientAction>
+step_detail::evaluate(const TransientModel& model, const TransientInput& x,
+                      const TransientDirection& dx, const MappedHistory* history,
+                      const TransientLimits& limits, const std::stop_token& stop,
+                      std::optional<flow::FixedAge> window) noexcept {
     return attempt([&] {
         Work work{limits.plate.integration, stop};
         check_model(model, limits, work);
@@ -216,7 +224,8 @@ transient_action(const TransientModel& model, const TransientInput& x, const Tra
         const flow::UnsteadyInput input{parent.wake(), map.contact,     map.kinematics,
                                         map.stations,  x.positions,     parent.initial(),
                                         epoch,         model.growth.id, model.growth.input_revision,
-                                        x.wind,        x.origin,        model.air_density};
+                                        x.wind,        x.origin,        model.air_density,
+                                        window};
         storage<flow::InitialRate>(work, parent.initial().size());
         std::vector<flow::InitialRate> fixed;
         fixed.reserve(parent.initial().size());
@@ -224,20 +233,26 @@ transient_action(const TransientModel& model, const TransientInput& x, const Tra
             work.charge();
             fixed.push_back({rate.face, {}});
         }
-        const flow::UnsteadyDirection direction{parent.wake(),
-                                                map.kinematics,
-                                                flow::FixedHistory{},
-                                                motion.bound,
-                                                motion.dofs,
-                                                {},
-                                                motion.stations,
-                                                dx.positions,
-                                                fixed,
-                                                dx.wind,
-                                                dx.origin,
-                                                {},
-                                                {},
-                                                flow::EliminateCirculation{}};
+        flow::UnsteadyDirection direction{parent.wake(),
+                                          map.kinematics,
+                                          flow::FixedHistory{},
+                                          motion.bound,
+                                          motion.dofs,
+                                          {},
+                                          motion.stations,
+                                          dx.positions,
+                                          fixed,
+                                          dx.wind,
+                                          dx.origin,
+                                          {},
+                                          {},
+                                          flow::EliminateCirculation{}};
+        std::optional<PlateStencil> stencil;
+        if (history) {
+            direction.history = history->flow;
+            direction.initial = history->initial;
+            stencil.emplace(history->plate);
+        }
         auto flow_result = take(flow::linearize_unsteady(input, direction, limits.flow,
                                                          limits.tangent_residual_scale, stop));
         auto loads = take(plate_forces(motion, flow_result, limits.mapping.actions, stop));
@@ -246,7 +261,7 @@ transient_action(const TransientModel& model, const TransientInput& x, const Tra
         auto structure_result = take(plate_bdf2(
             model.plate, x.time, {state.position, state.velocity, {chart.data().id, f.total}},
             {delta.position, delta.velocity, {chart.data().id, df.total}},
-            {parent.current(), parent.earlier()}, {}, limits.plate, stop, limits.projection));
+            {parent.current(), parent.earlier()}, stencil, limits.plate, stop, limits.projection));
         if (limits.projection) {
             f.width = assemble(chart, state.load, loads.value, limits.value, work,
                                structure_result.internal_width, &bound)

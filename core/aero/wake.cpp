@@ -150,21 +150,23 @@ WakeGrowth::start_free(GrowthModel model, BoundFrame frame, std::uint64_t interv
                        std::stop_token stop) noexcept {
     if (!intervals)
         return std::unexpected(numeric::Failure(Code::InvalidInput, "wake.free.intervals"));
-    return evaluate(nullptr, model, frame, positions, limits, stop, {}, intervals);
+    return evaluate(nullptr, model, frame, positions, limits, stop, {}, {}, intervals);
 }
-numeric::Result<WakeGrowth::Owner> WakeGrowth::trial(BoundFrame frame,
-                                                     std::span<const MaterialPosition> positions,
-                                                     GrowthLimits limits,
-                                                     std::stop_token stop) const noexcept {
+numeric::Result<WakeGrowth::Owner>
+WakeGrowth::trial(BoundFrame frame, std::span<const MaterialPosition> positions,
+                  GrowthLimits limits, std::stop_token stop,
+                  std::optional<FixedAge> window) const noexcept {
+    if (shifted_)
+        return std::unexpected(numeric::Failure(Code::InvalidInput, "wake.shifted_parent"));
     const Prior prior{epoch_, bound_, front_, rows_, bands_, gamma_, converged_};
-    return evaluate(&prior, model_, frame, positions, limits, stop, sheet_, free_intervals_);
+    return evaluate(&prior, model_, frame, positions, limits, stop, sheet_, window,
+                    free_intervals_);
 }
-numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const Prior* parent, GrowthModel model,
-                                                        BoundFrame frame,
-                                                        std::span<const MaterialPosition> positions,
-                                                        GrowthLimits limits, std::stop_token stop,
-                                                        std::optional<PrescribedSheet> sheet,
-                                                        std::uint64_t free_intervals) noexcept try {
+numeric::Result<WakeGrowth::Owner>
+WakeGrowth::evaluate(const Prior* parent, GrowthModel model, BoundFrame frame,
+                     std::span<const MaterialPosition> positions, GrowthLimits limits,
+                     std::stop_token stop, std::optional<PrescribedSheet> sheet,
+                     std::optional<FixedAge> window, std::uint64_t free_intervals) noexcept try {
     p1::check(stop);
     require(frame.bound && scalar(model.step).low.m > 0 && scalar(model.radius).low.m > 0 &&
             (model.transport == Transport::Free || model.transport == Transport::Prescribed));
@@ -188,10 +190,15 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const Prior* parent, Gro
         require(!sheet && model.transport == Transport::Free);
     const auto inherited = sheet ? sheet->intervals : free_intervals;
     const auto released = p1::checked_add(frame.epoch.value, inherited);
-    const Count count = p1::checked_product(n, released);
+    if (window)
+        require(parent && window->intervals && window->intervals == released - 1);
+    // Keep real release IDs but remove the oldest strip before induction.
+    const Count first = window ? 1 : 0;
+    const Count intervals = released - first;
+    const Count count = p1::checked_product(n, intervals);
     require(count <= limits.material_points, Code::ResourceExceeded);
     require(count == positions.size());
-    const Count strips = p1::checked_product(m, released);
+    const Count strips = p1::checked_product(m, intervals);
     const auto wind = vector(frame.wind);
     std::shared_ptr<WakeGrowth> state(new WakeGrowth);
     auto& out = *state;
@@ -202,6 +209,7 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const Prior* parent, Gro
     if (parent)
         out.prior_ = parent->gamma_;
     out.epoch_ = frame.epoch;
+    out.shifted_ = window.has_value();
     out.material_epoch_ = {released};
     out.sheet_ = sheet;
     out.free_intervals_ = free_intervals;
@@ -244,7 +252,8 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const Prior* parent, Gro
         if (free_intervals && !parent->epoch_.value)
             out.initial_velocities_.reserve(count - n);
 
-        out.bands_ = parent->bands_;
+        const auto kept = std::span(parent->bands_).subspan(first * m);
+        out.bands_.assign(kept.begin(), kept.end());
     } else if (inherited) {
         out.bands_.reserve(p1::checked_add(strips, m));
         for (Count i = 0; i < released; ++i) {
@@ -265,7 +274,7 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const Prior* parent, Gro
         }
         for (Ord i = 0; i < count; ++i) {
             p1::check(stop);
-            const auto id = take(top.release(static_cast<numeric::Index>(i % n), {i / n}));
+            const auto id = take(top.release(static_cast<numeric::Index>(i % n), {first + i / n}));
             const auto x = proposed.at(id);
             const auto& p = *points.at(id.point);
             mesh.points.push_back({next(mesh.point), p.map, p.map_version, x, x});
@@ -275,20 +284,21 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const Prior* parent, Gro
                 out.rows_.push_back({id, mesh.point, x, x, std::nullopt, {}, Stencil::Initial, {}});
                 continue;
             }
-            const bool birth = i >= parent->rows_.size();
+            const auto source = first * n + i;
+            const bool birth = source >= parent->rows_.size();
             const bool restart = !birth && inherited && !parent->epoch_.value;
             if (!birth)
-                require(id == parent->rows_[i].id, Code::StaleGeneration);
+                require(id == parent->rows_[source].id, Code::StaleGeneration);
             if (restart && free_intervals)
-                out.initial_velocities_.push_back(parent->rows_[i].velocity);
+                out.initial_velocities_.push_back(parent->rows_[source].velocity);
             const Position& old =
-                birth ? parent->front_[i % n].position : parent->rows_[i].position;
+                birth ? parent->front_[i % n].position : parent->rows_[source].position;
             out.rows_.push_back(
                 {id,
                  mesh.point,
                  x,
                  old,
-                 birth || restart ? std::nullopt : std::optional{parent->rows_[i].parent},
+                 birth || restart ? std::nullopt : std::optional{parent->rows_[source].parent},
                  {},
                  birth     ? Stencil::Birth
                  : restart ? Stencil::Trapezoid
@@ -307,10 +317,10 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const Prior* parent, Gro
     }
     // Each front references the NEW bound column. Adjacent strips share
     // the same signed trace, independent of neighbouring spanwise bands.
-    for (Ord row = 0; row < released; ++row) {
+    for (Ord row = 0; row < intervals; ++row) {
         auto vertex = [&](Ord k, numeric::Index index) {
             const auto j = static_cast<Ord>(index);
-            return k == released ? out.front_[j].id.point : out.rows_[k * n + j].vertex;
+            return k == intervals ? out.front_[j].id.point : out.rows_[k * n + j].vertex;
         };
         for (Ord j = 0; j < m; ++j) {
             p1::check(stop);

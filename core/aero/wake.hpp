@@ -7,6 +7,11 @@ namespace uvlas::aero::detail {
 // already hold material rows. Their release numbers precede the t=0
 // trailing edge and do not count as accepted physical time steps.
 enum class Transport { Prescribed, Free };
+// Explicit closed window for a single equilibrium step. Its shifted trial
+// is not a new growing-wake parent or a resumable checkpoint.
+struct FixedAge {
+    std::uint64_t intervals;
+};
 struct GrowthModel {
     numeric::ModelId id;
     std::uint64_t input_revision;
@@ -86,7 +91,8 @@ public:
     start_free(GrowthModel, BoundFrame, std::uint64_t intervals, std::span<const MaterialPosition>,
                GrowthLimits, std::stop_token = {}) noexcept;
     [[nodiscard]] numeric::Result<Owner> trial(BoundFrame, std::span<const MaterialPosition>,
-                                               GrowthLimits, std::stop_token = {}) const noexcept;
+                                               GrowthLimits, std::stop_token = {},
+                                               std::optional<FixedAge> window = {}) const noexcept;
     WakeGrowth(const WakeGrowth&) = delete;
     WakeGrowth& operator=(const WakeGrowth&) = delete;
     const GrowthModel& model() const& noexcept {
@@ -132,6 +138,12 @@ public:
     P1Usage usage() const noexcept {
         return usage_;
     }
+    bool shifted_window() const noexcept {
+        return shifted_;
+    }
+    Position wind() const noexcept {
+        return wind_;
+    }
     bool transport_converged() const noexcept {
         return converged_;
     }
@@ -153,6 +165,7 @@ private:
     static numeric::Result<Owner> evaluate(const Prior*, GrowthModel, BoundFrame,
                                            std::span<const MaterialPosition>, GrowthLimits,
                                            std::stop_token, std::optional<PrescribedSheet> = {},
+                                           std::optional<FixedAge> = {},
                                            std::uint64_t free_intervals = 0) noexcept;
     GrowthModel model_{};
     ReleaseEpoch epoch_{}, material_epoch_{};
@@ -170,5 +183,6 @@ private:
     std::vector<BoundStrength> gamma_, prior_;
     P1Usage usage_{};
     bool converged_{true};
+    bool shifted_{};
 };
 } // namespace uvlas::aero::detail

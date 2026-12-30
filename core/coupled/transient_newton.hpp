@@ -32,4 +32,41 @@ struct TransientStep {
 solve_transient(const TransientModel&, const TransientSeed&, const TransientControls&,
                 const std::stop_token& stop = {},
                 numeric::ExecutionBudget* execution = nullptr) noexcept;
+
+// Same chart and forcing schedule throughout. Position directions are free
+// coefficients; velocities are physical. Material rows follow parent ID order.
+// Released excludes the attached TE trace (its direction is T delta Gamma).
+struct StepVariation {
+    TransientParent::Owner owner;
+    structure::shell::PlateHistory current, earlier;
+    std::vector<aero::detail::CirculationVariation> circulation, prior;
+    std::vector<aero::detail::InitialRate> initial;
+    std::vector<aero::detail::PastMotion> material;
+    std::vector<aero::detail::BandVariation> released;
+    aero::Position wind{};
+};
+struct StepLinearization {
+    StepVariation next;
+    TransientAction action; // combined current and history derivative
+    transfer::Widths parent_mapping_error;
+    structure::Rational maximum_scaled; // original force and transport rows including widths
+    std::uint64_t products;
+};
+// Apply -F_new^-1 F_history on the growing material wake. This is a
+// rectangular map, not a fixed-age equilibrium eigenvalue operator.
+// Endpoint forcing is held fixed. The supplied primal point must already
+// solve the same discrete equations within the endpoint tolerances.
+[[nodiscard]] numeric::Result<StepLinearization>
+apply_step_linearization(const TransientModel&, const TransientInput&, const StepVariation&,
+                         const TransientControls&, const std::stop_token& stop = {},
+                         numeric::ExecutionBudget* execution = nullptr) noexcept;
+// Apply the homogeneous full-history action at an exact fixed point. Input
+// positions use the actual successive material IDs (birth epochs 1..R).
+// The diagnostic action retains those IDs. Only next is rebound to the
+// unchanged equilibrium owner, so it can be applied again without truncation.
+[[nodiscard]] numeric::Result<StepLinearization>
+apply_fixed_age_linearization(const TransientModel&, const TransientInput&, const StepVariation&,
+                              aero::detail::FixedAge, const TransientControls&,
+                              const std::stop_token& stop = {},
+                              numeric::ExecutionBudget* execution = nullptr) noexcept;
 } // namespace uvlas::coupled::j1
