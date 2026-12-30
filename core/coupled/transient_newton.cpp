@@ -189,6 +189,7 @@ struct Linear final : numeric::KrylovOperator {
     Rows rows;
     TransientPoint& point;
     std::shared_ptr<const step_detail::Factorization> factorization;
+    const step_detail::MappedHistory* history;
     // Fixed structural right preconditioner for this Newton point only.
     // M acts independently in the three Cartesian components. Apply three
     // distinct scalar columns per pass and retain all K couplings. The
@@ -248,13 +249,15 @@ struct Linear final : numeric::KrylovOperator {
         factorization = std::move(prepared);
     }
     Linear(const Problem& problem, const State& state, const System& system, Rows r,
-           TransientPoint& local, std::shared_ptr<const step_detail::Factorization> retained = {})
+           TransientPoint& local, std::shared_ptr<const step_detail::Factorization> retained = {},
+           const step_detail::MappedHistory* variation = nullptr)
         : p(problem),
           y(state),
           base(system),
           rows(r),
           point(local),
-          factorization(std::move(retained)) {
+          factorization(std::move(retained)),
+          history(variation) {
         if (!factorization)
             factor();
     }
@@ -288,13 +291,20 @@ struct Linear final : numeric::KrylovOperator {
             System d;
             if (std::ranges::any_of(high, [](double v) { return v != 0; }) ||
                 std::ranges::any_of(low, [](double v) { return v != 0; }))
-                d = collect(p.evaluate(y, point, high, low), p.c, true);
+                d = collect(p.evaluate(y, point, high, low, history), p.c, true);
             Vector z;
             for (std::size_t i = 0; i < base.residual.size(); ++i) {
                 Q v = -base.residual[i], radius = base.width[i];
                 if (!d.residual.empty()) {
-                    v -= d.residual.at(i);
-                    radius += d.width.at(i);
+                    // The history term is already present in the combined
+                    // original action. Only Newton corrections use F + J dx.
+                    if (history) {
+                        v = -d.residual.at(i);
+                        radius = d.width.at(i);
+                    } else {
+                        v -= d.residual.at(i);
+                        radius += d.width.at(i);
+                    }
                 }
                 z.push_back(
                     step_detail::search_residual(v, radius, base.scales[i], p.c.linear_fraction));
@@ -643,7 +653,8 @@ apply_linearization(const TransientModel& m, const TransientInput& x, const Step
         for (const auto& row : rows)
             y.x.push_back({row.id, row.position});
         const auto rhs = collect(source, c, true);
-        const Linear op(problem, y, rhs, rows, local, retained ? retained->factor : nullptr);
+        const Linear op(problem, y, rhs, rows, local, retained ? retained->factor : nullptr,
+                        &history);
         const auto solution =
             take(numeric::gmres(op, rhs.scales, c.linear_fraction / 2, c.linear, stop));
         auto action = problem.evaluate(y, local, solution.value, solution.low, &history);
