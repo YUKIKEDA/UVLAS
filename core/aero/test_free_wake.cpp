@@ -1,5 +1,10 @@
 #include "aero/free_wake.hpp"
 #include "aero/test_wake_support.hpp"
+#include "aero/wake_history.hpp"
+
+#include <boost/hash2/sha2.hpp>
+
+#include <algorithm>
 
 namespace {
 using namespace uvlas::aero::wake_test;
@@ -66,12 +71,14 @@ struct Grid {
             const auto v = xyz(0, 0, rates[w]);
             explicit_rates.insert(explicit_rates.end(), 4, v);
             stations.push_back({{w}, xyz(offset + .625, .5, 0), xyz(1, 0, 0), xyz(0, 1, 0), v});
-            for (Ord e = 0; e < t; ++e)
+            const auto released = parent->material_epoch().value + 1;
+            for (Ord e = 0; e < released; ++e)
                 for (Ord j : {2u, 3u}) {
                     const double s = j == 2 ? 1. : -1.;
-                    seed.push_back({{{4 * w + j}, {e}},
-                                    xyz(offset + 1 + static_cast<double>(t - e) + shift * (s + .25),
-                                        (j == 2 ? 1. : 0.) + shift * (s - .25), shift * (s + .5))});
+                    seed.push_back(
+                        {{{4 * w + j}, {e}},
+                         xyz(offset + 1 + static_cast<double>(released - e) + shift * (s + .25),
+                             (j == 2 ? 1. : 0.) + shift * (s - .25), shift * (s + .5))});
                 }
         }
         std::ranges::reverse(seed);
@@ -122,14 +129,102 @@ FluidSolution checked(const UnsteadyInput& input, std::span<const double> exact)
     REQUIRE(state.candidate->rows().size() == input.positions.size());
     for (const auto& r : state.candidate->rows()) {
         const auto id = r.id.point.value;
-        const auto age = input.epoch.value - r.id.epoch.value;
+        const auto age = state.candidate->material_epoch().value - r.id.epoch.value;
         const Vec ref(static_cast<double>(4 * (id / 4) + 1 + age), id % 4 == 2 ? 1. : 0., 0.);
         REQUIRE((to_vec(r.position) - ref).norm() < 1e-10);
         for (auto v : r.residual)
             REQUIRE(std::abs(center(v)) < 1e-12);
-        REQUIRE(r.stencil == (age == 1 ? Stencil::Birth : Stencil::Bdf2));
+        const auto old = input.parent->free_intervals() && input.epoch.value == 1
+                             ? Stencil::Trapezoid
+                             : Stencil::Bdf2;
+        REQUIRE(r.stencil == (age == 1 ? Stencil::Birth : old));
     }
     return std::move(*solution);
+}
+TEST_CASE("A free sheet retains its two clocks, trapezoids and replay velocities",
+          "[aero][UW-D03][UW-D04][J1-D03][J1-D04][IO4-06]") {
+    Grid grid(1);
+    const BoundFrame frame{grid.mesh.contact, grid.gamma,           xyz(2, 0, 0), {0},
+                           grid.m.id,         grid.m.input_revision};
+    std::vector<MaterialPosition> rows;
+    for (Ord e : {0u, 1u})
+        for (Ord j : {2u, 3u})
+            rows.push_back({{{j}, {e}}, xyz(3. - static_cast<double>(e), j == 2 ? 1. : 0., 0.)});
+    auto wrong = grid.m;
+    wrong.transport = Transport::Prescribed;
+    REQUIRE_FALSE(WakeGrowth::start_free(wrong, frame, 2, rows, budget));
+    REQUIRE_FALSE(WakeGrowth::start_free(grid.m, frame, 0, {}, budget));
+    REQUIRE_FALSE(WakeGrowth::start_free(grid.m, frame, 1, rows, budget));
+    const auto initial = value(WakeGrowth::start_free(grid.m, frame, 2, rows, budget));
+    auto short_budget = budget;
+    short_budget.material_points = 3;
+    auto too_many = WakeGrowth::start_free(grid.m, frame, 2, rows, short_budget);
+    REQUIRE_FALSE(too_many);
+    REQUIRE(too_many.error().code == Code::ResourceExceeded);
+    short_budget = budget;
+    short_budget.scatter.local.budget = P1Limits{initial->usage().reservation, Admission::Estimate};
+    REQUIRE(short_budget.scatter.local.budget->capacity.steps > 0);
+    --short_budget.scatter.local.budget->capacity.steps;
+    auto shortage = WakeGrowth::start_free(grid.m, frame, 2, rows, short_budget);
+    REQUIRE_FALSE(shortage);
+    REQUIRE(shortage.error().code == Code::ResourceExceeded);
+    const WakeHistoryLimits caps{1ULL << 20, budget};
+    auto replay = [&](const WakeGrowth::Owner& w) {
+        auto bytes = save_wake_history(*w, {11}, caps);
+        REQUIRE(bytes);
+        const WakeHistoryKey key{grid.m, w->epoch(), {11}};
+        auto copy = value(restore_wake_history(key, grid.mesh.contact, *bytes, caps));
+        REQUIRE(copy->free_intervals() == 2);
+        REQUIRE_FALSE(copy->prescribed_sheet());
+        REQUIRE(copy->material_epoch().value == copy->epoch().value + 2);
+        auto check = save_wake_history(*copy, {11}, caps);
+        REQUIRE(check);
+        REQUIRE(*bytes == *check);
+        if (w->epoch().value == 1) {
+            // One bound face, four traces, six startup rows, two old
+            // TE speeds. Corrupt the first old material velocity and
+            // recompute the checksum. Replay must recheck the trapezoid.
+            constexpr Ord velocity =
+                136 + 2 * (8 + 24) + (8 + 4 * 32) + (8 + 6 * 128) + (8 + 2 * 96) + 8;
+            auto changed = *bytes;
+            REQUIRE(changed.size() > velocity + 32);
+            changed.at(velocity + 6) ^= 0x10;
+            boost::hash2::sha2_256 hash;
+            hash.update(changed.data(), changed.size() - 32);
+            const auto tag = hash.result();
+            std::copy(tag.begin(), tag.end(), changed.end() - 32);
+            auto rejected = restore_wake_history(key, grid.mesh.contact, changed, caps);
+            REQUIRE_FALSE(rejected);
+            REQUIRE(rejected.error().code == Code::CheckpointCorrupt);
+        }
+        bytes->at(96) ^= 1;
+        REQUIRE_FALSE(restore_wake_history(key, grid.mesh.contact, *bytes, caps));
+        return copy;
+    };
+    const auto start = replay(initial);
+    // With uniform flow and zero circulation, all material advances one
+    // metre per step. Newton must recover it from a displaced trial.
+    const auto input = grid.input(start, 0, std::array{0.});
+    const auto first = checked(input, std::array{0.}).endpoint.candidate;
+    REQUIRE(first->rows().size() == 6);
+    auto parent = replay(first);
+    auto next = grid.input(parent, 0, std::array{0.}, 0.);
+    const auto second = solve_free_wake(next, policy);
+    REQUIRE(second);
+    REQUIRE(second->endpoint.candidate->rows().size() == 8);
+    for (const auto& row : second->endpoint.candidate->rows())
+        REQUIRE(row.stencil == (row.id.epoch.value < 3 ? Stencil::Bdf2 : Stencil::Birth));
+    replay(second->endpoint.candidate);
+    // Replay and uninterrupted execution must produce the same next stencil.
+    next.parent = first;
+    const auto uninterrupted = solve_free_wake(next, policy);
+    REQUIRE(uninterrupted);
+    const auto live = save_wake_history(*uninterrupted->endpoint.candidate, {11}, caps);
+    const auto resumed = save_wake_history(*second->endpoint.candidate, {11}, caps);
+    REQUIRE(live);
+    REQUIRE(resumed);
+    REQUIRE(*live == *resumed);
+    REQUIRE(start->rows().size() == 4);
 }
 TEST_CASE("Free wake solves interacting wings from unordered displaced tips",
           "[aero][UW-D03][UW-D04][J1-D01][N4-05]") {

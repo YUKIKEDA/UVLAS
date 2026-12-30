@@ -115,9 +115,11 @@ struct Problem {
                     old_material.push_back({id, pack(last), {}});
                 }
                 old_bands.push_back({initial.te, {0}, {.0625, 0}});
-                parent = value(WakeGrowth::start_prescribed(
-                    m, {initial.bound, column, flow0, {0}, m.id, m.input_revision},
-                    {1, xyz(2, 0, 0)}, old, budget));
+                const BoundFrame frame{initial.bound, column, flow0, {0}, m.id, m.input_revision};
+                parent = mode == Transport::Free
+                             ? value(WakeGrowth::start_free(m, frame, 1, old, budget))
+                             : value(WakeGrowth::start_prescribed(m, frame, {1, xyz(2, 0, 0)}, old,
+                                                                  budget));
             }
             dold = xyz(.5, 0, .25);
             rate.push_back({face, {.375 + t * .125, 0}});
@@ -287,6 +289,14 @@ void compare(Ord interval, Transport mode, bool moving, bool inherited = false) 
     REQUIRE(std::abs(center(d.rows.at(0).equation.residual)) < 1e-11);
     REQUIRE(d.value.usage.steps <= d.value.usage.reservation.steps);
     if (inherited) {
+        if (mode == Transport::Free) {
+            // A seeded free point already has induced speed at t=0.
+            const Vec rear(2, 0, 0);
+            const auto u = (panel<48>(rear, 0, .25, .25) + panel<48>(rear, 1, .25, .25)).z();
+            REQUIRE(std::abs(u) > 1e-6);
+            for (const auto& row : p.parent->rows())
+                REQUIRE(std::abs(center(row.velocity[2]) - (.125 + u)) < 1e-11);
+        }
         // Independent regularized doublet quadrature on three planar
         // panels: unknown bound plus new front, old rear plus tail.
         const auto x = to_vec(p.station.location);
@@ -323,6 +333,7 @@ void compare(Ord interval, Transport mode, bool moving, bool inherited = false) 
 TEST_CASE("Derivative follows both the initial material tail and the first released TE",
           "[aero][UW-D03][UW-D04][J1-D03][J1-D04]") {
     compare(1, Transport::Prescribed, true, true);
+    compare(1, Transport::Free, true, true);
 }
 TEST_CASE("Free transport differentiates the prior material strip and its birth velocity",
           "[aero][UW-D03][UW-D04][UW-D05][UW-D06][J1-D01][J1-D04]") {

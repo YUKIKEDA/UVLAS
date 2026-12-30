@@ -122,7 +122,13 @@ struct Endpoint {
             queries = p1::checked_add(queries, p1::checked_product(passes, n));
             queries = p1::checked_add(queries, edges.size());
             if (in.parent->model().transport == Transport::Free) {
-                // Current free and attached velocities, plus the parent TE.
+                // All inherited free points also need the old field on their
+                // first trapezoid, in addition to the current and old TE.
+                if (in.parent->free_intervals() && !in.parent->epoch().value) {
+                    require(in.positions.size() >= bound.attached().size());
+                    queries =
+                        p1::checked_add(queries, in.positions.size() - bound.attached().size());
+                }
                 // Charge parent calls at the larger current facet count.
                 queries = p1::checked_add(queries, in.positions.size());
                 queries = p1::checked_add(queries, p1::checked_product(2, bound.attached().size()));
