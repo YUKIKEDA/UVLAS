@@ -43,14 +43,15 @@ public:
     }
     std::span<const SiTarget> quantities() const&& = delete;
     [[nodiscard]] numeric::Result<SiRows>
-    match(const InputDocument& request, SiMapLimits limits, DocumentBudget& budget,
+    match(const InputDocument& request, SiMapLimits request_limits, DocumentBudget& budget,
           std::stop_token cancel, std::optional<SiMapIssue>& diagnostic) const noexcept {
-        return match_si_rows(source_, request, targets_, limits, budget, cancel, diagnostic);
+        return match_si_rows(source_, request, targets_, request_limits, budget, cancel,
+                             diagnostic);
     }
     [[nodiscard]] numeric::Result<ConvertedQuantity>
-    convert(const SiRows& request, NodeView node, QuantityLimits limits,
+    convert(const SiRows& request, NodeView node, QuantityLimits request_limits,
             std::stop_token cancel) const noexcept {
-        return convert_quantity(source_, request, node, limits, cancel);
+        return convert_quantity(source_, request, node, request_limits, cancel);
     }
 
 private:
