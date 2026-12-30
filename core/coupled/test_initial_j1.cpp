@@ -1,5 +1,6 @@
 #include "coupled/advance_j1.hpp"
 #include "coupled/fixed_start.hpp"
+#include "coupled/initial_storage.hpp"
 #include "coupled/material_history.hpp"
 #include "io/stencil_chunks.hpp"
 #include "structure/pg_test_cantilever.hpp"
@@ -696,6 +697,14 @@ TEST_CASE("Normal forcing cancels the added mass response when acceleration foll
     for (std::size_t i = 0; i < a.size(); ++i)
         REQUIRE(abs(result.plate.balance.acceleration[i][2] - a[i][2]) < Q(1, 10000000000LL));
 }
+TEST_CASE("Initial J1 storage checks the square before multiplication", "[J1-D03][N4-08]") {
+    constexpr auto bytes = 3 * 1370ULL * 1370 * sizeof(double);
+    CHECK(j1::fits_initial_system(1370, bytes));
+    CHECK_FALSE(j1::fits_initial_system(1370, bytes - 1));
+    CHECK_FALSE(j1::fits_initial_system(1371, bytes));
+    CHECK_FALSE(j1::fits_initial_system(UINT64_MAX, UINT64_MAX));
+}
+
 TEST_CASE("Empty PG initialization rejects incompatible flow, stale coordinates and missing work",
           "[J1-D03][N4-08]") {
     Problem p;
