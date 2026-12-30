@@ -366,4 +366,64 @@ TEST_CASE("Free ages are absolute trial coordinates in both equilibrium blocks",
     wake.clear();
     REQUIRE_FALSE(run());
 }
+TEST_CASE("Free wake action moves sources, probes, plate and shed circulation together",
+          "[J1-D04][UW-D06]") {
+    const auto p = make_plate(Q(1, 8));
+    const auto trial = p.trial();
+    const auto seed = p.free(p.reference);
+    const auto id = p.chart.data().id;
+    auto a = conditions(1);
+    a.intervals = 3;
+    const auto budget = settings().tangent;
+    const auto base = take(j1::evaluate(trial, {id, seed}, a, limits));
+    const auto points = base.wing.mapping->topology().input().points;
+    std::vector<j1::AgePoint> wake, change;
+    for (std::size_t i = 6; i < points.size(); ++i) {
+        wake.push_back({{i}, points[i].current});
+        change.push_back({{i}, {}});
+    }
+    wake[1].current[2].hi = 1. / 32;
+    change[1].current[2].hi = .5;
+    change[5].current[0].hi = .25;
+    PgValues dq(p.reference.size());
+    p.mode(dq, 0, 2, Q(1, 8));
+    const auto dr = p.free(dq);
+    auto action = [&] {
+        return j1::linearize_free(trial, {id, seed}, {{id, dr}, ad::EliminateCirculation{}}, a,
+                                  wake, change, budget);
+    };
+    const auto result = take(action());
+    const Q h(1, 65536);
+    auto side = [&](const Q& step) {
+        auto q = seed;
+        auto w = wake;
+        for (std::size_t i = 0; i < q.size(); ++i)
+            for (unsigned k = 0; k < 3; ++k)
+                q[i][k] += step * dr[i][k];
+        for (std::size_t i = 0; i < w.size(); ++i)
+            for (unsigned k = 0; k < 3; ++k)
+                w[i].current[k].hi += step.convert_to<double>() * change[i].current[k].hi;
+        return take(j1::evaluate_free(trial, {id, q}, a, w, budget));
+    };
+    const auto plus = side(h), minus = side(-h);
+    auto check = [&](const PgValues& tangent, const PgValues& right, const PgValues& left) {
+        REQUIRE(tangent.size() == right.size());
+        REQUIRE(tangent.size() == left.size());
+        for (std::size_t i = 0; i < tangent.size(); ++i)
+            for (unsigned k = 0; k < 3; ++k) {
+                CAPTURE(i, k);
+                const double fd = Q((right[i][k] - left[i][k]) / (2 * h)).convert_to<double>();
+                const double d = tangent[i][k].convert_to<double>();
+                REQUIRE(std::abs(fd - d) < 1e-7 * (1 + std::abs(d)));
+            }
+    };
+    check(result.transport_derivative.velocity, plus.age.velocity, minus.age.velocity);
+    check(result.transport_derivative.residual, plus.age.residual, minus.age.residual);
+    check(result.coupled.derivative.dual.free_force, plus.value.dual.free_force,
+          minus.value.dual.free_force);
+    std::swap(change[1], change[2]);
+    REQUIRE_FALSE(action());
+    change.pop_back();
+    REQUIRE_FALSE(action());
+}
 } // namespace

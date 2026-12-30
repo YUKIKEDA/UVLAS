@@ -20,10 +20,11 @@ T take(numeric::Result<T> value) {
 Rational exact(numeric::WordPair x) {
     return Rational(x.hi) + Rational(x.lo);
 }
-} // namespace
-numeric::Result<AgeBalance> free_age_balance(const ad::WingSolution& wing, const Conditions& a,
-                                             const TangentLimits& limits,
-                                             const std::stop_token& stop) noexcept try {
+numeric::Result<AgeBalance> transport(const ad::WingSolution& wing, const Conditions& a,
+                                      const TangentLimits& limits, const std::stop_token& stop,
+                                      bool derivative, std::span<const ad::PointVariation> motion,
+                                      std::span<const ad::WingRowVariation> circulation) noexcept
+    try {
     grid::Work work{limits.value.actions, stop};
     work.tick();
     if (!wing.geometry || !wing.mapping ||
@@ -45,6 +46,8 @@ numeric::Result<AgeBalance> free_age_balance(const ad::WingSolution& wing, const
         faces.size() != p1::checked_add(bound, p1::checked_product(a.spanwise, a.intervals)) ||
         top.trailing().size() != a.spanwise)
         throw Code::StaleGeneration;
+    if (derivative && (motion.size() != points.size() || circulation.size() != bound))
+        throw Code::InvalidInput;
     auto left = limits.value.bytes;
     auto debit = [&](std::uint64_t n, std::uint64_t unit) {
         if (n > left / unit)
@@ -69,7 +72,10 @@ numeric::Result<AgeBalance> free_age_balance(const ad::WingSolution& wing, const
         if (point.id.value != fixed.size() || point.alias_of || point.map.value != a.key.patch ||
             point.map_version != a.key.generation)
             throw Code::StaleGeneration;
-        fixed.push_back({point.id, {}});
+        if (derivative && motion[point.id.value].point != point.id)
+            throw Code::StaleGeneration;
+        fixed.push_back(
+            {point.id, derivative ? motion[point.id.value].location : aero::Position{}});
     }
     // The age stencil below indexes rows, not generic point IDs. Reject a
     // valid but differently ordered mesh before using those offsets.
@@ -91,7 +97,10 @@ numeric::Result<AgeBalance> free_age_balance(const ad::WingSolution& wing, const
         if (id.value != strengths.size() || faces[id.value].id != id)
             throw Code::StaleGeneration;
         traces.push_back({id, ad::BoundColumn{{{id.value}, 1}}});
-        strengths.push_back({{id.value}, {{row.circulation, 0}, {}}, {}});
+        if (derivative && circulation[id.value].face != id)
+            throw Code::StaleGeneration;
+        const auto change = derivative ? circulation[id.value].circulation : numeric::WordPair{};
+        strengths.push_back({{id.value}, {{row.circulation, 0}, {}}, {change, {}}});
     }
     ad::steady_strips(top, stop, [&](aero::FaceId face, const aero::TrailingEdge& te) {
         work.tick();
@@ -118,12 +127,15 @@ numeric::Result<AgeBalance> free_age_balance(const ad::WingSolution& wing, const
         const auto field = take(ad::scatter_p1(query, limits.induction, stop));
         p1::combine(out.usage, field.usage);
         for (unsigned k = 0; k < 3; ++k) {
-            const auto [u, r] = grid::read(field.velocity[k].real);
-            out.velocity[i][k] = exact(a.wind[k]) + u;
+            const auto [u, r] = grid::read((derivative ? field.jvp : field.velocity)[k].real);
+            out.velocity[i][k] = derivative ? u : exact(a.wind[k]) + u;
             out.velocity_width[i][k] = r;
             if (i < width)
                 continue;
-            auto x = [&](std::size_t j) { return exact(points[start + j].current[k]); };
+            auto x = [&](std::size_t j) {
+                return exact(derivative ? motion[start + j].location[k]
+                                        : points[start + j].current[k]);
+            };
             const auto prev = i - width;
             if (prev < width) {
                 out.residual[prev][k] =
@@ -145,5 +157,18 @@ numeric::Result<AgeBalance> free_age_balance(const ad::WingSolution& wing, const
     return std::unexpected(Failure(Code::ResourceExceeded, "j1.free_age"));
 } catch (...) {
     return std::unexpected(Failure(Code::InvalidInput, "j1.free_age"));
+}
+} // namespace
+numeric::Result<AgeBalance> free_age_balance(const ad::WingSolution& wing, const Conditions& a,
+                                             const TangentLimits& limits,
+                                             const std::stop_token& stop) noexcept {
+    return transport(wing, a, limits, stop, false, {}, {});
+}
+numeric::Result<AgeBalance> detail::age_action(const ad::WingSolution& wing, const Conditions& a,
+                                               const TangentLimits& limits,
+                                               std::span<const ad::PointVariation> motion,
+                                               std::span<const ad::WingRowVariation> circulation,
+                                               const std::stop_token& stop) noexcept {
+    return transport(wing, a, limits, stop, true, motion, circulation);
 }
 } // namespace uvlas::coupled::j1
