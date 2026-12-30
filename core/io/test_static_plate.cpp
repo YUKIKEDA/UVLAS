@@ -1,8 +1,11 @@
 #include "app/catalog.hpp"
+#include "app/flutter.hpp"
 #include "coupled/advance_j1.hpp"
+#include "coupled/history_comparison.hpp"
 #include "coupled/test_original_columns.hpp"
 #include "io/case_history.hpp"
 #include "io/flutter_arnoldi.hpp"
+#include "io/flutter_extraction.hpp"
 #include "io/flutter_search.hpp"
 #include "io/prepare_static_plate.hpp"
 #include "io/prescribed_checkpoint.hpp"
@@ -694,7 +697,8 @@ j1::InitialLimits prescribed_limits(const StaticRunLimits& cfg) {
     return initial;
 }
 constexpr FlutterAdmission admission{{16384, 100000}, 1000000, 64ULL << 20, {}};
-auto flutter_point(const std::string& label, std::uint64_t branch = 1, const Rational& speed = 8) {
+auto flutter_point(const std::string& label, std::uint64_t branch = 1, const Rational& speed = 8,
+                   FlutterProgress progress = {}) {
     const auto directory = std::filesystem::path(UVLAS_PLATE_INPUTS);
     const auto& host = uvlas::app::acquisition;
     const StaticFileLimits policy{
@@ -705,7 +709,119 @@ auto flutter_point(const std::string& label, std::uint64_t branch = 1, const Rat
         256 * 1024};
     const auto checked = uvlas::app::load_case(directory / (label + ".json"));
     REQUIRE(checked);
-    return prepare_flutter_point(*checked, directory / (label + ".si"), policy, branch, speed);
+    return prepare_flutter_point(*checked, directory / (label + ".si"), policy, branch, speed, {},
+                                 progress);
+}
+TEST_CASE("Flutter visits predicted and corrected points in speed and coverage order",
+          "[CS-02][IO4-01][J1-D04][J1-D07][J1-D08]") {
+    namespace app = uvlas::app;
+    using namespace uvlas::numeric;
+    struct Check final : app::FlutterVisitor {
+        std::size_t seen{};
+        std::uint64_t remaining = 1000;
+        ExecutionBudget::Clock::time_point origin;
+        bool fail{};
+        Result<void> visit(const FlutterSearch& search, const FlutterBranch& branch,
+                           const FlutterInterval& interval, const Rational& speed,
+                           CaseHistory::Owner owner,
+                           const std::stop_token& stop) noexcept override {
+            if (fail)
+                return std::unexpected(Failure(Code::RankUnresolved, "test.visit"));
+            const auto& input = owner->input();
+            const auto& data = input.plate().input().data();
+            const auto record = owner->execution(stop);
+            if (!seen)
+                origin = input.validated_at();
+            if (seen >= 5 || search.intervals.size() != 3 || search.intervals[0].lower != 8 ||
+                branch.id != 2 - seen % 2 || branch.id != data.branch || !branch.sweep ||
+                branch.sweep->maximum_points != 5 || speed != (6 + seen / 2) ||
+                interval.lower > speed || interval.upper < speed ||
+                owner->anchor()->speed() != speed ||
+                owner->anchor()->equilibrium().branch.conditions.key.generation != seen + 1 ||
+                data.speed != speed || data.wind[1] != -speed || owner->order() != 908 || !record ||
+                record->limit.iterations != remaining || input.validated_at() != origin)
+                return std::unexpected(Failure(Code::InvalidInput, "test.order"));
+            const auto& tangent = owner->anchor()->tangent();
+            if (bool(tangent) != (seen >= 2) ||
+                (tangent &&
+                 (tangent->speed != 1 || tangent->high.size() != 234 ||
+                  tangent->low.size() != 234 || bool(tangent->previous_product) != (seen == 4))) ||
+                (seen == 4 && *tangent->previous_product <= 0))
+                return std::unexpected(Failure(Code::InvalidInput, "test.orientation"));
+            remaining -= record->spent.iterations;
+            ++seen;
+            return {};
+        }
+    } visitor;
+    auto run = [&](std::string name, const std::stop_token& stop = {}) {
+        const auto directory = std::filesystem::path(UVLAS_PLATE_INPUTS);
+        const auto label = "solve-flutter-visit" + name + "-free-zero";
+        auto checked = app::load_case(directory / (label + ".json"));
+        REQUIRE(checked);
+        return app::visit_flutter(*checked, directory / (label + ".si"), visitor, stop);
+    };
+    SECTION("limits apply before a partial visit") {
+        for (auto suffix : {"-global", "-local"}) {
+            const auto failed = run(suffix);
+            REQUIRE_FALSE(failed);
+            REQUIRE(failed.error().code == Code::ResourceExceeded);
+        }
+        std::stop_source cancel;
+        cancel.request_stop();
+        const auto failed = run("", cancel.get_token());
+        REQUIRE_FALSE(failed);
+        REQUIRE(failed.error().code == Code::Cancelled);
+        REQUIRE(visitor.seen == 0);
+    }
+    SECTION("first visitor failure survives") {
+        visitor.fail = true;
+        const auto failed = run("");
+        REQUIRE_FALSE(failed);
+        REQUIRE(failed.error().code == Code::RankUnresolved);
+        REQUIRE(std::string_view(failed.error().operation.data()) == "test.visit");
+    }
+    SECTION("two branches and three intervals including a shared endpoint") {
+        const auto ok = run("");
+        REQUIRE_FALSE(ok);
+        CAPTURE(ok.error().operation.data(), visitor.seen);
+        REQUIRE(ok.error().code == Code::ResourceExceeded);
+        REQUIRE(std::string_view(ok.error().operation.data()) == "flutter.point_limit");
+        REQUIRE(visitor.seen == 5);
+    }
+}
+TEST_CASE("Flutter visits the upper endpoint only after two corrections on the same branch",
+          "[CS-02][J1-D04][J1-D08]") {
+    struct Single final : uvlas::app::FlutterVisitor {
+        std::size_t seen{};
+        uvlas::numeric::Result<void> visit(const FlutterSearch&, const FlutterBranch& branch,
+                                           const FlutterInterval& interval, const Rational& speed,
+                                           CaseHistory::Owner point,
+                                           const std::stop_token&) noexcept override {
+            const auto anchor = point->anchor();
+            if (!anchor || branch.id != 1 || interval.lower != 6 || interval.upper != 8 ||
+                speed != 6 + seen || anchor->speed() != speed ||
+                bool(anchor->tangent()) != (seen > 0))
+                return std::unexpected(
+                    uvlas::numeric::Failure(Code::InvalidInput, "test.single_branch"));
+            if (seen == 2) {
+                const auto& dot = anchor->tangent()->previous_product;
+                if (!dot || *dot <= 0)
+                    return std::unexpected(
+                        uvlas::numeric::Failure(Code::InvalidInput, "test.product"));
+            }
+            ++seen;
+            return {};
+        }
+    } visitor;
+    const auto directory = std::filesystem::path(UVLAS_PLATE_INPUTS);
+    const auto checked = uvlas::app::load_case(directory / "solve-flutter-scales-free-zero.json");
+    REQUIRE(checked);
+    auto ok = uvlas::app::visit_flutter(*checked, directory / "solve-flutter-scales-free-zero.si",
+                                        visitor);
+    if (!ok)
+        FAIL(ok.error().operation.data()
+             << " after " << visitor.seen << " visits, code " << static_cast<int>(ok.error().code));
+    REQUIRE(visitor.seen == 3);
 }
 TEST_CASE("Flutter Arnoldi preserves exact requests and checks the prepared history order",
           "[CS-02][J1-D05][N4-07][N4-08]") {
@@ -816,6 +932,64 @@ j1::TransientControls history_controls(const StaticRunLimits& cfg) {
         Rational(controls.force_tolerance) * Rational(controls.linear_fraction) / 8;
     return controls;
 }
+TEST_CASE("Flutter continuation uses the previous equilibrium after releasing its history",
+          "[CS-02][J1-D04][J1-D08]") {
+    const auto solve = [](const std::string& label, bool multi) {
+        FlutterProgress progress;
+        auto cfg = run_limits();
+        cfg.wake_intervals = 2;
+        const auto controls = history_controls(cfg);
+        const uvlas::coupled::transfer::Key first{3, 4, 1, 5, 6}, next{3, 5, 1, 5, 6};
+        auto start = flutter_point(label, 1, 6, progress);
+        REQUIRE(start);
+        auto point = CaseHistory::prepare_flutter(std::move(*start), first, cfg, controls);
+        REQUIRE(point);
+        const auto anchor = (*point)->anchor();
+        REQUIRE(anchor);
+        REQUIRE(anchor->speed() == 6);
+        const auto spent = (*point)->execution();
+        REQUIRE(spent);
+        point->reset();
+        progress.iterations += spent->spent.iterations;
+        auto advance = [&](auto key, std::uint64_t branch, const FlutterProgress& state) {
+            auto input = flutter_point(label, branch, 7, state);
+            REQUIRE(input);
+            return CaseHistory::continue_flutter(std::move(*input), key, cfg, controls, *anchor);
+        };
+        if (multi) {
+            auto wrong = advance(next, 2, progress);
+            REQUIRE_FALSE(wrong);
+            REQUIRE(wrong.error().code == Code::StaleGeneration);
+            auto reset = advance(next, 1, FlutterProgress{});
+            REQUIRE_FALSE(reset);
+            REQUIRE(reset.error().code == Code::StaleGeneration);
+            auto stale = advance(first, 1, progress);
+            REQUIRE_FALSE(stale);
+            REQUIRE(stale.error().code == Code::StaleGeneration);
+        }
+        auto corrected = advance(next, 1, progress);
+        if (!corrected)
+            FAIL(corrected.error().operation.data()
+                 << " code " << static_cast<int>(corrected.error().code));
+        REQUIRE((*corrected)->order() == 908);
+        const auto parent = (*corrected)->anchor();
+        REQUIRE(parent);
+        REQUIRE(parent->speed() == 7);
+        REQUIRE(anchor->speed() == 6);
+        REQUIRE(parent->equilibrium().branch.conditions.key == next);
+        const auto record = (*corrected)->execution();
+        REQUIRE(record);
+        REQUIRE(record->limit.iterations == spent->limit.iterations - spent->spent.iterations);
+        CAPTURE(spent->spent.iterations, record->spent.iterations);
+        REQUIRE(parent->equilibrium().wake.size() == 6);
+    };
+    SECTION("two branches and one clock") {
+        solve("solve-flutter-visit-free-zero", true);
+    }
+    SECTION("loaded plate") {
+        solve("solve-flutter-free-plus", false);
+    }
+}
 TEST_CASE("History diagonal follows both PG frames and each material ID in physical SI order",
           "[CS-02][J1-D05][FD-10][N4-07]") {
     const auto load_history = [](const std::string& label) {
@@ -873,6 +1047,104 @@ TEST_CASE("History diagonal follows both PG frames and each material ID in physi
         REQUIRE_FALSE(denied);
         REQUIRE(denied.error().code == Code::PrecisionUnresolved);
     }
+}
+FlutterExtraction::Owner native_point(const std::string& label,
+                                      uvlas::numeric::EigenStamp* stamp = nullptr) {
+    auto input = flutter_point(label);
+    REQUIRE(input);
+    const auto& data = input->plate().input().data();
+    REQUIRE(data.window);
+    auto cfg = run_limits();
+    const auto controls = history_controls(cfg);
+    const uvlas::coupled::transfer::Key key{3, 4, 1, 5, 6};
+    cfg.wake_intervals = data.window->intervals;
+    auto history = CaseHistory::prepare_flutter(std::move(*input), key, cfg, controls);
+    REQUIRE(history);
+    const auto k = (*history)->endpoint_key();
+    const Rational gap(1, boost::multiprecision::cpp_int(1) << 80);
+    const ExtractionWork work{
+        {k.model, k.trial, k.generation, 1, 2, 3, 4, 5}, trace, gap, gap, gap, 1e-12};
+    if (stamp)
+        *stamp = work.stamp;
+    auto result = FlutterExtraction::prepare(std::move(*history), admission, work);
+    if (!result)
+        FAIL(result.error().operation.data() << " code " << static_cast<int>(result.error().code));
+    return std::move(*result);
+}
+TEST_CASE("Native physical recheck rejects a false mode after both bounded actions",
+          "[.][CS-02][J1-D05][N4-07][N4-08]") {
+    uvlas::numeric::EigenStamp stamp{};
+    auto point = native_point("solve-flutter-extract", &stamp);
+    uvlas::numeric::ArnoldiCandidates probe{};
+    probe.stamp = stamp;
+    probe.candidates.resize(1);
+    auto& mode = probe.candidates.front();
+    mode.vector.resize(point->diagonal().size());
+    mode.vector.at(889) = 1.;
+    ++probe.stamp.generation;
+    auto stale = point->check_right(probe, 0, 1);
+    REQUIRE_FALSE(stale);
+    REQUIRE(stale.error().code == Code::StaleGeneration);
+    probe.stamp = stamp;
+    REQUIRE(point->forward().used == 0);
+    auto check = point->check_right(probe, 0, 1);
+    REQUIRE_FALSE(check);
+    CAPTURE(check.error().operation.data());
+    REQUIRE(check.error().code == Code::PrecisionUnresolved);
+    REQUIRE(std::string_view(check.error().operation.data()) == "eigenpair.check");
+    REQUIRE(point->forward().used == 2);
+}
+TEST_CASE("Native flutter respects cancellation and action limits across calls",
+          "[.][CS-02][J1-D05][N4-07][N4-08]") {
+    auto point = native_point("solve-flutter-limited");
+    REQUIRE(point->forward().allowed == 1);
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    const auto first = point->extract(cancelled.get_token());
+    REQUIRE_FALSE(first);
+    REQUIRE(first.error().cause.code == Code::Cancelled);
+    REQUIRE(point->attempts() == 0);
+    REQUIRE(point->forward().used == 0);
+    const auto run = point->extract();
+    REQUIRE_FALSE(run);
+    CAPTURE(run.error().cause.operation.data());
+    REQUIRE(run.error().cause.code == Code::ResourceExceeded);
+    REQUIRE(run.error().diagnostics.actions == 1);
+    REQUIRE(point->attempts() == 1);
+    REQUIRE(point->forward().used == 1);
+    const auto again = point->extract();
+    REQUIRE_FALSE(again);
+    REQUIRE(again.error().cause.code == Code::ResourceExceeded);
+    REQUIRE(again.error().diagnostics.attempts == 0);
+    REQUIRE(point->attempts() == 1);
+    REQUIRE(point->forward().used == 1);
+}
+TEST_CASE("Native flutter extracts using the Case seed and SI scales",
+          "[.][CS-02][J1-D05][N4-07][N4-08]") {
+    auto point = native_point("solve-flutter-extract");
+    REQUIRE(point->diagonal().size() == 908);
+    REQUIRE(point->policy().checks.physical_coverage);
+    REQUIRE(point->policy().nev == 1);
+    REQUIRE(point->policy().ncv == 8);
+    REQUIRE(point->policy().limits.iterations == 8);
+    REQUIRE(point->policy().multiplier == 1);
+    auto run = point->extract();
+    CAPTURE(point->attempts(), point->forward().used);
+    if (!run)
+        FAIL(run.error().cause.operation.data()
+             << " code " << static_cast<int>(run.error().cause.code) << " converged "
+             << run.error().diagnostics.converged.value_or(999));
+    REQUIRE(run->initial == point->policy().initial);
+    REQUIRE(run->diagnostics.actions == point->forward().used);
+    REQUIRE_FALSE(run->candidates.empty());
+    for (const auto& item : run->candidates) {
+        CAPTURE(item.value, item.added_conjugate, run->diagnostics.backend_iterations.value_or(0));
+        REQUIRE(item.vector.size() == 908);
+    }
+    const auto again = point->extract();
+    REQUIRE_FALSE(again);
+    REQUIRE(again.error().cause.code == Code::ResourceExceeded);
+    REQUIRE(point->attempts() == 1);
 }
 TEST_CASE("Flutter Case prepares the selected PG branch and its own material window",
           "[CS-02][J1-D04][J1-D05][J1-D07][UW-D04]") {
@@ -1213,6 +1485,76 @@ TEST_CASE("Two-panel Case original coefficients and mapping inputs",
                        pg::PgValues(op.input().plate().reference().size()), pg::PgValues(count)};
     const auto& x = op.endpoint();
     const auto& e = op.limits();
+    SECTION("certified direction") {
+        const auto k = op.endpoint_key();
+        const uvlas::numeric::EigenStamp live{k.model, k.trial, k.generation, 1, 2, 3, 4, 5};
+        j1::HistoryComparison comparison(live, t.model, x);
+        const j1::HistoryVerification verify{
+            comparison, live, {236, 64ULL << 20, 100000000, 32768}};
+        auto changed = verify;
+        ++changed.live.scales;
+        auto stale = op.apply(direction, width, {}, &changed);
+        REQUIRE_FALSE(stale);
+        REQUIRE(stale.error().code == Code::StaleGeneration);
+        const auto plan = uvlas::numeric::comparison_plan(236);
+        REQUIRE(plan);
+        auto shortfall = verify;
+        shortfall.limits.bytes = plan->preparation_bytes - 1;
+        auto denied = op.apply(direction, width, {}, &shortfall);
+        REQUIRE_FALSE(denied);
+        REQUIRE(denied.error().code == Code::ResourceExceeded);
+        const auto copy = x;
+        auto other = comparison.admit(live, verify.limits, t.model, copy);
+        REQUIRE_FALSE(other);
+        REQUIRE(other.error().code == Code::StaleGeneration);
+        for (unsigned pass = 0; pass < 2; ++pass) {
+            if (pass)
+                direction[material + 3 * 6 + 3].hi *= -1;
+            const auto result = op.apply(direction, width, {}, &verify);
+            if (!result)
+                FAIL(result.error().operation.data()
+                     << " code " << static_cast<int>(result.error().code) << " pass " << pass);
+            REQUIRE(result->require_complete());
+            REQUIRE(result->component_error.size() == 908);
+            const auto& err = result->component_error;
+            const auto max_error = [&](std::size_t start, std::size_t n) {
+                double peak = 0;
+                for (std::size_t k0 = start; k0 < start + n; ++k0)
+                    peak = std::max(peak, *err.at(k0));
+                return peak;
+            };
+            const double q = max_error(0, 216), v = max_error(216, 216), g = max_error(864, 2),
+                         w = max_error(868, 36);
+            CAPTURE(q, v, g, w);
+            REQUIRE(q > 0);
+            REQUIRE(v > 0);
+            REQUIRE(g > 0);
+            REQUIRE(w > 0);
+            REQUIRE(q <= 8.207e-24);
+            REQUIRE(v <= 4.924e-23);
+            REQUIRE(g <= 2.709e-21);
+            REQUIRE(w <= 1.887e-17);
+        }
+    }
+    SECTION("original action") {
+        j1::TransientPoint fixed;
+        pg::shell::Bdf2Point point;
+        for (unsigned index : {2u, 216u, 217u, 218u, 235u}) {
+            CAPTURE(index);
+            const auto actual = j1::column_test::take(
+                j1::comparison_detail::original_column(t.model, x, e, index, fixed));
+            const auto reference = j1::column_test::original_column(t, x, e, point, index);
+            REQUIRE(actual.rows.size() == 236);
+            for (std::size_t r = 0; r < actual.rows.size(); ++r) {
+                CAPTURE(r);
+                REQUIRE(bool(actual.rows[r].center == reference.rows[r].first));
+                REQUIRE(bool(actual.rows[r].radius == reference.rows[r].second));
+            }
+        }
+        auto invalid = j1::comparison_detail::original_column(t.model, x, e, 236, fixed);
+        REQUIRE_FALSE(invalid);
+        REQUIRE(invalid.error().code == Code::InvalidInput);
+    }
     SECTION("residual") {
         const auto product = j1::column_test::take(op.apply(direction, width));
         j1::column_test::export_mapping(t, x, e, product);

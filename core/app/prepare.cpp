@@ -1,8 +1,11 @@
 #include "app/prepare.hpp"
 
 #include "app/catalog.hpp"
+#include "app/flutter.hpp"
 #include "app/static_output.hpp"
 #include "io/external_detail.hpp"
+#include "io/flutter_extraction.hpp"
+#include "io/flutter_queue.hpp"
 #include "io/flutter_search.hpp"
 #include "io/prescribed_checkpoint.hpp"
 #include "io/static_files.hpp"
@@ -175,42 +178,17 @@ public:
         return std::unexpected(numeric::Failure(numeric::Code::ResourceExceeded, "run.samples"));
     }
 };
-numeric::Result<std::string>
-integrate(const io::CheckedCase& checked, const std::filesystem::path* resume,
-          const std::string& destination, const std::filesystem::path& si,
-          const io::Rational& requested, unsigned intervals, const std::stop_token& stop) {
-    using namespace io::schema_detail;
-    const auto& source = checked.input();
-    auto prepared = io::prepare_prescribed_files(source, si, files, stop);
-    const auto* policy = prepared ? &prepared->equilibrium().numerics() : nullptr;
-    auto fail = [&](numeric::Failure failure) {
-        return publish_static(source, destination, &requested, intervals, policy,
-                              std::unexpected(failure), stop);
-    };
-    if (!prepared)
-        return fail(prepared.error());
-    if (requested != prepared->interval().step)
-        return fail(numeric::Failure(numeric::Code::InvalidInput, "run.interval_step"));
-    const auto root = ExternalAccess::root(source.catalog());
-    const auto cadence =
-        integer(field(field(field(root, "output"), "observations"), "every_steps"));
-    if (cadence <= 0 || !policy->scales.aero || !policy->scales.structural_velocity)
-        return fail(numeric::Failure(numeric::Code::InvalidInput, "run.interval_policy"));
-    // Reject the run when even the stored sample objects exceed the Case
-    // budget, before allocating variable-size integer or CSV buffers.
-    const auto max_bytes = integer(field(field(root, "resources"), "maximum_memory_bytes"));
-    const auto requests =
-        field(field(field(root, "output"), "observations"), "observations").size();
-    const auto sample_count = prepared->interval().end / prepared->interval().step;
-    const io::Rational stride = cadence;
-    const io::Rational groups = (sample_count + stride - 1) / stride;
-    const boost::multiprecision::cpp_int sample_bound = 1 + numerator(groups) / denominator(groups);
-    if (max_bytes <= 0 ||
-        sample_bound * (sizeof(TimedSample) +
-                        io::Rational(requests) *
-                            (sizeof(io::StaticObservation) + 6 * sizeof(io::ObservedComponent))) >
-            max_bytes)
-        return fail(numeric::Failure(numeric::Code::ResourceExceeded, "run.samples"));
+struct MaterialControls {
+    io::StaticRunLimits cfg;
+    coupled::j1::InitialLimits initial;
+    coupled::j1::AdvanceLimits controls;
+};
+numeric::Result<MaterialControls> material_controls(const io::StaticNumerics* policy,
+                                                    const io::Rational& requested,
+                                                    unsigned intervals) {
+    if (!policy->scales.aero || !policy->scales.structural_velocity)
+        return std::unexpected(
+            numeric::Failure(numeric::Code::InvalidInput, "run.interval_policy"));
     auto cfg = run_limits();
     cfg.wake_intervals = intervals;
     const auto& steady = cfg.solver.tangent.value;
@@ -237,7 +215,7 @@ integrate(const io::CheckedCase& checked, const std::filesystem::path* resume,
     const io::Rational radius = io::Rational(force) / 10000000000LL;
     const auto transport = io::material_transport(*policy, requested);
     if (!transport)
-        return fail(transport.error());
+        return std::unexpected(transport.error());
     const coupled::j1::InitialLimits initial{
         {{exact, exact, std::min(20U, policy->maximum_subdivisions)},
          {steady.reference, steady.bytes, steady.actions, steady.conversion, steady.contact},
@@ -270,6 +248,49 @@ integrate(const io::CheckedCase& checked, const std::filesystem::path* resume,
     const io::Rational allowance = search * io::Rational(controls.solve.linear_fraction) / 8;
     controls.solve.endpoint.value.reduced = allowance;
     controls.solve.endpoint.derivative.reduced = allowance;
+    return MaterialControls{std::move(cfg), initial, std::move(controls)};
+}
+numeric::Result<std::string>
+integrate(const io::CheckedCase& checked, const std::filesystem::path* resume,
+          const std::string& destination, const std::filesystem::path& si,
+          const io::Rational& requested, unsigned intervals, const std::stop_token& stop) {
+    using namespace io::schema_detail;
+    const auto& source = checked.input();
+    auto prepared = io::prepare_prescribed_files(source, si, files, stop);
+    const auto* policy = prepared ? &prepared->equilibrium().numerics() : nullptr;
+    auto fail = [&](numeric::Failure failure) {
+        return publish_static(source, destination, &requested, intervals, policy,
+                              std::unexpected(failure), stop);
+    };
+    if (!prepared)
+        return fail(prepared.error());
+    if (requested != prepared->interval().step)
+        return fail(numeric::Failure(numeric::Code::InvalidInput, "run.interval_step"));
+    const auto root = ExternalAccess::root(source.catalog());
+    const auto cadence =
+        integer(field(field(field(root, "output"), "observations"), "every_steps"));
+    if (cadence <= 0)
+        return fail(numeric::Failure(numeric::Code::InvalidInput, "run.interval_policy"));
+    // Reject the run when even the stored sample objects exceed the Case
+    // budget, before allocating variable-size integer or CSV buffers.
+    const auto max_bytes = integer(field(field(root, "resources"), "maximum_memory_bytes"));
+    const auto requests =
+        field(field(field(root, "output"), "observations"), "observations").size();
+    const auto sample_count = prepared->interval().end / prepared->interval().step;
+    const io::Rational stride = cadence;
+    const io::Rational groups = (sample_count + stride - 1) / stride;
+    const boost::multiprecision::cpp_int sample_bound = 1 + numerator(groups) / denominator(groups);
+    if (max_bytes <= 0 ||
+        sample_bound * (sizeof(TimedSample) +
+                        io::Rational(requests) *
+                            (sizeof(io::StaticObservation) + 6 * sizeof(io::ObservedComponent))) >
+            max_bytes)
+        return fail(numeric::Failure(numeric::Code::ResourceExceeded, "run.samples"));
+    auto limits = material_controls(policy, requested, intervals);
+    if (!limits)
+        return fail(limits.error());
+    const auto& [cfg, initial, controls] = *limits;
+    const auto& exact = initial.work;
     Samples samples(*prepared, cfg.observations, stop, static_cast<std::uint64_t>(cadence));
     const auto shell = prepared->equilibrium().plate().input().data().shell;
     const auto checkpoint = field(field(root, "output"), "checkpoint");
@@ -322,6 +343,114 @@ integrate(const io::CheckedCase& checked, const std::filesystem::path* resume,
                           stop);
 }
 } // namespace
+numeric::Result<void> visit_flutter(const io::CheckedCase& checked, const std::filesystem::path& si,
+                                    FlutterVisitor& visitor, const std::stop_token& stop) noexcept
+    try {
+    using namespace io::schema_detail;
+    using numeric::Code;
+    using numeric::Failure;
+    io::FlutterProgress progress;
+    auto search = io::prepare_flutter_search(checked, si, files, stop);
+    if (!search)
+        return std::unexpected(search.error());
+    const auto analysis = field(ExternalAccess::root(checked.input().catalog()), "analysis");
+    if (tag(field(field(analysis, "wake"), "retention")) != "closed_window")
+        return std::unexpected(Failure(Code::Unsupported, "flutter.solver"));
+
+    auto queue = io::FlutterQueue::make(*search, {16384, 100000, 100000}, stop);
+    if (!queue)
+        return std::unexpected(queue.error());
+    // Every connected component needs at least two distinct endpoints
+    // on every branch. This lower bound is not an estimate of coverage.
+    if (queue->ranges().size() > search->maximum_points / 2)
+        return std::unexpected(Failure(Code::ResourceExceeded, "flutter.maximum_points"));
+    const auto components = queue->ranges().size() / search->covered_branches.size();
+    for (auto id : search->covered_branches) {
+        const auto branch = std::ranges::find(search->branches, id, &io::FlutterBranch::id);
+        if (branch == search->branches.end() || !branch->sweep)
+            return std::unexpected(Failure(Code::InvalidInput, "flutter.branch"));
+        if (components > branch->sweep->maximum_points / 2)
+            return std::unexpected(Failure(Code::ResourceExceeded, "flutter.branch_points"));
+    }
+    std::vector<io::CaseHistory::Parent> anchors(search->covered_branches.size());
+    for (;;) {
+        auto scheduled = queue->next(stop);
+        if (!scheduled)
+            return std::unexpected(scheduled.error());
+        if (!*scheduled)
+            break;
+        const auto& trial = **scheduled;
+        const auto branch =
+            std::ranges::find(search->branches, trial.branch, &io::FlutterBranch::id);
+        const auto pos = std::ranges::find(search->covered_branches, trial.branch);
+        const auto interval = std::ranges::find_if(search->intervals, [&](const auto& span) {
+            return span.lower <= trial.speed && trial.speed <= span.upper;
+        });
+        if (branch == search->branches.end() || pos == search->covered_branches.end() ||
+            interval == search->intervals.end())
+            return std::unexpected(Failure(Code::StaleGeneration, "flutter.trial"));
+        auto& anchor = anchors[static_cast<std::size_t>(pos - search->covered_branches.begin())];
+        if (trial.from && (!anchor || anchor->speed() != *trial.from ||
+                           anchor->equilibrium().branch.conditions.key.generation != trial.parent))
+            return std::unexpected(Failure(Code::StaleGeneration, "flutter.parent"));
+        auto point = io::prepare_flutter_point(checked, si, files, trial.branch, trial.speed, stop,
+                                               progress);
+        if (!point)
+            return std::unexpected(point.error());
+        const auto& data = point->plate().input().data();
+        if (!data.window || data.source.digest != search->source.digest ||
+            data.requirements.digest != search->requirements.digest)
+            return std::unexpected(Failure(Code::StaleGeneration, "flutter.source"));
+        auto clock = numeric::ExecutionBudget::start(progress.start, point->numerics().execution);
+        if (!clock)
+            return std::unexpected(clock.error());
+        auto limits = material_controls(&point->numerics(), search->step, data.window->intervals);
+        if (!limits)
+            return std::unexpected(limits.error());
+        const auto proof = certify(point->plate(), point->numerics(), stop);
+        if (!proof)
+            return std::unexpected(proof.error());
+        const coupled::transfer::Key key{1, trial.attempt, data.shell, 1, 1};
+        auto history =
+            trial.from ? io::CaseHistory::continue_flutter(std::move(*point), key, limits->cfg,
+                                                           limits->controls.solve, *anchor, stop)
+                       : io::CaseHistory::prepare_flutter(std::move(*point), key, limits->cfg,
+                                                          limits->controls.solve, stop);
+        if (!history)
+            return std::unexpected(history.error());
+        const auto spent = (*history)->execution(stop);
+        if (!spent)
+            return std::unexpected(spent.error());
+        progress.iterations += spent->spent.iterations;
+        auto candidate = (*history)->anchor();
+        auto visit =
+            visitor.visit(*search, *branch, *interval, trial.speed, std::move(*history), stop);
+        if (!visit)
+            return std::unexpected(visit.error());
+        auto end = clock->inspect(stop);
+        if (!end)
+            return std::unexpected(end.error());
+        auto accepted = queue->submit(
+            trial, trial.from ? io::FlutterReport::Corrected : io::FlutterReport::Seed, stop);
+        if (!accepted)
+            return std::unexpected(accepted.error());
+        anchor = std::move(candidate);
+    }
+    for (const auto& range : queue->ranges()) {
+        if (range.state == io::FlutterState::PointLimit)
+            return std::unexpected(Failure(Code::ResourceExceeded, "flutter.point_limit"));
+        if (range.state != io::FlutterState::ReachedUpper)
+            return std::unexpected(
+                Failure(Code::EigenCoverageUnresolved, "flutter.unresolved_range"));
+    }
+    return {};
+} catch (numeric::Code code) {
+    return std::unexpected(numeric::Failure(code, "flutter.visit"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(numeric::Failure(numeric::Code::ResourceExceeded, "flutter.visit"));
+} catch (...) {
+    return std::unexpected(numeric::Failure(numeric::Code::InvalidInput, "flutter.visit"));
+}
 numeric::Result<std::string> run_static(const io::CheckedCase& checked,
                                         const std::filesystem::path& si,
                                         std::optional<std::string_view> seconds, unsigned intervals,
@@ -337,8 +466,49 @@ numeric::Result<std::string> run_static(const io::CheckedCase& checked,
                            io::schema_detail::tag(analysis, "physics") == "coupled";
     if (resume && !transient)
         return std::unexpected(numeric::Failure(numeric::Code::Unsupported, "resume.analysis"));
-    if (io::schema_detail::tag(analysis) == "flutter")
-        return flutter(checked, si, stop);
+    if (io::schema_detail::tag(analysis) == "flutter") {
+        if (seconds || intervals != 1)
+            return std::unexpected(numeric::Failure(numeric::Code::InvalidInput, "run.no_wake"));
+        struct CheckCandidates final : FlutterVisitor {
+            numeric::Result<void> visit(const io::FlutterSearch&, const io::FlutterBranch& branch,
+                                        const io::FlutterInterval&, const io::Rational&,
+                                        io::CaseHistory::Owner history,
+                                        const std::stop_token& token) noexcept override try {
+                const auto key = history->endpoint_key();
+                // Local revisions for this fixed history layout, SI scaling,
+                // two-word arithmetic, direct map and Arnoldi implementation.
+                const numeric::EigenStamp stamp{key.model, key.trial, key.generation, 1, 1, 1,
+                                                1,         1};
+                const io::Rational gap(1, boost::multiprecision::cpp_int(1) << 80);
+                const io::ExtractionWork work{stamp, trace, gap, gap, gap, 1e-12};
+                constexpr io::FlutterAdmission admission{{16384, 100000}, 1000000, 64ULL << 20, {}};
+                auto point =
+                    io::FlutterExtraction::prepare(std::move(history), admission, work, token);
+                if (!point)
+                    return std::unexpected(point.error());
+                auto batch = (*point)->extract(token);
+                if (!batch)
+                    return std::unexpected(batch.error().cause);
+                for (std::size_t i = 0; i < batch->candidates.size(); ++i) {
+                    auto pair = (*point)->check_right(*batch, i, branch.id, token);
+                    if (!pair)
+                        return std::unexpected(pair.error());
+                }
+                return {};
+            } catch (const std::bad_alloc&) {
+                return std::unexpected(
+                    numeric::Failure(numeric::Code::ResourceExceeded, "flutter.candidates"));
+            } catch (...) {
+                return std::unexpected(
+                    numeric::Failure(numeric::Code::PrecisionUnresolved, "flutter.candidates"));
+            }
+        } candidates;
+        auto visited = visit_flutter(checked, si, candidates, stop);
+        if (!visited)
+            return std::unexpected(visited.error());
+        return std::unexpected(numeric::Failure(numeric::Code::EigenCoverageUnresolved,
+                                                "flutter.coverage_unresolved"));
+    }
     if (io::schema_detail::tag(analysis) == "static" &&
         io::schema_detail::tag(analysis, "physics") == "structural") {
         if (seconds)

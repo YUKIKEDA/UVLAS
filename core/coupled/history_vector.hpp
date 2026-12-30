@@ -1,5 +1,6 @@
 #pragma once
 #include "coupled/transient_newton.hpp"
+#include "numeric/verified_comparison.hpp"
 
 #include <optional>
 
@@ -34,10 +35,16 @@ history_residuals(const TransientModel&, const StepLinearization&, structure::Pg
                   const std::stop_token& = {}) noexcept;
 [[nodiscard]] numeric::Result<std::size_t>
 history_dimension(const TransientModel&, const TransientParent::Owner&) noexcept;
+class HistoryComparison;
+struct HistoryVerification {
+    HistoryComparison& comparison;
+    numeric::EigenStamp live;
+    numeric::ComparisonLimits limits;
+};
 [[nodiscard]] numeric::Result<HistoryProduct>
 apply_history_vector(const TransientModel&, const TransientInput&, aero::detail::FixedAge,
                      std::span<const numeric::WordPair>,
                      const structure::Rational& conversion_limit, const TransientControls&,
                      const std::stop_token& = {}, numeric::ExecutionBudget* = nullptr,
-                     FixedAgeWorkspace* = nullptr) noexcept;
+                     FixedAgeWorkspace* = nullptr, const HistoryVerification* = nullptr) noexcept;
 } // namespace uvlas::coupled::j1

@@ -3,6 +3,7 @@
 
 #include <array>
 #include <complex>
+#include <limits>
 
 namespace uvlas::numeric {
 // Candidate generation only. The fixed operator is D^-1 A D / s_lambda.
@@ -27,6 +28,8 @@ struct ArnoldiLimits {
     // Candidate capacity includes one possible conjugate at the boundary.
     // The backend estimate is not an RSS bound. Operator scratch is separate.
     std::uint64_t order, candidates, ncv, iterations, bytes, backend_estimate_bytes;
+    // Combined estimate for a live candidate batch and backend scratch.
+    std::uint64_t combined_bytes = std::numeric_limits<std::uint64_t>::max();
 };
 struct ArnoldiDiagnostics {
     std::size_t requested, subspace;

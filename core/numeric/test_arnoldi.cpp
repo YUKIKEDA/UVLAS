@@ -1,4 +1,5 @@
 #include "numeric/arnoldi.hpp"
+#include "numeric/multiplier_rates.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -184,7 +185,7 @@ TEST_CASE("Right Ritz restoration retains both words and charges physical rechec
     d[7] = 1;
     REQUIRE(physical.calls == 0);
     for (std::size_t i = 0; i < 2; ++i) {
-        const auto result = run(i);
+        auto result = run(i);
         REQUIRE(result);
         REQUIRE(std::abs(std::abs(result->eigenvalue.imag.hi) - 20) < 1e-12);
         REQUIRE(result->residual_upper <= 1e-12);
@@ -192,9 +193,25 @@ TEST_CASE("Right Ritz restoration retains both words and charges physical rechec
         REQUIRE(w.lo != 0);
         REQUIRE(w.lo == std::fma(d[result->pivot],
                                  batch->candidates[i].vector[result->pivot].real(), -w.hi));
+        const auto z = std::complex<double>(result->eigenvalue.real.hi, result->eigenvalue.imag.hi);
+        const auto rated = with_rates(std::move(result), boost::multiprecision::cpp_rational(1, 4));
+        REQUIRE(rated);
+        REQUIRE(rated->rates.principal);
+        const auto& principal = *rated->rates.principal;
+        REQUIRE(std::abs(principal.growth.lower.convert_to<double>() - 4 * std::log(std::abs(z))) <
+                1e-13);
+        REQUIRE(std::abs(principal.angular_frequency.upper.convert_to<double>() - 4 * std::arg(z)) <
+                1e-13);
+        REQUIRE(rated->pair.residual_upper <= 1e-12);
     }
     REQUIRE(quota.used == 13);
-    reject(run(0), Code::ResourceExceeded);
+    auto limited = run(0);
+    reject(limited, Code::ResourceExceeded);
+    const auto operation = limited.error().operation;
+    const auto denied = with_rates(std::move(limited), 1);
+    REQUIRE_FALSE(denied);
+    REQUIRE(denied.error().code == Code::ResourceExceeded);
+    REQUIRE(denied.error().operation == operation);
     REQUIRE(physical.calls == 4);
 }
 TEST_CASE("Arnoldi rejects clipped dimensions and missing initial or extra capacity before use",
@@ -228,6 +245,16 @@ TEST_CASE("Arnoldi rejects clipped dimensions and missing initial or extra capac
     reject(request, l, Code::ResourceExceeded);
     l = caps;
     l.bytes = 0;
+    reject(request, l, Code::ResourceExceeded);
+    l = caps;
+    // Each allocation fits on its own. The combined peak is one byte too large.
+    Rotation sample;
+    ActionQuota available{100, 0};
+    auto result = largest_magnitude(sample, request, caps, available);
+    REQUIRE(result);
+    l.combined_bytes = result->diagnostics.bytes + result->diagnostics.backend_estimate_bytes;
+    REQUIRE(largest_magnitude(sample, request, l, available));
+    --l.combined_bytes;
     reject(request, l, Code::ResourceExceeded);
     l = caps;
     l.backend_estimate_bytes = 0;

@@ -73,7 +73,10 @@ add_library(uvlas_operators STATIC
     io/static_execution.cpp
     io/case_speeds.cpp
     io/flutter_search.cpp
+    io/flutter_queue.cpp
+    io/branch_metric.cpp
     io/flutter_arnoldi.cpp
+    io/flutter_extraction.cpp
     io/history_diagonal.cpp
     io/traction_execution.cpp
     io/static_plate.cpp
@@ -94,6 +97,7 @@ add_library(uvlas_operators STATIC
     coupled/endpoint_history.cpp
     coupled/transient_newton.cpp
     coupled/history_vector.cpp
+    coupled/history_comparison.cpp
     coupled/mapping_radii.cpp
     coupled/endpoint_radii.cpp
     coupled/scaled_history.cpp
@@ -123,6 +127,7 @@ add_library(uvlas_operators STATIC
     numeric/execution.cpp
     numeric/gmres.cpp
     numeric/known_spectrum.cpp
+    numeric/multiplier_rates.cpp
     numeric/eigenpair.cpp
     numeric/verified_comparison.cpp
     numeric/arnoldi.cpp
@@ -224,6 +229,7 @@ operator_test(recovery_j1 coupled/test_recovery_j1.cpp)
 operator_test(endpoint_chunks io/test_endpoint_chunks.cpp)
 operator_test(endpoint_history coupled/test_endpoint_history.cpp)
 operator_test(known_spectrum numeric/test_known_spectrum.cpp)
+operator_test(multiplier_rates numeric/test_multiplier_rates.cpp)
 operator_test(eigenpair numeric/test_eigenpair.cpp)
 operator_test(verified_comparison numeric/test_verified_comparison.cpp)
 operator_test(mapping_radii coupled/test_mapping_radii.cpp)

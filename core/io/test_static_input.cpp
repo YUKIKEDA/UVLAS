@@ -1,12 +1,17 @@
+#include "app/catalog.hpp"
+#include "io/branch_metric.hpp"
 #include "io/checkpoint_fields.hpp"
+#include "io/flutter_queue.hpp"
 #include "io/reference_native.hpp"
 #include "io/static_files.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -52,6 +57,326 @@ constexpr PlatePreparationLimits prep{{21, 933, 10000000, 1000000, 2000000000},
 constexpr InputLimits doc{
     1048576, 128, 100000, 50000, 1024, 256, 500000, Admission::EstimateAdmission, 500000000};
 constexpr StaticInputLimits config{{0}, {99}, doc, doc, limits, cap, prep, 500000000};
+TEST_CASE("Branch metric weights the physical reduced columns and exact speed",
+          "[CS-02][FD-10][J1-D08][IO4-01]") {
+    const auto point = [](std::string suffix, std::uint64_t branch = 1) {
+        const auto root = std::filesystem::path(UVLAS_PLATE_INPUTS);
+        const auto label = "solve-flutter-metric" + suffix + "-free-zero";
+        const auto source = uvlas::app::load_case(root / (label + ".json"));
+        REQUIRE(source);
+        const auto& host = uvlas::app::acquisition;
+        const StaticFileLimits files{
+            {{1}, {2}, host.input, host.input, host.catalog, cap, prep, 500000000},
+            host.manifest,
+            host.manifest,
+            host.manifest,
+            256 * 1024};
+        return prepare_flutter_point(*source, root / (label + ".si"), files, branch, 6);
+    };
+    constexpr ExactLimits each{16384, 100000};
+    SECTION("the Case must agree with Numerics even for a dependent state") {
+        for (auto suffix : {"-mismatch", "-eliminated"}) {
+            auto input = point(suffix);
+            REQUIRE(input);
+            auto wrong = BranchMetric::prepare(*input, each);
+            REQUIRE_FALSE(wrong);
+            REQUIRE(wrong.error().code == Code::InvalidInput);
+            REQUIRE(std::string_view(wrong.error().operation.data()) == "flutter.metric_scale");
+        }
+    }
+    SECTION("orientation, two-word cancellation and finite range") {
+        auto input = point("");
+        REQUIRE(input);
+        auto metric = BranchMetric::prepare(*input, each);
+        if (!metric)
+            FAIL(metric.error().operation.data()
+                 << " code " << static_cast<int>(metric.error().code));
+        constexpr std::size_t shell = 3 * 72;
+        constexpr std::size_t n = shell + 3 * 2 * 3;
+        REQUIRE(metric->order() == n);
+        std::vector<double> x(n), y(n), low(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            x[i] = static_cast<double>((i < shell ? 2 : 9) + i % 3);
+            y[i] = 2 * x[i];
+        }
+        const auto forward = metric->product({x, low, 13}, {y, low, -13});
+        REQUIRE(forward);
+        REQUIRE(*forward == 2 * n - 1);
+        auto other = point("", 2);
+        REQUIRE(other);
+        auto second = BranchMetric::prepare(*other, each);
+        REQUIRE(second);
+        const auto weighted = second->product({x, low, 13}, {y, low, -13});
+        REQUIRE(weighted);
+        REQUIRE(*weighted == Rational(2 * n) - Rational(1, 4));
+        std::ranges::fill(x, 0.);
+        std::ranges::fill(y, 0.);
+        x[0] = 2.;
+        y[0] = -2.;
+        low[0] = 0x1p-98;
+        std::vector<double> zero(n);
+        const auto reverse = metric->product({x, low, 13}, {y, zero, 13});
+        REQUIRE(reverse);
+        REQUIRE(*reverse == -Rational(1, boost::multiprecision::cpp_int(1) << 99));
+        const auto orthogonal = metric->product({x, zero, 13}, {y, zero, 13});
+        REQUIRE(orthogonal);
+        REQUIRE(*orthogonal == 0);
+        for (double value : {0x1p-600, 0x1p+600}) {
+            x[0] = value;
+            auto square = metric->product({x, zero, 0}, {x, zero, 0});
+            REQUIRE(square);
+            REQUIRE(*square == Rational(value) * Rational(value) / 4);
+        }
+        std::stop_source cancel;
+        cancel.request_stop();
+        const BranchDirection full{x, zero, 0};
+        const auto stopped = metric->product(full, full, cancel.get_token());
+        REQUIRE_FALSE(stopped);
+        REQUIRE(stopped.error().code == Code::Cancelled);
+        REQUIRE_FALSE(metric->product({x, {}, 0}, full));
+        REQUIRE_FALSE(BranchMetric::prepare(*input, {16384, 1}));
+        x[0] = std::numeric_limits<double>::infinity();
+        const auto invalid = metric->product(full, full);
+        REQUIRE_FALSE(invalid);
+        REQUIRE(invalid.error().code == Code::Nonfinite);
+    }
+}
+TEST_CASE("Flutter queue advances only by corrected same-branch steps", "[CS-02][IO4-01][J1-D08]") {
+    const auto root = std::filesystem::path(UVLAS_PLATE_INPUTS);
+    const auto source = uvlas::app::load_case(root / "solve-flutter-visit-free-zero.json");
+    REQUIRE(source);
+    const auto& host = uvlas::app::acquisition;
+    const StaticFileLimits files{
+        {{1}, {2}, host.input, host.input, host.catalog, cap, prep, 500000000},
+        host.manifest,
+        host.manifest,
+        host.manifest,
+        256 * 1024};
+    auto search = prepare_flutter_search(*source, root / "solve-flutter-visit-free-zero.si", files);
+    REQUIRE(search);
+    constexpr FlutterQueueLimits allowed{256, 32, 100};
+    using R = FlutterReport;
+    using S = FlutterState;
+    auto run = [&](FlutterQueue& queue, std::uint64_t branch, const Rational& speed, R report) {
+        const auto next = queue.next();
+        REQUIRE(next);
+        REQUIRE(next->has_value());
+        const auto& request = **next;
+        REQUIRE(request.branch == branch);
+        REQUIRE(request.speed == speed);
+        REQUIRE(queue.submit(request, report));
+    };
+    auto done = [](const FlutterQueue& queue) {
+        const auto next = queue.next();
+        REQUIRE(next);
+        REQUIRE_FALSE(next->has_value());
+    };
+    SECTION(
+        "overlap is a union, equal speeds remain separate across branches, global cap applies") {
+        const auto size = search->intervals.size();
+        auto q = FlutterQueue::make(*search, allowed);
+        REQUIRE(q);
+        REQUIRE(q->ranges().size() == 2);
+        REQUIRE(q->ranges()[0].interval.lower == 6);
+        REQUIRE(q->ranges()[0].interval.upper == 9);
+        REQUIRE(search->intervals.size() == size);
+        run(*q, 2, 6, R::Seed);
+        run(*q, 1, 6, R::Seed);
+        run(*q, 2, 7, R::Corrected);
+        run(*q, 1, 7, R::Corrected);
+        run(*q, 2, 8, R::Corrected);
+        done(*q);
+        REQUIRE(q->journal().size() == 5);
+        REQUIRE(q->ranges()[0].lower() == 8);
+        REQUIRE(q->ranges()[1].lower() == 7);
+        for (const auto& range : q->ranges())
+            REQUIRE(range.state == S::PointLimit);
+    }
+    search->covered_branches = {1};
+    auto& sweep = *search->branches[0].sweep;
+    SECTION("wrong identity, branch, parent, independent endpoint and duplicate reports cannot "
+            "commit") {
+        auto q = FlutterQueue::make(*search, allowed);
+        REQUIRE(q);
+        run(*q, 1, 6, R::Seed);
+        const auto pending = q->next();
+        REQUIRE(pending);
+        REQUIRE(pending->has_value());
+        const auto& item = **pending;
+        for (unsigned i = 0; i < 8; ++i) {
+            auto wrong = item;
+            switch (i) {
+            case 0:
+                wrong.source[0] ^= 1;
+                break;
+            case 1:
+                wrong.requirements[0] ^= 1;
+                break;
+            case 2:
+                wrong.step += 1;
+                break;
+            case 3:
+                wrong.branch = 2;
+                break;
+            case 4:
+                wrong.attempt += 1;
+                break;
+            case 5:
+                wrong.parent = 0;
+                break;
+            case 6:
+                wrong.from.reset();
+                break;
+            default:
+                wrong.speed = 9;
+                break;
+            }
+            auto result = q->submit(wrong, R::Corrected);
+            REQUIRE_FALSE(result);
+            REQUIRE(result.error().code == Code::StaleGeneration);
+        }
+        REQUIRE_FALSE(q->submit(item, R::Seed));
+        std::stop_source cancel;
+        cancel.request_stop();
+        REQUIRE_FALSE(q->submit(item, R::Corrected, cancel.get_token()));
+        REQUIRE(q->journal().size() == 1);
+        REQUIRE(q->ranges()[0].lower() == 6);
+        REQUIRE(q->submit(item, R::Corrected));
+        REQUIRE_FALSE(q->submit(item, R::Corrected));
+        run(*q, 1, 8, R::Corrected);
+        run(*q, 1, 9, R::Corrected);
+        done(*q);
+        REQUIRE(q->ranges()[0].state == S::ReachedUpper);
+        REQUIRE(q->journal().back().trial.parent == 3);
+    }
+    SECTION("branch cap and a new seed across a gap") {
+        search->intervals = {{9, 10}, {6, 7}};
+        sweep.maximum_points = 3;
+        auto q = FlutterQueue::make(*search, allowed);
+        REQUIRE(q);
+        run(*q, 1, 6, R::Seed);
+        run(*q, 1, 7, R::Corrected);
+        run(*q, 1, 9, R::Seed);
+        done(*q);
+        REQUIRE(q->journal().back().trial.parent == 0);
+        REQUIRE(q->ranges()[0].state == S::ReachedUpper);
+        REQUIRE(q->ranges()[1].state == S::PointLimit);
+    }
+    SECTION("a fold, ambiguous branch and rejected seed remain unresolved") {
+        for (auto report : {R::LimitPoint, R::AmbiguousBranch, R::Rejected}) {
+            for (bool enable : {true, false}) {
+                sweep.enable_at_limit = enable;
+                auto q = FlutterQueue::make(*search, allowed);
+                REQUIRE(q);
+                if (report == R::Rejected)
+                    run(*q, 1, 6, report);
+                else {
+                    run(*q, 1, 6, R::Seed);
+                    run(*q, 1, 7, report);
+                }
+                done(*q);
+                const auto expected = report == R::Rejected          ? S::Rejected
+                                      : report == R::AmbiguousBranch ? S::AmbiguousBranch
+                                      : enable                       ? S::NeedsArclength
+                                                                     : S::LimitPoint;
+                REQUIRE(q->ranges()[0].state == expected);
+                REQUIRE(q->ranges()[0].lower() == 6);
+            }
+        }
+    }
+    SECTION("an inadmissible tail is not rounded into coverage") {
+        search->intervals = {{6, Rational(29, 4)}};
+        auto q = FlutterQueue::make(*search, allowed);
+        REQUIRE(q);
+        run(*q, 1, 6, R::Seed);
+        done(*q);
+        REQUIRE(q->ranges()[0].state == S::NoIncrement);
+        sweep.initial = sweep.maximum = 2;
+        search->intervals = {{6, Rational(17, 2)}};
+        q = FlutterQueue::make(*search, allowed);
+        REQUIRE(q);
+        run(*q, 1, 6, R::Seed);
+        run(*q, 1, Rational(15, 2), R::Corrected);
+        run(*q, 1, Rational(17, 2), R::Corrected);
+        done(*q);
+        REQUIRE(q->ranges()[0].state == S::ReachedUpper);
+    }
+    SECTION("failed corrector leaves the parent unchanged and spends both retry budgets") {
+        sweep.minimum = Rational(1, 8);
+        for (bool global : {true, false}) {
+            sweep.maximum_retries = global ? 2 : 1;
+            search->maximum_retries = global ? 1 : 2;
+            auto q = FlutterQueue::make(*search, allowed);
+            REQUIRE(q);
+            run(*q, 1, 6, R::Seed);
+            run(*q, 1, 7, R::Reduce);
+            run(*q, 1, Rational(13, 2), R::Reduce);
+            done(*q);
+            REQUIRE(q->ranges()[0].state == S::RetryLimit);
+            REQUIRE(q->ranges()[0].parent == 1);
+            REQUIRE(q->journal().back().trial.parent == 1);
+            REQUIRE(q->ranges()[0].lower() == 6);
+        }
+    }
+    SECTION("a successful retry advances from the original parent") {
+        search->intervals = {{6, 7}};
+        sweep.minimum = Rational(1, 2);
+        search->maximum_retries = sweep.maximum_retries = 1;
+        auto q = FlutterQueue::make(*search, allowed);
+        REQUIRE(q);
+        run(*q, 1, 6, R::Seed);
+        run(*q, 1, 7, R::Reduce);
+        run(*q, 1, Rational(13, 2), R::Corrected);
+        run(*q, 1, 7, R::Corrected);
+        done(*q);
+        REQUIRE(q->journal()[2].trial.parent == 1);
+        REQUIRE(q->journal()[3].trial.parent == 3);
+        REQUIRE(q->ranges()[0].state == S::ReachedUpper);
+    }
+    SECTION("a generated key exceeding its bound cannot partially commit") {
+        sweep.minimum = sweep.initial = Rational(1, 4);
+        auto q = FlutterQueue::make(*search, {4, 32, 100});
+        REQUIRE(q);
+        const auto request = q->next();
+        REQUIRE(request);
+        REQUIRE(request->has_value());
+        const auto result = q->submit(**request, R::Seed);
+        REQUIRE_FALSE(result);
+        REQUIRE(result.error().code == Code::ResourceExceeded);
+        REQUIRE(q->journal().empty());
+        REQUIRE_FALSE(q->ranges()[0].accepted);
+        const auto retry = q->next();
+        REQUIRE(retry);
+        REQUIRE(*retry == *request);
+    }
+    SECTION("distinct exact keys with identical double values") {
+        const Rational tiny(1, boost::multiprecision::cpp_int(1) << 100);
+        search->intervals = {{6, 6 + 2 * tiny}};
+        sweep.minimum = sweep.initial = sweep.maximum = tiny;
+        auto q = FlutterQueue::make(*search, allowed);
+        REQUIRE(q);
+        run(*q, 1, 6, R::Seed);
+        run(*q, 1, 6 + tiny, R::Corrected);
+        run(*q, 1, 6 + 2 * tiny, R::Corrected);
+        done(*q);
+        REQUIRE(q->ranges()[0].state == S::ReachedUpper);
+        REQUIRE_FALSE(FlutterQueue::make(*search, {64, 32, 100}));
+    }
+    SECTION("host limits and fixed seed policy cannot imply continuation") {
+        REQUIRE_FALSE(FlutterQueue::make(*search, {256, 1, 100}));
+        auto q = FlutterQueue::make(*search, {256, 32, 1});
+        REQUIRE(q);
+        run(*q, 1, 6, R::Seed);
+        const auto result = q->next();
+        REQUIRE_FALSE(result);
+        REQUIRE(result.error().code == Code::ResourceExceeded);
+        REQUIRE(q->ranges()[0].state == S::Pending);
+        search->branches[0].sweep.reset();
+        const auto fixed = FlutterQueue::make(*search, allowed);
+        REQUIRE_FALSE(fixed);
+        REQUIRE(fixed.error().code == Code::Unsupported);
+    }
+}
 std::string read(const std::filesystem::path& path) {
     std::ifstream in(path, std::ios::binary);
     REQUIRE(in.good());
