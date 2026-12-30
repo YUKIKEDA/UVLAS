@@ -509,17 +509,17 @@ TEST_CASE("Write continuous J1 images", "[.process][IO4-06][J1-D08]") {
 }
 io::RestartedJ1 case_replay(const io::J1RunView& view, const Trial& trial, const PgValues& future) {
     constexpr auto token = uvlas::app::acquisition.catalog.token;
-    constexpr io::CaseReplayLimits plan{stencil_plan,
-                                        cap,
-                                        {512, 512, 8, directory_plan},
-                                        {token, {16384, 100000}, 100000},
-                                        si_limits};
+    constexpr io::CaseReplayLimits replay_plan{stencil_plan,
+                                               cap,
+                                               {512, 512, 8, directory_plan},
+                                               {token, {16384, 100000}, 100000},
+                                               si_limits};
     std::optional<io::checkpoint_detail::RestartIssue> issue;
     auto load = [&](const std::string& name, std::optional<std::uint64_t> host = {}) {
         auto source = take(uvlas::app::load_case(name + ".json"));
         const auto validated = Budget::Clock::now();
         auto matched = match_request(source, name);
-        return io::resume_j1_case(source, matched, view, validated, host, plan, issue);
+        return io::resume_j1_case(source, matched, view, validated, host, replay_plan, issue);
     };
     for (const auto* name : {"limited", "expired"}) {
         CAPTURE(name);
@@ -571,7 +571,7 @@ io::RestartedJ1 case_replay(const io::J1RunView& view, const Trial& trial, const
     const auto direct = [&](const char* checkpoint, const CaseConditions& input,
                             const io::J1RunView& prepared) {
         return io::resume_j1_standalone(checkpoint, input.source, input.matched, prepared,
-                                        Budget::Clock::now(), {}, plan);
+                                        Budget::Clock::now(), {}, replay_plan);
     };
     const auto duplicate = direct("checkpoint-1", accepted, view);
     REQUIRE_FALSE(duplicate);
@@ -589,8 +589,9 @@ io::RestartedJ1 case_replay(const io::J1RunView& view, const Trial& trial, const
         io::ReferenceInput::memory(std::as_bytes(std::span(raw)), {1}, std::filesystem::path("."),
                                    uvlas::app::acquisition, memory, {}, why),
         memory, {}, why));
-    const auto bad_origin = io::resume_j1_standalone(
-        "moved/checkpoint-3", embedded, nonzero.matched, view, Budget::Clock::now(), {}, plan);
+    const auto bad_origin =
+        io::resume_j1_standalone("moved/checkpoint-3", embedded, nonzero.matched, view,
+                                 Budget::Clock::now(), {}, replay_plan);
     REQUIRE_FALSE(bad_origin);
     REQUIRE(bad_origin.error().code == Code::InvalidInput);
     auto changed = view;
