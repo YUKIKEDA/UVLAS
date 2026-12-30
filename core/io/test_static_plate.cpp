@@ -6,6 +6,7 @@
 #include "io/static_execution.hpp"
 #include "io/static_numerics.hpp"
 #include "io/static_observations.hpp"
+#include "io/test_case_speeds.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -689,6 +690,146 @@ j1::InitialLimits prescribed_limits(const StaticRunLimits& cfg) {
         exact};
     return initial;
 }
+TEST_CASE("Case speed uses each wind component's own SI bounds", "[CS-02][J1-D04][IO4-01]") {
+    const auto source = file("solve-start-free-zero.json");
+    auto side = file("solve-start-free-zero.si");
+    constexpr InputLimits docs{
+        1048576, 128, 100000, 50000, 1024, 256, 500000, Admission::EstimateAdmission, 500000000};
+    const StaticInputLimits input{{13}, {14}, docs, docs, limits, cap, prep, 500000000};
+    speed_test::verify_axis(source, std::move(side), input);
+}
+constexpr std::size_t speed_history_order = 908;
+auto extract_pair_at_two_speeds(const char* case_file, const char* si_file, CandidateVisitor& sink,
+                                uvlas::numeric::ActionQuota& quota,
+                                std::optional<uvlas::numeric::ArnoldiFailure>& failure) {
+    const auto source = file(case_file), side = file(si_file);
+    constexpr InputLimits docs{
+        1048576, 128, 100000, 50000, 1024, 256, 500000, Admission::EstimateAdmission, 500000000};
+    const StaticInputLimits input{{13}, {14}, docs, docs, limits, cap, prep, 500000000};
+    auto cfg = run_limits();
+    cfg.wake_intervals = 2;
+    const auto initial = prescribed_limits(cfg);
+    j1::TransientControls controls{initial.transient, {1ULL << 26, 90, 100}, 1e-12, .25, 8, 10};
+    controls.endpoint.projection = initial.work;
+    controls.endpoint.projection->bytes = 24ULL << 30;
+    controls.endpoint.plate.integration.bytes = 24ULL << 30;
+    controls.endpoint.value.reduced = controls.endpoint.derivative.reduced =
+        Rational(controls.force_tolerance) * Rational(controls.linear_fraction) / 8;
+    constexpr std::size_t n = speed_history_order;
+    std::vector<double> d(n, 1), seed(n);
+    // 72 PG columns, two bound panels at two times; perturb the
+    // previous x coordinate of the first retained material point.
+    constexpr auto material = 12 * 72 + 4;
+    constexpr auto previous_x = material + 3 * 6 + 3;
+    seed[previous_x] = 0x1p-7;
+    d[previous_x] = .25;
+    d[material] = 2;
+    const Rational width(1, boost::multiprecision::cpp_int(1) << 80);
+    const j1::HistoryScaling scales{d, 3, width, width, width, trace};
+    const SpeedExtraction policy{
+        scales, 1e-12, 1, 2, 3, 4, 5, 1, 8, 6, 1e-10, seed, {n, 2, 8, 6, 1 << 20, 1 << 22}};
+    ExtractAtSpeed visitor(policy, quota, sink);
+    const std::array<Rational, 2> speeds{6, 8};
+    const auto result =
+        run_case_speeds(std::as_bytes(std::span{source}), std::as_bytes(std::span{side}), input,
+                        {speeds, 2}, {3, 4, 1, 5, 6}, cfg, controls, visitor);
+    failure = visitor.failure();
+    return result;
+}
+TEST_CASE("Case speed extraction preserves failures before the first Arnoldi action",
+          "[CS-02][J1-D04][J1-D05][N4-07][N4-08]") {
+    namespace num = uvlas::numeric;
+    std::optional<num::ArnoldiFailure> failure;
+    struct Reject final : CandidateVisitor {
+        unsigned calls = 0;
+        num::Result<void> accept(const Rational&, CaseHistory&, num::ArnoldiCandidates&&,
+                                 const std::stop_token&) noexcept override {
+            ++calls;
+            return std::unexpected(num::Failure(Code::InvalidInput, "test.unexpected"));
+        }
+    } sink;
+    num::ActionQuota quota{9, 9};
+    const auto result = extract_pair_at_two_speeds(
+        "solve-start-free-zero.json", "solve-start-free-zero.si", sink, quota, failure);
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().code == Code::ResourceExceeded);
+    REQUIRE(failure);
+    REQUIRE(failure->cause.code == result.error().code);
+    REQUIRE(failure->diagnostics.actions == 0);
+    REQUIRE(failure->diagnostics.attempts == 0);
+    REQUIRE(quota.used == 9);
+    REQUIRE(sink.calls == 0);
+}
+TEST_CASE("Case speeds extract full history candidates with one shared action quota",
+          "[.][CS-02][J1-D04][J1-D05][N4-07][N4-08]") {
+    namespace num = uvlas::numeric;
+    std::optional<num::ArnoldiFailure> failure;
+    struct Samples final : CandidateVisitor {
+        std::array<std::optional<num::ArnoldiCandidates>, 2> values;
+        std::size_t used{};
+        num::Result<void> accept(const Rational& speed, CaseHistory& point,
+                                 num::ArnoldiCandidates&& batch,
+                                 const std::stop_token&) noexcept override {
+            if (used >= 2 || speed != (used == 0 ? 6 : 8) || point.order() != speed_history_order ||
+                batch.stamp.generation != point.endpoint_key().generation)
+                return std::unexpected(num::Failure(Code::InvalidInput, "test.point"));
+            values[used++].emplace(std::move(batch));
+            return {};
+        }
+    } sink;
+    num::ActionQuota quota{128, 0};
+    const auto result = extract_pair_at_two_speeds(
+        "solve-start-free-plus.json", "solve-start-free-plus.si", sink, quota, failure);
+    CAPTURE(quota.used, sink.used);
+    if (!result)
+        FAIL(result.error().operation.data() << " code " << static_cast<int>(result.error().code));
+    REQUIRE_FALSE(failure);
+    REQUIRE(sink.used == 2);
+    std::uint64_t actions = 0;
+    for (std::size_t i = 0; i < sink.used; ++i) {
+        const auto& batch = *sink.values[i];
+        REQUIRE(batch.stamp.generation == 4 + i);
+        REQUIRE_FALSE(batch.candidates.empty());
+        actions += batch.diagnostics.actions;
+        for (const auto& item : batch.candidates) {
+            CAPTURE(i, item.value, item.added_conjugate, batch.diagnostics.actions,
+                    batch.diagnostics.backend_iterations.value_or(0));
+            REQUIRE(item.vector.size() == speed_history_order);
+        }
+    }
+    REQUIRE(actions == quota.used);
+}
+TEST_CASE("Case speeds drive independent loaded equilibrium history actions",
+          "[CS-02][J1-D04][J1-D05][N4-08]") {
+    const auto source = file("solve-start-free-plus.json"), side = file("solve-start-free-plus.si");
+    constexpr InputLimits docs{
+        1048576, 128, 100000, 50000, 1024, 256, 500000, Admission::EstimateAdmission, 500000000};
+    const StaticInputLimits input{{13}, {14}, docs, docs, limits, cap, prep, 500000000};
+    auto cfg = run_limits();
+    cfg.wake_intervals = 2;
+    const auto initial = prescribed_limits(cfg);
+    j1::TransientControls controls{initial.transient, {1ULL << 26, 90, 100}, 1e-12, .25, 8, 10};
+    controls.endpoint.projection = initial.work;
+    controls.endpoint.projection->bytes = 24ULL << 30;
+    controls.endpoint.plate.integration.bytes = 24ULL << 30;
+    controls.endpoint.value.reduced = controls.endpoint.derivative.reduced =
+        Rational(controls.force_tolerance) * Rational(controls.linear_fraction) / 8;
+    SECTION("a failed point retains its diagnostic and stops the sweep") {
+        const auto flat = file("solve-start-free-zero.json"),
+                   exact = file("solve-start-free-zero.si");
+        const std::array<Rational, 2> speeds{6, 8};
+        speed_test::RejectPoint reject;
+        const auto ended =
+            run_case_speeds(std::as_bytes(std::span{flat}), std::as_bytes(std::span{exact}), input,
+                            {speeds, 2}, {3, 4, 1, 5, 6}, cfg, controls, reject);
+        REQUIRE_FALSE(ended);
+        REQUIRE(ended.error().code == Code::EigenCoverageUnresolved);
+        REQUIRE(Text(ended.error().operation.data()) == "test.reject");
+        REQUIRE(reject.calls == 1);
+    }
+    speed_test::verify(source, side, input, cfg, controls);
+}
+
 TEST_CASE("Case history rejects a different transport or insufficient budget before equilibrium",
           "[CS-02][J1-D04][N4-08]") {
     auto cfg = run_limits();

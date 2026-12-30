@@ -71,6 +71,7 @@ add_library(uvlas_operators STATIC
     io/static_policy.cpp
     coupled/static_criteria.cpp
     io/static_execution.cpp
+    io/case_speeds.cpp
     io/traction_execution.cpp
     io/static_plate.cpp
     io/plate_surface.cpp
