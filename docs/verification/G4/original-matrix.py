@@ -116,7 +116,7 @@ def dot(a, b):
     return sum(x * y for x, y in zip(a, b, strict=True))
 
 
-def compare(a: Matrix, w: Matrix, c: list[int], u: list[int], packing) -> None:
+def compare(a: Matrix, w: Matrix, c: list[int], u: list[int], packing) -> tuple[int, list[int]]:
     # E and b have denominator S^2. Unit scales in native SI.
     n = len(a)
     r = trial_inverse(a)
@@ -159,6 +159,7 @@ def compare(a: Matrix, w: Matrix, c: list[int], u: list[int], packing) -> None:
         peak = Q(max(v[:216]), S**2)
         print("packed displacement", float(peak + gap))
         print("packed velocity", float(rate * peak + gap))
+    return q, v
 
 
 if __name__ == "__main__":
