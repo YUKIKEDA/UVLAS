@@ -1,8 +1,10 @@
+#include "coupled/free_age.hpp"
 #include "coupled/pg_grid.hpp"
 #include "coupled/static_newton.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <utility>
 namespace uvlas::coupled::j1 {
 namespace {
@@ -20,8 +22,10 @@ T take(numeric::Result<T> r) {
 using grid::pack;
 using grid::Variations;
 using grid::Work;
+using WakeTrial = std::optional<std::span<const AgePoint>>;
 transfer::Prepared discretize(const PgGlobalPatch& patch, const PgValues& q, const Conditions& a,
-                              const Limits& limits, Work& work, Variations* delta = nullptr) {
+                              const Limits& limits, Work& work, Variations* delta = nullptr,
+                              WakeTrial wake = {}) {
     const std::uint64_t m = a.chordwise, n = a.spanwise;
     if (!a.intervals || a.step <= 0)
         throw Failure(Code::InvalidInput, "j1.step");
@@ -32,6 +36,9 @@ transfer::Prepared discretize(const PgGlobalPatch& patch, const PgValues& q, con
     const auto& rows = mesh.rows;
     if (q.size() != rows.columns)
         throw Failure(Code::InvalidInput, "j1.state.columns");
+    const auto first = id(m + 1, 0).value;
+    if (wake && (first > mesh.points.size() || wake->size() != mesh.points.size() - first))
+        throw Failure(Code::InvalidInput, "j1.wake.size");
     if (delta) {
         grid::propagate(*delta, mesh, limits.conversion, work);
         const auto attached = delta->points.size();
@@ -61,7 +68,14 @@ transfer::Prepared discretize(const PgGlobalPatch& patch, const PgValues& q, con
                 auto& tail = mesh.points[id(m + age, j).value];
                 const auto& r = rows.geometry[p].position[k];
                 const Q advance = age * a.step * a.transport[k];
-                tail.current[k] = pack(x[k] + advance, peak, limits.conversion.metres);
+                if (wake) {
+                    const auto index = id(m + age, j);
+                    const auto& point = (*wake)[index.value - first];
+                    if (point.id != index)
+                        throw Failure(Code::InvalidInput, "j1.wake.id");
+                    tail.current[k] = point.current[k];
+                } else
+                    tail.current[k] = pack(x[k] + advance, peak, limits.conversion.metres);
                 tail.reference[k] = pack(r.a + r.b + advance, peak, limits.conversion.metres);
             }
     }
@@ -129,10 +143,9 @@ aero::detail::WingTangent wing_derivative(const shell::PlateTrial& trial, const 
         input, delta, {limits.wing, budget.induction, budget.residual_scale, budget.output_width},
         stop));
 }
-} // namespace
-numeric::Result<Candidate> evaluate(const structure::shell::PlateTrial& trial,
-                                    structure::PgChartInput position, const Conditions& a,
-                                    const Limits& limits, const std::stop_token& stop) noexcept
+numeric::Result<Candidate> evaluate_impl(WakeTrial wake, const structure::shell::PlateTrial& trial,
+                                         structure::PgChartInput position, const Conditions& a,
+                                         const Limits& limits, const std::stop_token& stop) noexcept
     try {
     Work work{limits.actions, stop};
     work.tick();
@@ -141,7 +154,8 @@ numeric::Result<Candidate> evaluate(const structure::shell::PlateTrial& trial,
     const PgValues zero(trial.chart.data().free_columns.size());
     out.structure_action = take(structure::shell::plate_action(
         trial, position, {trial.chart.data().id, zero}, {}, limits.plate, stop));
-    auto prepared = discretize(trial.patch, out.structure_action.position, a, limits, work);
+    auto prepared =
+        discretize(trial.patch, out.structure_action.position, a, limits, work, nullptr, wake);
     out.conversion = prepared.error;
     out.wing = take(aero::detail::solve_wing({prepared.contact,
                                               prepared.kinematics,
@@ -161,6 +175,26 @@ numeric::Result<Candidate> evaluate(const structure::shell::PlateTrial& trial,
     return std::unexpected(Failure(Code::ResourceExceeded, "j1.storage"));
 } catch (...) {
     return std::unexpected(Failure(Code::PrecisionUnresolved, "j1.arithmetic"));
+}
+
+} // namespace
+numeric::Result<Candidate> evaluate(const structure::shell::PlateTrial& trial,
+                                    structure::PgChartInput position, const Conditions& a,
+                                    const Limits& limits, const std::stop_token& stop) noexcept {
+    return evaluate_impl({}, trial, position, a, limits, stop);
+}
+numeric::Result<FreeCandidate> evaluate_free(const structure::shell::PlateTrial& trial,
+                                             structure::PgChartInput position, const Conditions& a,
+                                             std::span<const AgePoint> wake,
+                                             const TangentLimits& limits,
+                                             const std::stop_token& stop) noexcept {
+    auto base = evaluate_impl(wake, trial, position, a, limits.value, stop);
+    if (!base)
+        return std::unexpected(base.error());
+    auto age = free_age_balance(base->wing, a, limits, stop);
+    if (!age)
+        return std::unexpected(age.error());
+    return FreeCandidate{std::move(*base), std::move(*age)};
 }
 
 numeric::Result<Linearization> linearize(const structure::shell::PlateTrial& trial,
