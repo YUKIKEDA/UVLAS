@@ -109,6 +109,7 @@ class TransientPoint final {
     TransientParent::Owner parent_;
     transfer::Key key_{};
     structure::shell::Bdf2Point plate_;
+    aero::detail::FixedTangentPoint flow_;
     friend numeric::Result<TransientAction>
     transient_action(const TransientModel&, const TransientInput&, const TransientDirection&,
                      const TransientLimits&, const std::stop_token&, TransientPoint*,

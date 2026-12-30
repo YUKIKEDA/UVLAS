@@ -4,6 +4,7 @@
 #include "app/flutter.hpp"
 #include "app/static_output.hpp"
 #include "io/external_detail.hpp"
+#include "io/flutter_extraction.hpp"
 #include "io/flutter_search.hpp"
 #include "io/prescribed_checkpoint.hpp"
 #include "io/static_files.hpp"
@@ -445,15 +446,41 @@ numeric::Result<std::string> run_static(const io::CheckedCase& checked,
     if (io::schema_detail::tag(analysis) == "flutter") {
         if (seconds || intervals != 1)
             return std::unexpected(numeric::Failure(numeric::Code::InvalidInput, "run.no_wake"));
-        struct Equilibria final : FlutterVisitor {
-            numeric::Result<void> visit(const io::FlutterSearch&, const io::FlutterBranch&,
+        struct CheckCandidates final : FlutterVisitor {
+            numeric::Result<void> visit(const io::FlutterSearch&, const io::FlutterBranch& branch,
                                         const io::FlutterInterval&, const io::Rational&,
-                                        io::CaseHistory::Owner,
-                                        const std::stop_token&) noexcept override {
+                                        io::CaseHistory::Owner history,
+                                        const std::stop_token& token) noexcept override try {
+                const auto key = history->endpoint_key();
+                // Local revisions for this fixed history layout, SI scaling,
+                // two-word arithmetic, direct map and Arnoldi implementation.
+                const numeric::EigenStamp stamp{key.model, key.trial, key.generation, 1, 1, 1,
+                                                1,         1};
+                const io::Rational gap(1, boost::multiprecision::cpp_int(1) << 80);
+                const io::ExtractionWork work{stamp, trace, gap, gap, gap, 1e-12};
+                constexpr io::FlutterAdmission admission{{16384, 100000}, 1000000, 64ULL << 20, {}};
+                auto point =
+                    io::FlutterExtraction::prepare(std::move(history), admission, work, token);
+                if (!point)
+                    return std::unexpected(point.error());
+                auto batch = (*point)->extract(token);
+                if (!batch)
+                    return std::unexpected(batch.error().cause);
+                for (std::size_t i = 0; i < batch->candidates.size(); ++i) {
+                    auto pair = (*point)->check_right(*batch, i, branch.id, token);
+                    if (!pair)
+                        return std::unexpected(pair.error());
+                }
                 return {};
+            } catch (const std::bad_alloc&) {
+                return std::unexpected(
+                    numeric::Failure(numeric::Code::ResourceExceeded, "flutter.candidates"));
+            } catch (...) {
+                return std::unexpected(
+                    numeric::Failure(numeric::Code::PrecisionUnresolved, "flutter.candidates"));
             }
-        } equilibria;
-        auto visited = visit_flutter(checked, si, equilibria, stop);
+        } candidates;
+        auto visited = visit_flutter(checked, si, candidates, stop);
         if (!visited)
             return std::unexpected(visited.error());
         return std::unexpected(numeric::Failure(numeric::Code::EigenCoverageUnresolved,

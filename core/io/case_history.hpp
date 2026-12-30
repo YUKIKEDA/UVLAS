@@ -1,6 +1,6 @@
 #pragma once
 
-#include "coupled/history_vector.hpp"
+#include "coupled/ritz_history.hpp"
 #include "io/static_execution.hpp"
 
 #include <memory>
@@ -53,6 +53,15 @@ public:
     execution(const std::stop_token& stop = {}) const noexcept {
         return clock_.inspect(stop);
     }
+    [[nodiscard]] coupled::transfer::Key endpoint_key() const noexcept {
+        return endpoint_.key;
+    }
+    // The caller identifies layout, scaling and algorithm revisions. Use
+    // endpoint_key() for the frozen operating point. Candidates only.
+    [[nodiscard]] std::expected<numeric::ArnoldiCandidates, numeric::ArnoldiFailure>
+    extract(const coupled::j1::HistoryScaling&, double projection_limit,
+            const numeric::ArnoldiRequest&, numeric::ArnoldiLimits, numeric::ActionQuota&,
+            const std::stop_token& = {}) noexcept;
     // D in D^-1 P D, in the same order as apply_history_vector.
     [[nodiscard]] numeric::Result<std::vector<double>>
     history_diagonal(ExactLimits each, std::uint64_t bytes,

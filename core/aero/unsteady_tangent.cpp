@@ -5,6 +5,7 @@
 #include "aero/unsteady_factor.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <map>
 #include <new>
 #include <stdexcept>
@@ -489,29 +490,146 @@ endpoint::position_action(const UnsteadyInput& input, const UnsteadySolution& st
         result.push_back(p.residual);
     return result;
 }
-numeric::Result<UnsteadyTangent> linearize_unsteady(const UnsteadyInput& input,
-                                                    const UnsteadyDirection& d,
-                                                    UnsteadyLimits limits, double residual_scale,
-                                                    std::stop_token stop) noexcept try {
+namespace {
+bool words_equal(WordPair a, WordPair b) {
+    const auto bits = [](double v) { return std::bit_cast<std::uint64_t>(v); };
+    return bits(a.hi) == bits(b.hi) && bits(a.lo) == bits(b.lo);
+}
+bool position_equal(const Position& a, const Position& b) {
+    return std::ranges::equal(a, b, words_equal);
+}
+// The same PG endpoint can rebuild its checked snapshots with new
+// owners. Check the complete topology and the packed map, including
+// zero signs and low words. Velocities are derived from these entries.
+bool same_motion(const Kinematics& a, const Kinematics& b, std::stop_token stop) {
+    const auto x = a.motion(), y = b.motion();
+    return std::ranges::equal(x.offsets, y.offsets) &&
+           std::ranges::equal(x.explicit_rate, y.explicit_rate, position_equal) &&
+           std::ranges::equal(x.dofs, y.dofs,
+                              [&](const Dof& p, const Dof& q) {
+                                  p1::check(stop);
+                                  return p.id == q.id && p.unit == q.unit && p.basis == q.basis &&
+                                         p.version == q.version &&
+                                         words_equal(p.velocity, q.velocity);
+                              }) &&
+           std::ranges::equal(
+               x.jacobian, y.jacobian, [&](const Derivative& p, const Derivative& q) {
+                   p1::check(stop);
+                   return p.column == q.column && words_equal(p.coefficient, q.coefficient);
+               });
+}
+bool same_limits(const UnsteadyLimits& x, const UnsteadyLimits& y) {
+    const auto values = [](const UnsteadyLimits& a) {
+        const auto& g = a.growth;
+        const auto& s = g.scatter;
+        return std::tie(a.max_panels, a.probe_steps, a.matrix_absolute, a.velocity_scale,
+                        a.output_width, g.material_points, g.geometry.node_pairs,
+                        g.geometry.facet_pairs, g.velocity_width, g.birth_width, g.history_width,
+                        g.birth_tolerance, g.history_tolerance, s.velocity, s.jvp, s.point_dual,
+                        s.strength_dual, s.radius_dual, s.local.precision, s.local.basis_width,
+                        s.local.derivative_width);
+    };
+    const auto& a = x.growth.scatter.local.budget;
+    const auto& b = y.growth.scatter.local.budget;
+    return values(x) == values(y) && a.has_value() == b.has_value() &&
+           (!a || (a->mode == b->mode && a->capacity == b->capacity));
+}
+} // namespace
+struct FixedTangentPoint::State {
+    GeometryKey geometry;
+    UnsteadyLimits limits;
+    std::vector<Station> stations;
+    std::vector<MaterialPosition> positions;
+    UnsteadySolution value;
+    endpoint::Factor factor;
+    bool matches(const UnsteadyInput& x, const UnsteadyLimits& cap, const GeometryKey& key,
+                 std::stop_token stop) const {
+        const auto& w = *value.parent;
+        return x.parent == value.parent && x.model.value == w.model().id.value &&
+               x.input_revision == w.model().input_revision &&
+               x.epoch == value.candidate->epoch() &&
+               x.window->intervals == w.material_epoch().value && x.density == value.density &&
+               position_equal(x.wind, value.wind) && position_equal(x.origin, value.origin) &&
+               same_limits(limits, cap) && geometry == key &&
+               &x.mapping->topology() == &x.bound->topology() &&
+               same_motion(*x.mapping, *value.mapping, stop) &&
+               std::ranges::equal(x.stations, stations,
+                                  [&](const Station& a, const Station& b) {
+                                      p1::check(stop);
+                                      return a.face == b.face &&
+                                             position_equal(a.location, b.location) &&
+                                             position_equal(a.chord_tangent, b.chord_tangent) &&
+                                             position_equal(a.span_tangent, b.span_tangent) &&
+                                             position_equal(a.surface_velocity, b.surface_velocity);
+                                  }) &&
+               std::ranges::equal(x.positions, positions,
+                                  [&](const MaterialPosition& a, const MaterialPosition& b) {
+                                      p1::check(stop);
+                                      return a.id == b.id && position_equal(a.position, b.position);
+                                  });
+    }
+};
+numeric::Result<UnsteadyTangent>
+linearize_unsteady(const UnsteadyInput& input, const UnsteadyDirection& d, UnsteadyLimits limits,
+                   double residual_scale, std::stop_token stop, FixedTangentPoint* point) noexcept
+    try {
     p1::check(stop);
     require(d.mapping == input.mapping && d.parent == input.parent, Code::StaleGeneration);
     require(std::isfinite(residual_scale) && residual_scale > 0);
     const bool implicit = std::holds_alternative<EliminateCirculation>(d.circulation);
     const auto request = implicit ? endpoint::Request::Implicit : endpoint::Request::Explicit;
-    endpoint::Factor lu;
-    auto solved = endpoint::factor(input, limits, stop, request, lu);
-    if (!solved)
-        return std::unexpected(solved.error());
+    const bool save = point && implicit && input.window && input.parent && input.mapping &&
+                      input.bound && input.parent->epoch().value && input.initial.empty();
+    const FixedTangentPoint::State* cached = nullptr;
+    GeometryKey key{};
+    if (save) {
+        const auto identified = identify(input.bound, input.parent->model().radius, {}, stop);
+        if (!identified)
+            return std::unexpected(identified.error());
+        key = *identified;
+        if (point->state_ && point->state_->matches(input, limits, key, stop))
+            cached = point->state_.get();
+    }
+    // Factor directly into its final storage, avoiding a second dense LU.
+    auto pending = save && !cached ? std::make_shared<FixedTangentPoint::State>() : nullptr;
+    endpoint::Factor scratch;
+    auto& lu = pending ? pending->factor : scratch;
     UnsteadyTangent result{};
-    result.value = std::move(*solved);
+    if (cached) {
+        result.value = cached->value;
+        result.value.mapping = input.mapping;
+        // Reserve the complete original program. Count only P1 calls
+        // made by this action, never those made by a previous direction.
+        result.value.usage = P1Usage{result.value.usage.reservation};
+    } else {
+        auto solved = endpoint::factor(input, limits, stop, request, lu);
+        if (!solved)
+            return std::unexpected(solved.error());
+        result.value = std::move(*solved);
+        if (pending) {
+            pending->geometry = key;
+            pending->limits = limits;
+            pending->stations.assign(input.stations.begin(), input.stations.end());
+            pending->positions.assign(input.positions.begin(), input.positions.end());
+            pending->value = result.value;
+        }
+    }
     Action action(input, d, limits, stop, result, result.value, result.value.usage);
     action.history();
     action.geometry();
-    action.equations(lu, implicit, residual_scale);
+    action.equations(cached ? cached->factor : lu, implicit, residual_scale);
     action.transport();
     action.loads();
     action.transfer();
     p1::check(stop);
+    if (cached) {
+        // Check even the logical sum of the value and this direction
+        // against the cold reservation without reporting old work twice.
+        auto total = cached->value.usage;
+        p1::combine(total, result.value.usage);
+    }
+    if (pending)
+        point->state_ = std::move(pending);
     return result;
 } catch (const numeric::Failure& failure) {
     return std::unexpected(failure);

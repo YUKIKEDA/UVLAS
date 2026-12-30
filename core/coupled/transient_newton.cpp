@@ -19,6 +19,29 @@ struct Equilibrium {
     TransientPoint point;
     std::shared_ptr<const Factorization> factor;
 };
+double search_residual(const structure::Rational& center, const structure::Rational& radius,
+                       double scale, double linear_fraction) {
+    using Q = structure::Rational;
+    using numeric::Code;
+    using numeric::Failure;
+    const Q bound = abs(center);
+    double value = bound.convert_to<double>();
+    if (!std::isfinite(value))
+        throw Code::PrecisionUnresolved;
+    if (Q(value) < bound)
+        value = std::nextafter(value, std::numeric_limits<double>::infinity());
+    if (!std::isfinite(value))
+        throw Code::PrecisionUnresolved;
+    const Q budget = Q(scale) * Q(linear_fraction) / 2;
+    if (radius > budget)
+        throw Failure(Code::PrecisionUnresolved, "j1.dynamic.width");
+    // Match the stopping comparison in gmres, including its division rounding.
+    // Far from convergence a large RHS can lose more than the absolute
+    // tolerance in conversion alone. Never use it as a converged residual.
+    if (value / scale <= linear_fraction / 2 && radius + abs(Q(value) - bound) > budget)
+        throw Failure(Code::PrecisionUnresolved, "j1.dynamic.width");
+    return center < 0 ? -value : value;
+}
 } // namespace step_detail
 namespace {
 using namespace structure;
@@ -166,6 +189,7 @@ struct Linear final : numeric::KrylovOperator {
     Rows rows;
     TransientPoint& point;
     std::shared_ptr<const step_detail::Factorization> factorization;
+    const step_detail::MappedHistory* history;
     // Fixed structural right preconditioner for this Newton point only.
     // M acts independently in the three Cartesian components. Apply three
     // distinct scalar columns per pass and retain all K couplings. The
@@ -225,13 +249,15 @@ struct Linear final : numeric::KrylovOperator {
         factorization = std::move(prepared);
     }
     Linear(const Problem& problem, const State& state, const System& system, Rows r,
-           TransientPoint& local, std::shared_ptr<const step_detail::Factorization> retained = {})
+           TransientPoint& local, std::shared_ptr<const step_detail::Factorization> retained = {},
+           const step_detail::MappedHistory* variation = nullptr)
         : p(problem),
           y(state),
           base(system),
           rows(r),
           point(local),
-          factorization(std::move(retained)) {
+          factorization(std::move(retained)),
+          history(variation) {
         if (!factorization)
             factor();
     }
@@ -265,26 +291,23 @@ struct Linear final : numeric::KrylovOperator {
             System d;
             if (std::ranges::any_of(high, [](double v) { return v != 0; }) ||
                 std::ranges::any_of(low, [](double v) { return v != 0; }))
-                d = collect(p.evaluate(y, point, high, low), p.c, true);
+                d = collect(p.evaluate(y, point, high, low, history), p.c, true);
             Vector z;
             for (std::size_t i = 0; i < base.residual.size(); ++i) {
                 Q v = -base.residual[i], radius = base.width[i];
                 if (!d.residual.empty()) {
-                    v -= d.residual.at(i);
-                    radius += d.width.at(i);
+                    // The history term is already present in the combined
+                    // original action. Only Newton corrections use F + J dx.
+                    if (history) {
+                        v = -d.residual.at(i);
+                        radius = d.width.at(i);
+                    } else {
+                        v -= d.residual.at(i);
+                        radius += d.width.at(i);
+                    }
                 }
-                // Do not inject enclosure widths into the Arnoldi basis.
-                // Reserve half of each linear tolerance for propagation and conversion.
-                const Q bound = abs(v);
-                double value = bound.convert_to<double>();
-                if (!std::isfinite(value))
-                    throw Code::PrecisionUnresolved;
-                if (Q(value) < bound)
-                    value = std::nextafter(value, std::numeric_limits<double>::infinity());
-                if (2 * (radius + abs(Q(value) - bound)) >
-                    Q(base.scales[i]) * Q(p.c.linear_fraction))
-                    throw Failure(Code::PrecisionUnresolved, "j1.dynamic.width");
-                z.push_back(v < 0 ? -value : value);
+                z.push_back(
+                    step_detail::search_residual(v, radius, base.scales[i], p.c.linear_fraction));
             }
             return z;
         });
@@ -630,7 +653,8 @@ apply_linearization(const TransientModel& m, const TransientInput& x, const Step
         for (const auto& row : rows)
             y.x.push_back({row.id, row.position});
         const auto rhs = collect(source, c, true);
-        const Linear op(problem, y, rhs, rows, local, retained ? retained->factor : nullptr);
+        const Linear op(problem, y, rhs, rows, local, retained ? retained->factor : nullptr,
+                        &history);
         const auto solution =
             take(numeric::gmres(op, rhs.scales, c.linear_fraction / 2, c.linear, stop));
         auto action = problem.evaluate(y, local, solution.value, solution.low, &history);
