@@ -13,11 +13,15 @@ def main():
     parser.add_argument("reference", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--cpu", type=int, default=6)
     args = parser.parse_args()
     args.output.mkdir()
     with ExitStack() as stack:
         tests = []
-        for label, binary, cpu in (("before", args.reference, 6), ("after", args.candidate, 7)):
+        for label, binary, cpu in (
+            ("before", args.reference, args.cpu),
+            ("after", args.candidate, args.cpu + 1),
+        ):
             fields = stack.enter_context((args.output / f"{label}.fields").open("wb"))
             log = stack.enter_context((args.output / f"{label}.csv").open("w", encoding="ascii"))
             proc = stack.enter_context(
@@ -42,7 +46,7 @@ def main():
 
         for proc, log, _ in tests:
             read(proc, log, "ready,0")
-            os.sched_setaffinity(proc.pid, {6})
+            os.sched_setaffinity(proc.pid, {args.cpu})
         expected = None
         for trial in range(3):
             for proc, log, fields in tests:

@@ -298,9 +298,10 @@ Jet scaled(const Jet& a, const Interval& factor) {
 // Keep -seed + seed*(beta1+beta2) in the original interval order.
 V displacement(const Geometry& g, const Vector<Interval>& beta) {
     ScalarFrame frame;
-    const auto origin = -g.seed + g.seed * (beta[1] + beta[2]);
-    const auto first = -(g.seed * beta[1]);
-    const auto second = -(g.seed * beta[2]);
+    const auto& negative_seed = g.r[0][0].d[3]; // d(target.x - x0.x)/d(x0.x)
+    const auto origin = negative_seed + g.seed * (beta[1] + beta[2]);
+    const auto first = negative_seed * beta[1];
+    const auto second = negative_seed * beta[2];
     V r;
     for (std::size_t a = 0; a < 3; ++a) {
         r[a] = Jet(g.r[0][a].value - g.x[1][a].value * beta[1] - g.x[2][a].value * beta[2]);
@@ -339,6 +340,7 @@ V divide_kernel(const V& numerator, const Jet& d, std::stop_token stop) {
     const auto inverse = Interval(1) / denominator.value;
     V kernel;
     for (std::size_t a = 0; a < 3; ++a) {
+        ScalarFrame component;
         const auto& x = numerator[a];
         const auto q = x.value * inverse;
         kernel[a] =

@@ -364,7 +364,14 @@ TEST_CASE("P1 schedule expands the 13-column far sample and meters independent i
     constexpr auto sample =
         4 + r + square + dot + plus + numerator + kernel + weight + 9 * (scale + plus);
     CHECK(s.sample.steps == sample);
-    CHECK(s.sample.jet_slots == 47);
+    // r, square, d, dot with area, numerator, denominator, kernel and sums.
+    constexpr auto jets = 3 + 1 + 1 + 5 + 13 + 3 + 3 + 18;
+    CHECK(s.sample.jet_slots == jets);
+    // At the quotient: barycentric factors, d*d, square root (candidate
+    // tests use no interval slots), reciprocal and one live component.
+    constexpr auto scalars = 4 + (1 + 13 * 2) + (1 + 2 + 13) + 1 + quotient;
+    CHECK(s.sample.scalar_slots == scalars);
+    CHECK(s.gauss.scalar_slots <= s.analytic.scalar_slots);
     CHECK(s.gauss.steps > 208 * sample);
     // Thirteen independent seeds, core square, three point offsets,
     // two area offsets and three 2-product determinants.
