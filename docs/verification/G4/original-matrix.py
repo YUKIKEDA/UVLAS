@@ -1,4 +1,4 @@
-"""Conditional J1 diagnostic. Does not cover aerodynamic input errors."""
+"""J1 diagnostic. Pass --mapping to include the loaded fixture's PG input errors."""
 
 import sys
 from fractions import Fraction as Q
@@ -26,7 +26,7 @@ def enclose(value: str, width: str) -> tuple[int, int]:
     return c, w + int(tail != 0) + int(rem != 0)
 
 
-def read(paths: list[str]):
+def read(paths: list[str], mapping=False):
     entries = {}
     sites = {}
     residual = {}
@@ -71,7 +71,11 @@ def read(paths: list[str]):
         [[entries[j][i][k] for j in range(N)] for i in range(N)] for k in (0, 1)
     ]
     c, u = [[residual[j][k] for j in slots] for k in (0, 1)]
-    return a, w, c, u
+    packing = None
+    if mapping:
+        from mapping_widths import propagate
+        packing = propagate(paths, sites, w, u)
+    return a, w, c, u, packing
 
 
 def trial_inverse(a: Matrix) -> Matrix:
@@ -97,7 +101,7 @@ def dot(a, b):
     return sum(x * y for x, y in zip(a, b, strict=True))
 
 
-def compare(a: Matrix, w: Matrix, c: list[int], u: list[int]) -> None:
+def compare(a: Matrix, w: Matrix, c: list[int], u: list[int], packing) -> None:
     # E and b have denominator S^2. Unit scales in native SI.
     r = trial_inverse(a)
     at, wt = list(zip(*a, strict=True)), list(zip(*w, strict=True))
@@ -127,10 +131,15 @@ def compare(a: Matrix, w: Matrix, c: list[int], u: list[int]) -> None:
         raise ArithmeticError("failed componentwise check")
     for name, group in (("plate", v[:216]), ("gamma", v[216:217]),
                         ("existing", v[217:223]), ("birth", v[223:])):
-        print("conditional", name, max(group) / S**2)
+        print("conditional" if packing is None else "mapped", name, max(group) / S**2)
+    if packing is not None:
+        peak = Q(max(v[:216]), S**2)
+        print("packed displacement", float(peak + packing))
+        print("packed velocity", float(3*peak + packing))
 
 
 if __name__ == "__main__":
     # The rational rows in this fixture exceed the decimal conversion default.
     sys.set_int_max_str_digits(50000)
-    compare(*read(sys.argv[1:]))
+    mapped = sys.argv[1:2] == ["--mapping"]
+    compare(*read(sys.argv[2:] if mapped else sys.argv[1:], mapped))

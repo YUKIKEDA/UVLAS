@@ -662,15 +662,133 @@ OriginalColumn original_column(const Trial& t, const j1::TransientInput& x,
     }
     return result;
 }
+// Same equilibrium and history as the residual. Export only the values
+// required to bound PG input conversion, keeping both words exactly.
+void export_mapping(const Trial& t, const j1::TransientInput& x, const j1::TransientLimits& e,
+                    const j1::HistoryProduct& product) {
+    auto exact = [](W z) -> Q { return Q(z.hi) + Q(z.lo); };
+    const auto& trial = t.model.plate.trial;
+    const auto& chart = trial.chart;
+    auto grid = t.model.grid;
+    grid.key = x.key;
+    const std::stop_token stop;
+    j1::grid::Work work{e.mapping.actions, stop};
+    const auto mesh = j1::grid::build(trial.patch, grid, 0, e.mapping, work);
+    const auto& step = product.step;
+    const auto& flow_state = step.action.flow.value;
+    const auto& wake = *flow_state.candidate;
+    const auto& top = wake.geometry()->topology();
+    const auto& next = step.next;
+    REQUIRE(next.current.position.size() == 72);
+    REQUIRE(next.material.size() == 4);
+    REQUIRE(step.parent_mapping_error.metres == 0);
+    REQUIRE(exact(wake.model().radius) == Q(3, 4));
+    REQUIRE(exact(wake.model().step) == Q(1, 2));
+    REQUIRE(t.model.air_density == 1.25);
+    REQUIRE(flow_state.rows.size() == 1);
+    REQUIRE(wake.circulation().size() == 1);
+    const auto gamma = exact(wake.circulation().front().gamma);
+    REQUIRE(gamma == exact(x.parent->wake()->circulation().front().gamma));
+    REQUIRE(gamma == exact(x.parent->wake()->prior_circulation().front().gamma));
+    for (const auto& strength : wake.strengths()) {
+        REQUIRE(abs(exact(strength.value.real)) <= abs(gamma));
+        REQUIRE(exact(strength.value.imag) == 0);
+    }
+    std::cout << "map gamma " << gamma << " " << exact(next.circulation.at(0).delta) << " "
+              << product.conversion << "\n";
+    auto vector = [&](const Position& v) {
+        for (auto z : v)
+            std::cout << " " << exact(z);
+    };
+    std::cout << "map wind";
+    vector(x.wind);
+    std::cout << "\n";
+    const auto& station = flow_state.rows.front().equation.station;
+    std::cout << "map station";
+    vector(station.location);
+    vector(station.chord_tangent);
+    vector(station.span_tangent);
+    vector(station.surface_velocity);
+    std::cout << "\n";
+    for (const auto& p : top.input().points) {
+        std::cout << "map point " << p.id.value;
+        vector(p.current);
+        std::cout << "\n";
+    }
+    for (const auto& f : top.facets()) {
+        std::cout << "map triangle "
+                  << (std::holds_alternative<uvlas::aero::Bound>(f.role) ? 1 : 0);
+        for (auto id : f.vertices)
+            std::cout << " " << id.value;
+        std::cout << "\n";
+    }
+    for (const auto& edge : flow_state.edges)
+        std::cout << "map edge " << edge.load.first.value << " " << edge.load.last.value << "\n";
+    for (std::size_t j = 0; j < 4; ++j) {
+        const auto& row = wake.rows()[j];
+        REQUIRE(row.stencil == (j < 2 ? flow::Stencil::Bdf2 : flow::Stencil::Birth));
+        std::cout << "map material " << row.vertex.value;
+        vector(next.material[j].position);
+        std::cout << "\n";
+    }
+    const auto& state = next.current;
+    const auto dq = take(chart.tangent({t.id, state.position}, e.plate.chart));
+    const auto q = take(chart.position(x.structure.position, e.plate.chart));
+    const auto v = take(chart.tangent(x.structure.velocity, e.plate.chart));
+    REQUIRE(v == t.zero);
+    const auto motion = take(j1::moving_wing(trial.patch, grid, {x.key, q, v, {1}},
+                                             {x.key, dq, state.velocity, {1}}, e.mapping));
+    for (const auto& site : sample_gaps(mesh, motion, dq, state.velocity, true)) {
+        std::cout << "map gap";
+        for (const auto& field : {site.location, site.speed, site.chord, site.span})
+            for (const auto& z : field)
+                std::cout << " " << z;
+        std::cout << "\n";
+    }
+    for (std::size_t k = 0; k < t.u.size(); ++k) {
+        for (unsigned axis = 0; axis < 3; ++axis)
+            REQUIRE(state.velocity.at(chart.data().free_columns.at(k))[axis] ==
+                    3 * state.position[k][axis]);
+        std::cout << "map free";
+        for (const auto& z : state.position[k])
+            std::cout << " " << z;
+        std::cout << "\n";
+        auto basis = t.u;
+        basis[k] = {1, 1, 1};
+        const auto col = take(chart.tangent({t.id, basis}, e.plate.chart));
+        std::cout << "map shape";
+        for (std::size_t i = 0; i < mesh.sites.size(); ++i) {
+            const auto& geo = mesh.rows.geometry.at(i);
+            const auto real = [](const PgRadical& a) -> Q { return a.a + a.b; };
+            Q location{}, dc{}, ds{};
+            for (std::size_t j = 0; j < col.size(); ++j) {
+                REQUIRE(col[j][0] == col[j][1]);
+                REQUIRE(col[j][0] == col[j][2]);
+                const auto& shape = mesh.rows.shapes.at(i * col.size() + j);
+                location += real(shape.value) * col[j][0];
+                if (i == 4)
+                    for (unsigned a = 0; a < 3; ++a) {
+                        dc -= real(shape.gradient[a]) * real(geo.jacobian[a][1]) * col[j][0];
+                        ds += real(shape.gradient[a]) * real(geo.jacobian[a][0]) * col[j][0];
+                    }
+            }
+            std::cout << " " << location;
+            if (i == 4)
+                std::cout << " " << dc << " " << ds;
+        }
+        std::cout << "\n";
+    }
+}
 // Extended diagnostic only. Redirect stdout to preserve exact rationals.
 TEST_CASE("Uncondensed fixed-window matrix with per-site input errors",
           "[.g4-matrix][J1-D04][J1-D05][UW-D04]") {
     SECTION("residual") {
-        loaded_window([](const Trial&, const auto& model, const auto&, const auto& x, const auto& c,
-                         const auto&, const auto& e) {
+        loaded_window([](const Trial& t, const auto& model, const auto&, const auto& x,
+                         const auto& c, const auto&, const auto& e) {
             std::vector<W> values(892);
             values[881].hi = 0x1p-9;
             const auto product = take(j1::apply_history_vector(model, x, {2}, values, width, c));
+            export_mapping(t, x, e, product);
             const auto rows = take(j1::history_residuals(model, product.step, e.plate.integration));
             REQUIRE(rows.size() == 445);
             for (const auto& row : rows) {
