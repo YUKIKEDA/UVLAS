@@ -17,7 +17,7 @@ T take(numeric::Result<T> value) {
 bool same(numeric::WordPair a, numeric::WordPair b) {
     return a.hi == b.hi && a.lo == b.lo;
 }
-void validate(const shell::PlateTrial& trial, const Equilibrium& eq, std::uint64_t next) {
+void validate(const shell::PlateTrial& trial, const EquilibriumState& eq, std::uint64_t next) {
     const auto& a = eq.conditions;
     const auto& wing = eq.solution.wing;
     if (eq.chart != trial.chart.data().id || eq.material.young != trial.material.young ||
@@ -143,12 +143,10 @@ FixedAgeRates age_rates(const transfer::Prepared& wing, const aero::detail::Reta
     }
     return out;
 }
-} // namespace
 numeric::Result<InheritedFlow>
-inherit_prescribed(const shell::PlateTrial& trial, const Equilibrium& eq, std::uint64_t next,
-                   std::span<const PgPatchIncrement> fields, std::span<const PgInitialPoint> points,
-                   const Limits& limits, const std::stop_token& stop, Inheritance source) noexcept
-    try {
+inherit_impl(const shell::PlateTrial& trial, const EquilibriumState& eq, std::uint64_t next,
+             std::span<const PgPatchIncrement> fields, std::span<const PgInitialPoint> points,
+             const Limits& limits, const std::stop_token& stop, Inheritance source) noexcept try {
     grid::Work work{limits.actions, stop};
     work.tick();
     if (source != Inheritance::FixedAge && source != Inheritance::Material)
@@ -204,5 +202,44 @@ inherit_prescribed(const shell::PlateTrial& trial, const Equilibrium& eq, std::u
     return std::unexpected(Failure(Code::ResourceExceeded, "j1.inherit.size"));
 } catch (...) {
     return std::unexpected(Failure(Code::InvalidInput, "j1.inherit.input"));
+}
+} // namespace
+numeric::Result<InheritedFlow>
+inherit_prescribed(const shell::PlateTrial& trial, const Equilibrium& eq, std::uint64_t next,
+                   std::span<const PgPatchIncrement> fields, std::span<const PgInitialPoint> points,
+                   const Limits& limits, const std::stop_token& stop, Inheritance source) noexcept {
+    return inherit_impl(trial, eq, next, fields, points, limits, stop, source);
+}
+numeric::Result<InheritedFlow> inherit_free_material(const shell::PlateTrial& trial,
+                                                     const FreeEquilibrium& eq, std::uint64_t next,
+                                                     std::span<const PgPatchIncrement> fields,
+                                                     std::span<const PgInitialPoint> points,
+                                                     const Limits& limits,
+                                                     const std::stop_token& stop) noexcept try {
+    grid::Work work{limits.actions, stop};
+    work.tick();
+    validate(trial, eq.branch, next);
+    const auto& a = eq.branch.conditions;
+    const auto parent = eq.branch.solution.wing.geometry->topology().input().points;
+    const auto width = std::uint64_t(a.spanwise) + 1;
+    if (eq.wake.size() != width * a.intervals || eq.wake.size() > parent.size())
+        throw Failure(Code::StaleGeneration, "j1.inherit.free.count");
+    const auto sheet = parent.last(eq.wake.size());
+    for (std::size_t i = 0; i < sheet.size(); ++i) {
+        work.tick();
+        if (sheet[i].id != eq.wake[i].id)
+            throw Failure(Code::StaleGeneration, "j1.inherit.free.id");
+        for (unsigned k = 0; k < 3; ++k)
+            if (!same(sheet[i].current[k], eq.wake[i].current[k]))
+                throw Failure(Code::StaleGeneration, "j1.inherit.free.point");
+    }
+    auto remaining = limits;
+    remaining.actions = work.remaining;
+    return inherit_impl(trial, eq.branch, next, fields, points, remaining, stop,
+                        Inheritance::Material);
+} catch (const Failure& f) {
+    return std::unexpected(f);
+} catch (...) {
+    return std::unexpected(Failure(Code::InvalidInput, "j1.inherit.free"));
 }
 } // namespace uvlas::coupled::j1
