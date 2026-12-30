@@ -1,6 +1,6 @@
 # ロードマップ
 
-**今**　NEW-00　[採用判断の監査](plans/theory-audit.md)と[実装の再設計](plans/solver-redesign.md)をレビュー中。[WBS](plans/active-package-progress.md)の先行条件がない作業は並行できる。
+**今**　G1の静的連成をCLI・Pythonで完走させる。次はG3の過渡・中断再開、G4のフラッタ探索へ同じ翼の結果を引き継ぐ。G2の実構造、独立比較、G5の実測、G6のWindows検証は並行する。[WBSと進捗](plans/active-package-progress.md)で完走と認定を分けて追跡する。
 
 | ID | 対象 | 状態 |
 |---|---|---|

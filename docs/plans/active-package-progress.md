@@ -1,19 +1,31 @@
 # UVLAS 製品実装のWBS
 
-**完了 17 / 67 件、残り50件。作業中31件、未着手19件。作業中の内訳はCI待ち20件、実装・検証中11件。** 製品の到達点は0 / 6。採用済みのR&Dは維持する。旧集計の11 / 18件は別の離散系を使った試作のため撤回した。[監査結果](theory-audit.md)と[設計](solver-redesign.md)を参照。
+**完了 17 / 69 件、残り52件。作業中33件、未着手19件。作業中の内訳はCI未合格20件、実装・検証中13件。** 製品の到達点は0 / 6。採用済みのR&Dは維持する。旧集計の11 / 18件は別の離散系を使った試作のため撤回した。[監査結果](theory-audit.md)と[設計](solver-redesign.md)を参照。
 
-**ゴール**　PG-ANCFとUVLMをJ1で連成するC++23本体を新規に構築し、WindowsとLinuxのCLI・Pythonから、同じ実務モデルの静的平衡、過渡、再開、フラッタ探索を再現する。独立比較、実験、全探索の時間・メモリを含む[実務受入](../requirements/practical-acceptance-plan.md)を全て満たす。
+**最初に完走させる解析**　同じCaseとSI条件をCLIとPythonで読み、静的平衡、過渡・再開、フラッタ探索の順に結果まで出す。両入口で完走を確認した段階は **0 / 3**。下表は既存行の通過条件で、件数に加算しない。
 
-| 到達点 | 完了 / 件数 | 残り | CI待ち | 実装・検証中 | 未着手 | 利用者が確認できる結果 |
+| 順番 | 到達条件 | 現在の差 |
+|---|---|---|
+| 1 静的連成（1.11） | 迎角0度・±1度で7観測量と停止理由が一致 | 両入口は準備まで。指定後流の年齢刻みを秒単位の必須引数として共通の求解処理へ渡す |
+| 2 過渡・再開（3.3〜3.5） | 片持ち翼の平衡から過渡へ移り、保存後に別プロセスで復元。指定・自由後流の連続実行と全履歴を照合 | 内部で2刻みまで確認。実後流の初期微分とCaseからの実行を接続する |
+| 3 フラッタ（4.2〜4.4） | 同じ翼で速度を掃引し、臨界区間、周波数、モード、未解決域を出力 | 既知の全根を照合済み。実機能では一歩の全履歴の線形化から着手 |
+
+**並行作業**　精度認定（1.12、2.7、3.6、4.5）、性能実測（5.1a〜5.3）、Windowsの停止原因の調査（6.2a）は独立に進める。完走に影響しない誤差調査は認定行に記録し、統合を続ける。不適合を成功扱いしない。
+
+**製品ゴール**　PG-ANCFとUVLMをJ1で連成するC++23本体を新規に構築し、WindowsとLinuxのCLI・Pythonから、同じ実務モデルの静的平衡、過渡、再開、フラッタ探索を再現する。独立比較、実験、全探索の時間・メモリを含む[実務受入](../requirements/practical-acceptance-plan.md)を全て満たす。
+
+| 到達点 | 完了 / 件数 | 残り | CI未合格 | 実装・検証中 | 未着手 | 利用者が確認できる結果 |
 |---|---:|---:|---:|---:|---:|---|
 | G1 静的連成 | 11 / 26 | 15 | 8 | 6 | 1 | 片持ち翼の変位、荷重、反力と数値誤差 |
 | G2 実構造 | 2 / 7 | 5 | 0 | 1 | 4 | 曲面積層翼、桁、リブ、支持の応力と振動 |
 | G3 過渡と再開 | 1 / 21 | 20 | 12 | 4 | 4 | 二翼の指定・自由後流と連続実行に一致する再開 |
 | G4 フラッタ | 1 / 5 | 4 | 0 | 0 | 4 | 臨界区間、周波数、モード、未解決区間と過渡照合 |
-| G5 実務性能 | 1 / 4 | 3 | 0 | 0 | 3 | 精度を固定した全探索の実測 |
-| G6 配布と受入 | 1 / 4 | 3 | 0 | 0 | 3 | 両OSの導入、実験比較、全要求の判定 |
+| G5 実務性能 | 1 / 5 | 4 | 0 | 1 | 3 | 精度を固定した全探索の実測 |
+| G6 配布と受入 | 1 / 5 | 4 | 0 | 1 | 3 | 両OSの導入、実験比較、全要求の判定 |
 
-残りは「CI待ち」「実装・検証中」「未着手」の合計。先行条件のない行は全て並行して着手した。先行行がCI待ちでも、依存する機能の局所試験が通れば後続を着手できる。各行は独立参照、負対照、対象CIと証拠へのリンクが揃ってから完了にする。試験条件と許容差は[採用仕様](../engineering/uvlas-review-profile.md)と[受入精度](../requirements/acceptance-criteria.md)に従う。半日で最初の判定が出ない行は、その時点で入力・観測・不足情報を記録し、次の判定単位へ分ける。調査行は成果が出た日に後続を具体化する。親子は二重計上せず、件数の増減と理由をこのページに残す。
+残りは「CI未合格」「実装・検証中」「未着手」の合計。CI未合格には実行待ち・実行中・時間切れを含む。先行行がCI未合格でも、依存する機能の局所試験が通れば後続を着手できる。各行は独立参照、負対照、対象CIと証拠へのリンクが揃ってから完了にする。試験条件と許容差は[採用仕様](../engineering/uvlas-review-profile.md)と[受入精度](../requirements/acceptance-criteria.md)に従う。半日で最初の判定が出ない行は、その時点で入力・観測・不足情報を記録し、次の判定単位へ分ける。調査行は成果が出た日に後続を具体化する。親子は二重計上せず、件数の増減と理由をこのページに残す。
+
+**見通しを更新する条件**　現時点で製品完了日の根拠は不足している。1.11の実行時間、5.2・5.3の実測、6.2aの再試験時間が揃ったら、残りの実装日数と計算待ちを別々に見積もる。各行は半日以内に最初の結果を記録し、予定を超えたら未解決点と次に判定できる作業へ分ける。完了率を残り日数へ比例換算しない。
 
 ## 現在の作業
 
@@ -27,6 +39,8 @@
 | G3 再開 | [初期状態](../../core/coupled/test_initial_history.cpp)と[受理時の荷重・反力](../../core/coupled/test_endpoint_history.cpp)を照合。[別プロセスでの復元](https://github.com/YUKIKEDA/UVLAS/pull/852)後、次の受理時刻の内部記録が連続実行とバイト単位で一致。Linux上で[118チャンク](../specs/foundation/j1-fixed-fingerprint-fields.md)を確定し、第2時刻も[別の番号で保存・復元](../../core/io/j1_checkpoint.cpp) | Windowsでの確定操作と環境照合、異環境間の認定、公開Caseからの物理モデル構築と再開 |
 
 G2では梁の独立検証、G4では既知の全根との照合を終えた。G5の実測とG6の実験合否は5.3〜5.4、6.3に残る。
+
+旧実装との資源比較とWindowsの停止調査を独立に追跡するため、5.1aと6.2aを加えて67件から69件に更新した。
 
 3.4からシェル初期場、摂動後の非貫通、[輸送方式別の初期微分](../specs/coupled/j1-initialization-output-derivative-addendum.md)2件を分け、63件から67件に更新した。3.4にはモデル全体と再開の統合判定を残し、完了数は据え置いた。
 
@@ -43,8 +57,8 @@ G2では梁の独立検証、G4では既知の全根との照合を終えた。G
 | 1.1a | — | [完了 #714](../verification/G1/adopted-operators.md) | 数量別のSI誤差と有理数の零幅判定を独立値と照合 |
 | 1.1b | 1.1a | [完了 #719](https://github.com/YUKIKEDA/UVLAS/actions/runs/50844406856) | [単位表記・有理倍率・πの累乗](../verification/G1/unit-recipes.md)を独立値と照合 |
 | 1.1c | 1.1b | [完了 #756](https://github.com/YUKIKEDA/UVLAS/actions/runs/50853477664) | Caseと別ファイルの[原文](../../core/io/test_document.cpp)、[数量の対応](../../core/io/test_si_map.cpp)、[SI換算](../../core/io/test_si_value.cpp)を検証 |
-| 1.1d | 1.1c | [作業中 #752](https://github.com/YUKIKEDA/UVLAS/issues/752) | [196分岐・822欄の型別辞書](../../core/io/test_schema.cpp)で数量を列挙。独立参照821数量をSI変換し、[定常平板の290数量](../../core/io/test_static_plate.cpp)を照合。CI待ち |
-| 1.1e | 1.1d | [作業中 #841](https://github.com/YUKIKEDA/UVLAS/pull/841) | [直接参照8種](../../core/io/test_references.cpp)と[対応表](../../core/io/test_checked_case.cpp)を検査。CLIとPythonで参照先を保持し、不正な12例を拒否。CI待ち |
+| 1.1d | 1.1c | [作業中 #752](https://github.com/YUKIKEDA/UVLAS/issues/752) | [196分岐・822欄の型別辞書](../../core/io/test_schema.cpp)で数量を列挙。独立参照821数量をSI変換し、[定常平板の290数量](../../core/io/test_static_plate.cpp)を照合。CI未合格 |
+| 1.1e | 1.1d | [作業中 #841](https://github.com/YUKIKEDA/UVLAS/pull/841) | [直接参照8種](../../core/io/test_references.cpp)と[対応表](../../core/io/test_checked_case.cpp)を検査。CLIとPythonで参照先を保持し、不正な12例を拒否。CI未合格 |
 | 1.1f | 1.1e | [作業中 #752](https://github.com/YUKIKEDA/UVLAS/issues/752) | [矩形板の3入力](../../core/io/test_traction_plate.cpp)で全域被覆、材料、全厚、面力、9成分、層内応力と質量特性を照合。曲面、積層、時変荷重と履歴の照合が残る |
 | 1.1 | 1.1f | [作業中 #810](https://github.com/YUKIKEDA/UVLAS/issues/810) | [入力とSI別ファイル](../../core/io/test_static_input.cpp)、[成分別SI尺度](../../core/io/test_static_numerics.cpp)、[辞書の原文変換](../../core/app/test_python_snapshot.py)、[両入口での平板の準備](../../core/app/test_prepare.py)を照合。外部入力の物理モデルを両入口の `prepare` に渡す作業が残る |
 | 1.2 | — | [完了 #714](../verification/G1/adopted-operators.md) | PGの両方向の直接持上げと基本場を独立な係数表と照合 |
@@ -52,18 +66,18 @@ G2では梁の独立検証、G4では既知の全根との照合を終えた。G
 | 1.3b | 1.3a | [完了 #731](https://github.com/YUKIKEDA/UVLAS/actions/runs/50850676034) | [有理階数、全活動行の復元と包含](../../core/structure/test_pg_rank.cpp)を独立消去と照合 |
 | 1.3c | 1.3b | [完了 #753](https://github.com/YUKIKEDA/UVLAS/actions/runs/50853444522) | [条件付け](../../core/structure/test_pg_transform.cpp)と[一定厚平板の積分](../../core/structure/test_pg_plate.cpp)を接続。分割数1・2・4で33列を復元 |
 | 1.3d | 1.3b | [作業中 #750](https://github.com/YUKIKEDA/UVLAS/issues/750) | 切断、厚さ、層と側面を同じ分割に対応付け、[面積と体積](../../core/structure/test_pg_partition.cpp)を検証。Linuxで4・16・64セルの分割を照合し、[体積と外面の積分則](../../core/structure/test_pg_quadrature.cpp)を検証 |
-| 1.3e | 1.3c、1.3d | [作業中 #759](https://github.com/YUKIKEDA/UVLAS/issues/759) | [体積点の全列](../../core/structure/test_pg_reference.cpp)で位置、勾配、片側と重複を照合。[切断曲面の内積と条件付け](../../core/structure/test_pg_volume_gram.cpp)を接続し、変形勾配が厳密に単位行列になることを確認。CI待ち |
-| 1.3 | 1.3e | [作業中 #765](https://github.com/YUKIKEDA/UVLAS/issues/765) | [共通外周の全厚位置トレース](../../core/structure/test_pg_trace.cpp)、部分接合と転置力の仕事を検証。CI待ち |
+| 1.3e | 1.3c、1.3d | [作業中 #759](https://github.com/YUKIKEDA/UVLAS/issues/759) | [体積点の全列](../../core/structure/test_pg_reference.cpp)で位置、勾配、片側と重複を照合。[切断曲面の内積と条件付け](../../core/structure/test_pg_volume_gram.cpp)を接続し、変形勾配が厳密に単位行列になることを確認。CI未合格 |
+| 1.3 | 1.3e | [作業中 #765](https://github.com/YUKIKEDA/UVLAS/issues/765) | [共通外周の全厚位置トレース](../../core/structure/test_pg_trace.cpp)、部分接合と転置力の仕事を検証。CI未合格 |
 | 1.4 | 1.3 | [作業中 #770](https://github.com/YUKIKEDA/UVLAS/issues/770) | [積層シェルの質量・内力・接線](../../core/structure/test_pg_material.cpp)を指定点で解析解と差分に照合。[一定厚の矩形板](../../core/structure/test_pg_positive.cpp)で全セルの変形勾配の行列式を検査。[応力の体積積分](../../core/structure/test_pg_plate_action.cpp)で曲率16場を重ね、全行の接線とエネルギー微分を照合。曲面・積層での積分の収束と反転検出が残る |
 | 1.5 | — | [完了 #714](../verification/G1/adopted-operators.md) | N4の精度保持、原残差、失敗時の親状態不変を小系で検査 |
-| 1.6 | 1.4、1.5 | [作業中 #773](https://github.com/YUKIKEDA/UVLAS/issues/773) | [4パッチ閉路の疎チャート](../../core/structure/test_pg_chart.cpp)と拘束仕事を検証。[片持ち板の独立KKT](../../core/structure/test_pg_plate_action.cpp)で厚さ1/8・1/64の純曲げと反力を照合。[一様引張](../../core/structure/test_pg_equilibrium.cpp)で216自由行の非線形平衡を照合。[全216自由行の接線](../../core/structure/test_pg_stiffness.cpp)を原作用と照合。[主則・独立則のモーメント](../../core/structure/test_pg_plate_integration.cpp)を照合。CI待ち |
+| 1.6 | 1.4、1.5 | [作業中 #773](https://github.com/YUKIKEDA/UVLAS/issues/773) | [4パッチ閉路の疎チャート](../../core/structure/test_pg_chart.cpp)と拘束仕事を検証。[片持ち板の独立KKT](../../core/structure/test_pg_plate_action.cpp)で厚さ1/8・1/64の純曲げと反力を照合。[一様引張](../../core/structure/test_pg_equilibrium.cpp)で216自由行の非線形平衡を照合。[全216自由行の接線](../../core/structure/test_pg_stiffness.cpp)を原作用と照合。[主則・独立則のモーメント](../../core/structure/test_pg_plate_integration.cpp)を照合。CI未合格 |
 | 1.7a | — | [完了 #714](../verification/G1/adopted-operators.md) | 有向辺、別名、後縁所有、速度と全微分を独立に照合 |
 | 1.7b | 1.7a | [完了 #720](https://github.com/YUKIKEDA/UVLAS/actions/runs/50844782774) | 参照・現在配置とも全域で交差と接触を独立幾何と照合 |
 | 1.7c | 1.7b | 完了 | [正半径の近接核](../../core/aero/test_induction.cpp)、[遠方12次・8次求積](../../core/aero/test_gauss.cpp)、[理想核と照会](../../core/aero/test_query.cpp)を検査。[両OSのCI](https://github.com/YUKIKEDA/UVLAS/pull/746/checks)に合格 |
 | 1.7 | 1.7c | [作業中 #757](https://github.com/YUKIKEDA/UVLAS/issues/757) | [12種の幾何量の誤差上限と世代](../../core/aero/test_packet.cpp)を照合し、[共有点への微分の散布](../../core/aero/test_scatter.cpp)を独立に検証 |
-| 1.8 | 1.7 | [作業中 #760](https://github.com/YUKIKEDA/UVLAS/issues/760) | P1の全呼出しの資源上限を検査し、W-P1先頭を含む非貫通、循環と定常全荷重を独立翼計算と比較。[矩形小系](../../core/aero/test_steady.cpp)は検証済み。[有限翼の同格子6条件132量](../../core/aero/test_wing.cpp)で外部計算との最大相対差は0.00446%。[P1核の経路別予算](../../core/aero/test_packet.cpp)と定常小系の全呼出しを検査。CI待ち |
-| 1.9 | 1.3、1.7 | [作業中 #777](https://github.com/YUKIKEDA/UVLAS/issues/777) | [非一致格子の固定物質点](../../core/coupled/test_pg_transfer.cpp)で位置・法線の微分、転置の仮想仕事・合力・モーメントを照合。[平板から有限翼への2語変換](../../core/coupled/test_pg_wing.cpp)を独立な矩形翼と比較。切断曲面で根号の誤差上限と局所変形を検証。CI待ち |
-| 1.10 | 1.6、1.8、1.9 | [作業中 #795](https://github.com/YUKIKEDA/UVLAS/issues/795) | [J1の同一試行点](../../core/coupled/test_static_j1.cpp)で迎角0度と±1度の残差・仮想仕事と棄却後の再試行を検証。[全翼の陰的循環と空力接線](../../core/aero/test_wing_tangent.cpp)を独立に検証。構造と空力の接線を結合し、循環2列を明示した小系、216自由行と反力の両側差分を照合。[再始動GMRES](../../core/numeric/test_gmres.cpp)は2語で補正を保持し原残差で検証。CI待ち |
+| 1.8 | 1.7 | [作業中 #760](https://github.com/YUKIKEDA/UVLAS/issues/760) | P1の全呼出しの資源上限を検査し、W-P1先頭を含む非貫通、循環と定常全荷重を独立翼計算と比較。[矩形小系](../../core/aero/test_steady.cpp)は検証済み。[有限翼の同格子6条件132量](../../core/aero/test_wing.cpp)で外部計算との最大相対差は0.00446%。[P1核の経路別予算](../../core/aero/test_packet.cpp)と定常小系の全呼出しを検査。CI未合格 |
+| 1.9 | 1.3、1.7 | [作業中 #777](https://github.com/YUKIKEDA/UVLAS/issues/777) | [非一致格子の固定物質点](../../core/coupled/test_pg_transfer.cpp)で位置・法線の微分、転置の仮想仕事・合力・モーメントを照合。[平板から有限翼への2語変換](../../core/coupled/test_pg_wing.cpp)を独立な矩形翼と比較。切断曲面で根号の誤差上限と局所変形を検証。CI未合格 |
+| 1.10 | 1.6、1.8、1.9 | [作業中 #795](https://github.com/YUKIKEDA/UVLAS/issues/795) | [J1の同一試行点](../../core/coupled/test_static_j1.cpp)で迎角0度と±1度の残差・仮想仕事と棄却後の再試行を検証。[全翼の陰的循環と空力接線](../../core/aero/test_wing_tangent.cpp)を独立に検証。構造と空力の接線を結合し、循環2列を明示した小系、216自由行と反力の両側差分を照合。[再始動GMRES](../../core/numeric/test_gmres.cpp)は2語で補正を保持し原残差で検証。CI未合格 |
 | 1.11 | 1.1、1.10 | [作業中 #807](https://github.com/YUKIKEDA/UVLAS/issues/807) | [内部の静的平衡](../../core/coupled/test_static_newton.cpp)で支持反力と翼端変位を検証。[厚さ20 mmの平板](../../core/io/test_static_plate.cpp)で迎角0度・±1度の変位、支持反力、合力、モーメントを検証。[Linuxの統合試験](https://github.com/YUKIKEDA/UVLAS/pull/823)で±1度の揚力は±1.45942 N、翼端変位は±2.10010 mm。[共通の実行処理](../../core/io/static_execution.cpp)で成分別の尺度と停止条件、計時と外反復上限を適用。後流刻みは内部指定。CLI・Pythonの観測と停止理由の照合が残る |
 | 1.12 | 1.11、2.1 | 待ち | 構造、空力、求積、後流を個別に細分し、独立比較と合算誤差を判定 |
 
@@ -84,21 +98,21 @@ G2では梁の独立検証、G4では既知の全根との照合を終えた。G
 | ID | 先行 | 状態 | 完了の証拠 |
 |---|---|---|---|
 | 3.1 | — | [完了 #740](https://github.com/YUKIKEDA/UVLAS/actions/runs/50853407468) | 指定・自由輸送別に初期微分と付加質量の小系を独立に解く。[3種の後流の検証](../../core/coupled/test_startup.cpp)で独立消去解と照合 |
-| 3.2 | 1.8、3.1 | [作業中 #801](https://github.com/YUKIKEDA/UVLAS/issues/801) | [二翼の放出と物質履歴](../../core/aero/test_wake.cpp)で指定・自由移流、新生点の台形と既存点のBDF2残差を照合。CI待ち |
-| 3.3a | 3.2 | [作業中 #832](https://github.com/YUKIKEDA/UVLAS/pull/832) | [二翼の過渡空力](../../core/aero/test_unsteady.cpp)、[全履歴の変分](../../core/aero/test_unsteady_tangent.cpp)、[構造を固定した自由後流](../../core/aero/test_free_wake.cpp)を検証。CI待ち |
-| 3.3b | 3.1、1.10 | [作業中 #839](https://github.com/YUKIKEDA/UVLAS/pull/839) | [固定端のPG平板](../../core/structure/test_pg_dynamics.cpp)で整合質量、物理速度の2時刻履歴、初期加速度候補と原反力の変分を照合。CI待ち |
-| 3.3c | 3.3a、3.3b | [作業中 #811](https://github.com/YUKIKEDA/UVLAS/issues/811) | [移動格子と荷重](../../core/coupled/test_pg_motion.cpp)で位置・速度、仮想仕事、荷重の方向微分を検証。CI待ち |
-| 3.3d | 3.3c | [作業中 #844](https://github.com/YUKIKEDA/UVLAS/pull/844) | [連成残差と方向微分](../../core/coupled/test_transient_j1.cpp)で自由後流の同時摂動、指定後流の2刻みを検証。CI待ち |
-| 3.3e | 3.3c、3.1 | [作業中 #847](https://github.com/YUKIKEDA/UVLAS/pull/847) | 初期循環ゼロの空後流で付加質量を含む439未知量の加速度・循環微分・反力を独立積分と照合。CI待ち |
-| 3.3f | 3.3d | [作業中 #811](https://github.com/YUKIKEDA/UVLAS/issues/811) | [強連成Newton反復](../../core/coupled/transient_newton.cpp)で変位・後流位置を同時に更新。微小突風、後流2刻み、予算切れ後の再試行、厳密な内力・接線と射影誤差上限を照合。CI待ち |
-| 3.3g | 3.3d、3.3e | [作業中 #811](https://github.com/YUKIKEDA/UVLAS/issues/811) | [端点の物理加速度と支持反力](../../core/coupled/test_recovery_j1.cpp)を回復。3時刻の循環微分、支持反力の符号と速度の離散微分との差を照合。CI待ち |
+| 3.2 | 1.8、3.1 | [作業中 #801](https://github.com/YUKIKEDA/UVLAS/issues/801) | [二翼の放出と物質履歴](../../core/aero/test_wake.cpp)で指定・自由移流、新生点の台形と既存点のBDF2残差を照合。CI未合格 |
+| 3.3a | 3.2 | [作業中 #832](https://github.com/YUKIKEDA/UVLAS/pull/832) | [二翼の過渡空力](../../core/aero/test_unsteady.cpp)、[全履歴の変分](../../core/aero/test_unsteady_tangent.cpp)、[構造を固定した自由後流](../../core/aero/test_free_wake.cpp)を検証。CI未合格 |
+| 3.3b | 3.1、1.10 | [作業中 #839](https://github.com/YUKIKEDA/UVLAS/pull/839) | [固定端のPG平板](../../core/structure/test_pg_dynamics.cpp)で整合質量、物理速度の2時刻履歴、初期加速度候補と原反力の変分を照合。CI未合格 |
+| 3.3c | 3.3a、3.3b | [作業中 #811](https://github.com/YUKIKEDA/UVLAS/issues/811) | [移動格子と荷重](../../core/coupled/test_pg_motion.cpp)で位置・速度、仮想仕事、荷重の方向微分を検証。CI未合格 |
+| 3.3d | 3.3c | [作業中 #844](https://github.com/YUKIKEDA/UVLAS/pull/844) | [連成残差と方向微分](../../core/coupled/test_transient_j1.cpp)で自由後流の同時摂動、指定後流の2刻みを検証。CI未合格 |
+| 3.3e | 3.3c、3.1 | [作業中 #847](https://github.com/YUKIKEDA/UVLAS/pull/847) | 初期循環ゼロの空後流で付加質量を含む439未知量の加速度・循環微分・反力を独立積分と照合。CI未合格 |
+| 3.3f | 3.3d | [作業中 #811](https://github.com/YUKIKEDA/UVLAS/issues/811) | [強連成Newton反復](../../core/coupled/transient_newton.cpp)で変位・後流位置を同時に更新。微小突風、後流2刻み、予算切れ後の再試行、厳密な内力・接線と射影誤差上限を照合。CI未合格 |
+| 3.3g | 3.3d、3.3e | [作業中 #811](https://github.com/YUKIKEDA/UVLAS/issues/811) | [端点の物理加速度と支持反力](../../core/coupled/test_recovery_j1.cpp)を回復。3時刻の循環微分、支持反力の符号と速度の離散微分との差を照合。CI未合格 |
 | 3.3 | 3.3e、3.3f、3.3g | [作業中 #811](https://github.com/YUKIKEDA/UVLAS/issues/811) | [予測から反復・受理まで](https://github.com/YUKIKEDA/UVLAS/pull/853)を指定・自由後流で2刻み実行。突風の符号を変え、未収束時の親の不変性と再試行を検証。規定運動と不連続イベントの照合が残る |
-| 3.4a | 1.5 | [作業中 #831](https://github.com/YUKIKEDA/UVLAS/pull/831) | [保存前後の消費時間と総反復数](../../core/numeric/test_execution.cpp)を検証。[Newton反復](../../core/coupled/test_advance_j1.cpp)では失敗した補正も通算。CI待ち |
+| 3.4a | 1.5 | [作業中 #831](https://github.com/YUKIKEDA/UVLAS/pull/831) | [保存前後の消費時間と総反復数](../../core/numeric/test_execution.cpp)を検証。[Newton反復](../../core/coupled/test_advance_j1.cpp)では失敗した補正も通算。CI未合格 |
 | 3.4b | 1.1d | [作業中 #825](https://github.com/YUKIKEDA/UVLAS/issues/825) | [共通形式と3レコード](../../core/io/test_checkpoint_fields.cpp)を検証。[固定刻みJ1の7群](../specs/foundation/j1-fixed-fingerprint-fields.md)を実入力から計算。[別プロセス](../../core/coupled/endpoint_process.py)で原本の空白1バイトと将来の荷重変更を拒否。初期摂動の有無に応じて303数量と279数量の[SI変換条件](../../core/io/checkpoint_fields.cpp)を照合。外部参照、観測とイベントの検証が残る |
-| 3.4c | 3.3d | [作業中 #825](https://github.com/YUKIKEDA/UVLAS/issues/825) | [構造](../../core/structure/test_pg_dynamics.cpp)と[後流](../../core/aero/test_unsteady.cpp)から[次の試行に必要な連成履歴](../../core/coupled/test_parent_replay.cpp)を復元。異なる履歴の混在を拒否。CI待ち |
+| 3.4c | 3.3d | [作業中 #825](https://github.com/YUKIKEDA/UVLAS/issues/825) | [構造](../../core/structure/test_pg_dynamics.cpp)と[後流](../../core/aero/test_unsteady.cpp)から[次の試行に必要な連成履歴](../../core/coupled/test_parent_replay.cpp)を復元。異なる履歴の混在を拒否。CI未合格 |
 | 3.4d | 3.3g、3.4b、3.4c | [作業中 #825](https://github.com/YUKIKEDA/UVLAS/issues/825) | [履歴と強制入力10件](../../core/io/stencil_chunks.cpp)、[物理出力105件](../../core/io/test_endpoint_chunks.cpp)、[実行予算と端点との対応2件](../../core/io/execution_chunk.cpp)、[実行環境1件](../../core/io/environment_chunk.cpp)を保存。[別プロセス](../../core/coupled/endpoint_process.py)で第2時刻の全記録を比較。[同時保存、途中失敗、最新番号の選択](../../core/io/test_checkpoint_manifest.cpp)をLinuxで検証。丸めやランタイムの違いを復元前に検出。Windowsでの検証が残る |
-| 3.4e | 1.1d、1.6 | [作業中 #865](https://github.com/YUKIKEDA/UVLAS/issues/865) | [シェル初期場](../../core/structure/test_pg_initial.cpp)の全係数、[固定支持と接合](../../core/structure/test_pg_chart.cpp)、[指定点](https://github.com/YUKIKEDA/UVLAS/pull/868)を照合。2シェルの順序変更、欠落、重複を検査。CI待ち |
-| 3.4f | 1.11、3.4e | [作業中 #869](https://github.com/YUKIKEDA/UVLAS/issues/869) | [指定後流1区間](../../core/coupled/test_static_newton.cpp)で迎角0度・±1度の平衡から循環を引き継ぐ。後縁と下流端の位置、摂動後の非貫通、判定不能と入力矛盾の区別を照合。CI待ち |
+| 3.4e | 1.1d、1.6 | [作業中 #865](https://github.com/YUKIKEDA/UVLAS/issues/865) | [シェル初期場](../../core/structure/test_pg_initial.cpp)の全係数、[固定支持と接合](../../core/structure/test_pg_chart.cpp)、[指定点](https://github.com/YUKIKEDA/UVLAS/pull/868)を照合。2シェルの順序変更、欠落、重複を検査。CI未合格 |
+| 3.4f | 1.11、3.4e | [作業中 #869](https://github.com/YUKIKEDA/UVLAS/issues/869) | [指定後流1区間](../../core/coupled/test_static_newton.cpp)で迎角0度・±1度の平衡から循環を引き継ぐ。後縁と下流端の位置、摂動後の非貫通、判定不能と入力矛盾の区別を照合。CI未合格 |
 | 3.4g | 3.3e、3.4f | 待ち | 固定年齢で2区間以上の後流を構成し、年齢方向の差分と付着部の微分を検証。定常時の微分ゼロ、摂動後の初期加速度・循環微分と始動誤差を照合 |
 | 3.4h | 3.2、3.3e、3.4e | 待ち | 全履歴成長で旧後流の強さと物質IDを保存し、後縁から生まれる区間の右微分を独立積分と照合。初期加速度・循環微分と反力を検証 |
 | 3.4 | 1.1、3.4a、3.4d、3.4g、3.4h | [作業中 #825](https://github.com/YUKIKEDA/UVLAS/issues/825) | [ファイルCase](../../core/io/test_case_restart.cpp)と[Python辞書](../../core/app/test_case_restart.py)で取得時の根から指定番号を読み、宣言とチャンクを照合。[過渡Caseの残り時間・反復数と環境](../../core/io/j1_checkpoint.cpp)を照合し、別に準備した連成入力から再開。[元のCaseと移動した保存先](../../core/coupled/test_endpoint_history.cpp)でも次の時刻が連続実行と一致。モデル全体の初期状態、出力先の確定と両入口の再開が残る |
@@ -110,8 +124,8 @@ G2では梁の独立検証、G4では既知の全根との照合を終えた。G
 | ID | 先行 | 状態 | 完了の証拠 |
 |---|---|---|---|
 | 4.1 | — | [完了 #739](https://github.com/YUKIKEDA/UVLAS/actions/runs/50853397885) | 既知スペクトルで近接モード、静的分岐、探索漏れを検出。[既知の全根との比較](../../core/numeric/test_known_spectrum.cpp)で96根中24根しか返さない例を拒否 |
-| 4.2 | 3.3 | 待ち | 全履歴を含む一歩の線形化と直接擾乱を比較 |
-| 4.3 | 4.1、4.2 | 待ち | 平衡枝・部分空間を追跡し、交差区間と未解決域を分離 |
+| 4.2 | 3.3d、3.3f | 待ち | 全履歴を含む一歩の線形化と直接擾乱を比較 |
+| 4.3 | 3.3、4.1、4.2 | 待ち | 平衡枝・部分空間を追跡し、交差区間と未解決域を分離 |
 | 4.4 | 3.5、4.3 | 待ち | 探索キューとモード対応を再開し、連続探索と比較 |
 | 4.5 | 3.6、4.4 | 待ち | 臨界速度、周波数、成長率を過渡で照合し、精度認定条件を固定 |
 
@@ -120,15 +134,17 @@ G2では梁の独立検証、G4では既知の全根との照合を終えた。G
 | ID | 先行 | 状態 | 完了の証拠 |
 |---|---|---|---|
 | 5.1 | — | [完了 #738](https://github.com/YUKIKEDA/UVLAS/actions/runs/50849361101) | A5固定分割列の入力を生成し、必要な配列、同時生存量、計測点を列挙。[11候補と29項目の計測計画](../verification/G5/README.md)を再生成し一致 |
-| 5.2 | 2.7、5.1 | 待ち | P-CURVED-BOXの実PGで拘束後95,000〜105,000自由度の最初の分割と因子容量を確認 |
-| 5.3 | 4.5、5.2 | 待ち | 5,000面と全後流の代表点で時間・ピークの支配項を測り、超過時は改善作業を分解 |
-| 5.4 | 5.3 | 待ち | PERF-FL-01全探索を12時間・48 GiB以内で完走し、精度と並列再現性を確認 |
+| 5.1a | 1.1c | 作業中 | [R-05の3入力・9観測量](../verification/G5/r05-linux.md)は内部試験で各0.47〜0.49秒。旧新の両入口で同じ出力・制限を課し、累積確保量、外部見積もり、常駐量、10秒・64 MiBの合否を比較 |
+| 5.2 | 1.6、5.1 | 待ち | P-CURVED-BOXの実PGで拘束後95,000〜105,000自由度の最初の分割と因子容量を確認 |
+| 5.3 | 3.3a、5.1 | 待ち | 5,000面と全後流の代表点で時間・ピークの支配項を測り、超過時は改善作業を分解 |
+| 5.4 | 2.7、4.5、5.1a、5.2、5.3 | 待ち | PERF-FL-01全探索を12時間・48 GiB以内で完走し、精度と並列再現性を確認 |
 
 ## G6　配布と受入
 
 | ID | 先行 | 状態 | 完了の証拠 |
 |---|---|---|---|
 | 6.1 | — | [完了 #737](https://github.com/YUKIKEDA/UVLAS/actions/runs/50849339547) | S10の測定、同期、校正、入力不確かさを審査し、不足資料と取得作業を特定。[5候補21行](../verification/G6/README.md)を照合し、実験認定は保留 |
-| 6.2 | 1.12、4.4 | 待ち | Windows・Linuxの新規環境でCLI・wheel・ソース導入と再開を確認し、ライセンス通知を照合 |
+| 6.2a | 1.7c | 作業中 | [Windows Debugの6時間超過](https://github.com/YUKIKEDA/UVLAS/actions/runs/50854517911/job/156966014237)はgeometry_packet開始後。個別試験を特定し、修正後は同じ構成と全試験で再確認 |
+| 6.2 | 1.12、4.4、6.2a | 待ち | Windows・Linuxの新規環境でCLI・wheel・ソース導入と再開を確認し、ライセンス通知を照合 |
 | 6.3 | 4.5、6.1 | 待ち | 認定済み実験と比較し、不確かさを含む妥当性を評価。参照未認定では完了にしない |
 | 6.4 | 5.4、6.2、6.3 | 待ち | 37要求とA5全19ケースを証拠に結び、QA-09の審査結果と適用限界を記録 |

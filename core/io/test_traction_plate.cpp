@@ -70,60 +70,66 @@ TEST_CASE("Three R-05 inputs recover the analytical displacement and six support
     const pg::PgTriple origin{2, 1, 3};
     const std::array<Q, 9> expected{0, Q(1, 512), 0, 0, -force, 0, force, 0, force};
     for (const std::string route : {"parametric", "gmsh", "nastran"}) {
-        CAPTURE(route);
-        const auto source =
-            uvlas::app::load_case(fs::path(UVLAS_REFERENCE_INPUTS) / route / "case.json");
-        REQUIRE(source);
-        auto si = request(fs::path(UVLAS_SCHEMA_INPUTS) / (route + ".request"));
-        REQUIRE(si);
-        auto result = prepare(*source, *si);
-        REQUIRE(result);
-        const auto& local = result->local;
-        const auto& d = local.input().data();
-        REQUIRE(d.density == 7850);
-        REQUIRE(d.young == 200000000000LL);
-        REQUIRE(d.poisson == 0);
-        REQUIRE(d.mesh.thickness.front() == Q(127, 50000));
-        REQUIRE(result->traction.constant == pg::PgTriple{pressure, 0, 0});
-        REQUIRE_FALSE(local.input().conditions({3, 4, d.shell, 5, 6}, Q(1, 2)));
-        auto solution =
-            solve_plate_tension(local.trial(), result->traction, controls, {trace, trace});
-        if (!solution)
-            UNSCOPED_INFO(solution.error().cause.operation.data()
-                          << " " << static_cast<int>(solution.error().cause.code));
-        REQUIRE(solution);
-        const auto& step = solution->accepted.back();
-        REQUIRE(solution->accepted.size() > 1);
-        REQUIRE(abs(step.stretch - stretch) < tolerance);
-        const auto& action = solution->action;
-        auto displacement = rotate(result->world, {step.tip, 0, 0});
-        std::array<Q, 9> values{displacement[0], displacement[1], displacement[2]};
-        const auto translation = local.translation();
-        REQUIRE(translation.size() == action.position.size());
-        REQUIRE(action.residual.support.size() == translation.size());
-        for (std::size_t i = 0; i < translation.size(); ++i) {
-            auto f = rotate(result->world, action.residual.support[i]);
-            auto x = rotate(result->world, action.position[i]);
-            for (unsigned k = 0; k < 3; ++k) {
-                x[k] += (result->world.origin[k] - origin[k]) * translation[i];
-                values[3 + k] += translation[i] * f[k];
+        DYNAMIC_SECTION(route) {
+            CAPTURE(route);
+            const auto source =
+                uvlas::app::load_case(fs::path(UVLAS_REFERENCE_INPUTS) / route / "case.json");
+            REQUIRE(source);
+            auto si = request(fs::path(UVLAS_SCHEMA_INPUTS) / (route + ".request"));
+            REQUIRE(si);
+            auto result = prepare(*source, *si);
+            REQUIRE(result);
+            const auto& local = result->local;
+            const auto& d = local.input().data();
+            REQUIRE(d.density == 7850);
+            REQUIRE(d.young == 200000000000LL);
+            REQUIRE(d.poisson == 0);
+            REQUIRE(d.mesh.thickness.front() == Q(127, 50000));
+            REQUIRE(result->traction.constant == pg::PgTriple{pressure, 0, 0});
+            REQUIRE_FALSE(local.input().conditions({3, 4, d.shell, 5, 6}, Q(1, 2)));
+            auto solution =
+                solve_plate_tension(local.trial(), result->traction, controls, {trace, trace});
+            if (!solution)
+                UNSCOPED_INFO(solution.error().cause.operation.data()
+                              << " " << static_cast<int>(solution.error().cause.code));
+            REQUIRE(solution);
+            const auto& step = solution->accepted.back();
+            REQUIRE(solution->accepted.size() > 1);
+            REQUIRE(abs(step.stretch - stretch) < tolerance);
+            const auto& action = solution->action;
+            auto displacement = rotate(result->world, {step.tip, 0, 0});
+            std::array<Q, 9> values{displacement[0], displacement[1], displacement[2]};
+            const auto translation = local.translation();
+            REQUIRE(translation.size() == action.position.size());
+            REQUIRE(action.residual.support.size() == translation.size());
+            for (std::size_t i = 0; i < translation.size(); ++i) {
+                auto f = rotate(result->world, action.residual.support[i]);
+                auto x = rotate(result->world, action.position[i]);
+                for (unsigned k = 0; k < 3; ++k) {
+                    x[k] += (result->world.origin[k] - origin[k]) * translation[i];
+                    values[3 + k] += translation[i] * f[k];
+                }
+                for (unsigned k = 0; k < 3; ++k) {
+                    const auto a = (k + 1) % 3, b = (k + 2) % 3;
+                    values[6 + k] += x[a] * f[b] - x[b] * f[a];
+                }
             }
-            for (unsigned k = 0; k < 3; ++k) {
-                const auto a = (k + 1) % 3, b = (k + 2) % 3;
-                values[6 + k] += x[a] * f[b] - x[b] * f[a];
+            std::size_t j = 0;
+            for (const auto& doc : source->documents())
+                for (const auto& ref : doc.components()) {
+                    REQUIRE(j < expected.size());
+                    REQUIRE(ref.value == expected[j]);
+                    REQUIRE(abs(values[j] - ref.value) <= tolerance * (1 + abs(ref.value)));
+                    ++j;
+                }
+            SECTION("nine observations") {
+                REQUIRE(j == 9);
+            }
+            SECTION("stress mass and axial mode") {
+                traction_test::probes(*result, action, trace);
+                traction_test::axial_mode(*result, action, trace);
             }
         }
-        std::size_t j = 0;
-        for (const auto& doc : source->documents())
-            for (const auto& ref : doc.components()) {
-                REQUIRE(j < expected.size());
-                REQUIRE(ref.value == expected[j]);
-                REQUIRE(abs(values[j] - ref.value) <= tolerance * (1 + abs(ref.value)));
-                ++j;
-            }
-        REQUIRE(j == 9);
-        traction_test::probes(*result, action, trace);
-        traction_test::axial_mode(*result, action, trace);
     }
 }
 TEST_CASE("A rotated plate still needs the exact original SI input", "[IO4-01][CS-04]") {
