@@ -397,6 +397,11 @@ def make(output, label):
             branch = analysis["branches"][0]["continuation"]["arclength"]["state_scales"]
             for i, values in enumerate(scales):
                 branch[i]["values"] = case["numerics"]["scales"][i]["values"] = values
+        if label == "solve-flutter-limited":
+            eigen["limits"]["maximum_forward"] = 1
+        if label == "solve-flutter-extract":
+            eigen.update(ncv=8, backend_tolerance=1e-10)
+            eigen["limits"]["maximum_backend_iterations"] = 8
         if label == "solve-flutter-explicit":
             seed = [{"real": 0, "imaginary": 0} for _ in range(908)]
             seed[889]["real"] = -0.0078125
@@ -462,6 +467,8 @@ for name in [
     "solve-start-free-zero",
     "solve-start-free-plus",
     "solve-flutter-free-plus",
+    "solve-flutter-extract",
+    "solve-flutter-limited",
     "solve-flutter-all",
     "solve-flutter-half",
     "solve-flutter-short",

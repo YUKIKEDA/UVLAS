@@ -2,6 +2,7 @@
 #include "coupled/advance_j1.hpp"
 #include "io/case_history.hpp"
 #include "io/flutter_arnoldi.hpp"
+#include "io/flutter_extraction.hpp"
 #include "io/flutter_search.hpp"
 #include "io/prepare_static_plate.hpp"
 #include "io/prescribed_checkpoint.hpp"
@@ -872,6 +873,104 @@ TEST_CASE("History diagonal follows both PG frames and each material ID in physi
         REQUIRE_FALSE(denied);
         REQUIRE(denied.error().code == Code::PrecisionUnresolved);
     }
+}
+FlutterExtraction::Owner native_point(const std::string& label,
+                                      uvlas::numeric::EigenStamp* stamp = nullptr) {
+    auto input = flutter_point(label);
+    REQUIRE(input);
+    const auto& data = input->plate().input().data();
+    REQUIRE(data.window);
+    auto cfg = run_limits();
+    const auto controls = history_controls(cfg);
+    const uvlas::coupled::transfer::Key key{3, 4, 1, 5, 6};
+    cfg.wake_intervals = data.window->intervals;
+    auto history = CaseHistory::prepare_flutter(std::move(*input), key, cfg, controls);
+    REQUIRE(history);
+    const auto k = (*history)->endpoint_key();
+    const Rational gap(1, boost::multiprecision::cpp_int(1) << 80);
+    const ExtractionWork work{
+        {k.model, k.trial, k.generation, 1, 2, 3, 4, 5}, trace, gap, gap, gap, 1e-12};
+    if (stamp)
+        *stamp = work.stamp;
+    auto result = FlutterExtraction::prepare(std::move(*history), admission, work);
+    if (!result)
+        FAIL(result.error().operation.data() << " code " << static_cast<int>(result.error().code));
+    return std::move(*result);
+}
+TEST_CASE("Native physical recheck refuses missing bounds on a real history action",
+          "[.][CS-02][J1-D05][N4-07][N4-08]") {
+    uvlas::numeric::EigenStamp stamp{};
+    auto point = native_point("solve-flutter-extract", &stamp);
+    uvlas::numeric::ArnoldiCandidates probe{};
+    probe.stamp = stamp;
+    probe.candidates.resize(1);
+    auto& mode = probe.candidates.front();
+    mode.vector.resize(point->diagonal().size());
+    mode.vector.at(889) = 1.;
+    ++probe.stamp.generation;
+    auto stale = point->check_right(probe, 0, 1);
+    REQUIRE_FALSE(stale);
+    REQUIRE(stale.error().code == Code::StaleGeneration);
+    probe.stamp = stamp;
+    REQUIRE(point->forward().used == 0);
+    auto check = point->check_right(probe, 0, 1);
+    REQUIRE_FALSE(check);
+    CAPTURE(check.error().operation.data());
+    REQUIRE(check.error().code == Code::PrecisionUnresolved);
+    REQUIRE(std::string_view(check.error().operation.data()) == "j1.history.error");
+    REQUIRE(point->forward().used == 1);
+}
+TEST_CASE("Native flutter respects cancellation and action limits across calls",
+          "[.][CS-02][J1-D05][N4-07][N4-08]") {
+    auto point = native_point("solve-flutter-limited");
+    REQUIRE(point->forward().allowed == 1);
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    const auto first = point->extract(cancelled.get_token());
+    REQUIRE_FALSE(first);
+    REQUIRE(first.error().cause.code == Code::Cancelled);
+    REQUIRE(point->attempts() == 0);
+    REQUIRE(point->forward().used == 0);
+    const auto run = point->extract();
+    REQUIRE_FALSE(run);
+    CAPTURE(run.error().cause.operation.data());
+    REQUIRE(run.error().cause.code == Code::ResourceExceeded);
+    REQUIRE(run.error().diagnostics.actions == 1);
+    REQUIRE(point->attempts() == 1);
+    REQUIRE(point->forward().used == 1);
+    const auto again = point->extract();
+    REQUIRE_FALSE(again);
+    REQUIRE(again.error().cause.code == Code::ResourceExceeded);
+    REQUIRE(again.error().diagnostics.attempts == 0);
+    REQUIRE(point->attempts() == 1);
+    REQUIRE(point->forward().used == 1);
+}
+TEST_CASE("Native flutter extracts using the Case seed and SI scales",
+          "[.][CS-02][J1-D05][N4-07][N4-08]") {
+    auto point = native_point("solve-flutter-extract");
+    REQUIRE(point->diagonal().size() == 908);
+    REQUIRE(point->policy().checks.physical_coverage);
+    REQUIRE(point->policy().nev == 1);
+    REQUIRE(point->policy().ncv == 8);
+    REQUIRE(point->policy().limits.iterations == 8);
+    REQUIRE(point->policy().multiplier == 1);
+    auto run = point->extract();
+    CAPTURE(point->attempts(), point->forward().used);
+    if (!run)
+        FAIL(run.error().cause.operation.data()
+             << " code " << static_cast<int>(run.error().cause.code) << " converged "
+             << run.error().diagnostics.converged.value_or(999));
+    REQUIRE(run->initial == point->policy().initial);
+    REQUIRE(run->diagnostics.actions == point->forward().used);
+    REQUIRE_FALSE(run->candidates.empty());
+    for (const auto& item : run->candidates) {
+        CAPTURE(item.value, item.added_conjugate, run->diagnostics.backend_iterations.value_or(0));
+        REQUIRE(item.vector.size() == 908);
+    }
+    const auto again = point->extract();
+    REQUIRE_FALSE(again);
+    REQUIRE(again.error().cause.code == Code::ResourceExceeded);
+    REQUIRE(point->attempts() == 1);
 }
 TEST_CASE("Flutter Case prepares the selected PG branch and its own material window",
           "[CS-02][J1-D04][J1-D05][J1-D07][UW-D04]") {

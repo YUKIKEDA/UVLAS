@@ -74,6 +74,7 @@ add_library(uvlas_operators STATIC
     io/case_speeds.cpp
     io/flutter_search.cpp
     io/flutter_arnoldi.cpp
+    io/flutter_extraction.cpp
     io/history_diagonal.cpp
     io/traction_execution.cpp
     io/static_plate.cpp
