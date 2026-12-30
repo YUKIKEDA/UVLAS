@@ -13,6 +13,16 @@ struct ExtractionWork {
     Rational input_gap, physical_gap, output_gap;
     double projection_limit;
 };
+// Phase of the NEXT endpoint for the real and imaginary input directions.
+// No division by the multiplier and no pairing with the parent displacement.
+struct EndpointLoads {
+    coupled::j1::EndpointLoad real, imag;
+};
+struct CheckedMode {
+    numeric::PairCheck pair;
+    numeric::MultiplierRates rates;
+    EndpointLoads endpoint_loads;
+};
 class FlutterExtraction final {
     CaseHistory::Owner point_;
     FlutterArnoldi policy_;
@@ -43,9 +53,9 @@ public:
         return quota_;
     }
     // The original physical operator shares the search's forward quota.
-    [[nodiscard]] numeric::Result<numeric::CheckedRates>
-    check_right(const numeric::ArnoldiCandidates&, std::size_t index, std::uint64_t scope,
-                const std::stop_token& = {}) noexcept;
+    [[nodiscard]] numeric::Result<CheckedMode> check_right(const numeric::ArnoldiCandidates&,
+                                                           std::size_t index, std::uint64_t scope,
+                                                           const std::stop_token& = {}) noexcept;
     // Candidate generation alone never discharges the physical requirements.
     [[nodiscard]] std::expected<numeric::ArnoldiCandidates, numeric::ArnoldiFailure>
     extract(const std::stop_token& = {}) noexcept;

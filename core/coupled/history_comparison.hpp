@@ -27,6 +27,7 @@ class HistoryComparison final {
     TransientParent::Owner parent_;
     std::atomic_flag busy_{};
     std::optional<numeric::VerifiedComparison> inverse_;
+    std::vector<std::array<double, 6>> load_columns_;
 
 public:
     // The owner keeps both immutable objects alive and at stable addresses.
@@ -36,9 +37,14 @@ public:
     [[nodiscard]] numeric::Result<void> admit(numeric::EigenStamp live, numeric::ComparisonLimits,
                                               const TransientModel&,
                                               const TransientInput&) const noexcept;
-    [[nodiscard]] numeric::Result<numeric::ComparisonBounds>
-    bound(numeric::ComparisonLimits, const TransientModel&, const TransientInput&,
-          const TransientLimits&, const StepVariation&, const StepLinearization&,
-          const std::stop_token&, const numeric::ExecutionBudget*) noexcept;
+    struct Bound {
+        numeric::ComparisonBounds state;
+        EndpointLoad load;
+    };
+    [[nodiscard]] numeric::Result<Bound> bound(numeric::ComparisonLimits, const TransientModel&,
+                                               const TransientInput&, const TransientLimits&,
+                                               const StepVariation&, const StepLinearization&,
+                                               const std::stop_token&,
+                                               const numeric::ExecutionBudget*) noexcept;
 };
 } // namespace uvlas::coupled::j1

@@ -8,6 +8,7 @@ struct EndpointRadii {
     // face and material point. Transport is in m/s for BDF2, m for birth.
     std::vector<Scalar> vertex_force, normal_speed, transport;
     std::uint64_t actions;
+    Scalar moment{}; // about the same fixed origin as the unsteady load
 };
 // Supply the very same trial and directional inputs used in the tangent.
 // Pass nullptr for fixed-history columns; otherwise supply the previous

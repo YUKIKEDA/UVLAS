@@ -9,6 +9,15 @@ namespace uvlas::coupled::j1 {
 // (free position, free velocity), current then prior bound circulation,
 // (position, previous position) per material ID, then released strengths.
 // The attached trace and constrained columns are dependent coordinates.
+// Endpoint derivative in world coordinates, not the phase of the
+// input state. Each packed local radius has its own power-of-two scale;
+// mapping and solve additions below are already in SI (N, then N m).
+struct EndpointLoad {
+    transfer::Key key;
+    aero::Position origin;
+    std::array<aero::detail::P1Enclosure, 6> local;
+    std::array<double, 6> mapping, solve;
+};
 struct HistoryProduct {
     std::vector<numeric::WordPair> values;
     structure::Rational conversion;
@@ -17,6 +26,7 @@ struct HistoryProduct {
     // the supplied physical two-word input. Missing means unresolved,
     // even when the computed component happens to be zero.
     std::vector<std::optional<double>> component_error;
+    std::optional<EndpointLoad> endpoint_load{};
     [[nodiscard]] numeric::Result<void> require_complete() const noexcept;
 };
 // Physical equations at the final combined tangent, before the returned
