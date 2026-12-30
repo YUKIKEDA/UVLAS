@@ -1,0 +1,44 @@
+{
+  "main": 70809,
+  "tail": 12276,
+  "total": 83085,
+  "eligible": false,
+  "pieces": {
+    "main_pg": 116159232,
+    "root": 4012736,
+    "auxiliary": 114552,
+    "vertical": 69888
+  },
+  "main_bytes": 120356408,
+  "tail_dense": 291023040,
+  "tail_csr": 3391896,
+  "total_dense": 411379448,
+  "vector": 664680,
+  "square": 55224937800,
+  "next": {
+    "main": [
+      16,
+      6
+    ],
+    "tail": [
+      7,
+      5
+    ],
+    "web": [
+      17,
+      1
+    ],
+    "rib1": [
+      9,
+      1
+    ],
+    "rib2": [
+      8,
+      1
+    ],
+    "rib3": [
+      7,
+      1
+    ]
+  }
+}
