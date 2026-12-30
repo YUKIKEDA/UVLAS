@@ -61,4 +61,24 @@ apply_static_policy(const StaticNumerics& policy, coupled::j1::NewtonLimits limi
 } catch (...) {
     return std::unexpected(numeric::Failure(Code::PrecisionUnresolved, "j1.policy"));
 }
+numeric::Result<coupled::j1::TransportCriteria>
+transport_criteria(const StaticNumerics& policy) noexcept try {
+    const auto& aero = policy.scales.aero;
+    if (!aero || policy.absolute < 0 || policy.relative < 0)
+        throw Code::InvalidInput;
+    const auto fraction = std::min(policy.absolute, Rational(1, 10000000000LL));
+    coupled::j1::TransportCriteria result{aero->transport_residual, {}, aero->wake_position};
+    for (unsigned k = 0; k < 3; ++k) {
+        if (result.scale[k] <= 0 || result.wake_position[k] <= 0)
+            throw Code::InvalidInput;
+        result.tolerance[k] = fraction * result.scale[k];
+    }
+    return result;
+} catch (Code code) {
+    return std::unexpected(numeric::Failure(code, "j1.transport.policy"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(numeric::Failure(Code::ResourceExceeded, "j1.transport.policy"));
+} catch (...) {
+    return std::unexpected(numeric::Failure(Code::PrecisionUnresolved, "j1.transport.policy"));
+}
 } // namespace uvlas::io
