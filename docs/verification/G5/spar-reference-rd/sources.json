@@ -1,0 +1,54 @@
+[
+  {
+    "id": "G5-spar-reference-geometry.py",
+    "sha256": "d3608cac434979e3faf6c12dae8ba19ab96221ef158eb3b3575ef71011156351"
+  },
+  {
+    "id": "G5-spar-reference-motion.py",
+    "sha256": "0bb51f167b91ece9a18c607744f3021fd482b3ff789fc01b5c5f29c3dff303cd"
+  },
+  {
+    "id": "G5-spar-reference-mechanics.py",
+    "sha256": "80d0fb62ff26db347b3f269cdf167f2b7e1e1df8a81f36278979db1bf93990c4"
+  },
+  {
+    "id": "G5-spar-reference-variational.py",
+    "sha256": "7a753766c6141ce0919860cef60fcdbcbe399e2687d26c54fd4064f851065281"
+  },
+  {
+    "id": "G5-spar-reference-width.py",
+    "sha256": "f27b0cf94ad7d42ad65c6d13d8bb3a4fe9255448bf362cf4f8367da1c486468d"
+  },
+  {
+    "id": "G5-spar-reference-span.py",
+    "sha256": "13290e75eb305e7cd47bfccf3a7334ca8d09d77198fd3d227a4609c3e6b28752"
+  },
+  {
+    "id": "G5-spar-reference-candidate.json",
+    "sha256": "1faf5825c4763b0e5a8c869c3bf5da41f092496a79a91bb38ec0381a15c256b9"
+  },
+  {
+    "id": "G5-spar-reference-candidate.py",
+    "sha256": "47d5b2ad86fbc1b7372e2bf588690b74eb7a4ba6f8f99839d5e97a9daa4577c0"
+  },
+  {
+    "id": "G5-spar-reference-compare.py",
+    "sha256": "d86dc5fdb5deffeab8dfe2133ef6b747c0ff66fd95cc4dc127060bb01cb9d301"
+  },
+  {
+    "id": "G5-spar-reference-comparison.json",
+    "sha256": "c6177e9ce441ed8052cd97ffe43da33d078e878d7de5c1d71e973658c2e2a6db"
+  },
+  {
+    "id": "G5-spar-reference-protocol.md",
+    "sha256": "7c40bcc1ce9263d9ead6d453001880b24dd4839d8aa38a897dfbdc55b4ff2062"
+  },
+  {
+    "id": "G5-spar-reference-solid.json",
+    "sha256": "459aba7ceacee871cca41dc6b45cc7ea2734ac5d4fa31ce6ad13215c1b865b41"
+  },
+  {
+    "id": "G5-spar-reference-solid.py",
+    "sha256": "5f16dcadbc285725a9e3a79c027f356fffc3d98ec6ca89393a818ea18e0a519e"
+  }
+]
