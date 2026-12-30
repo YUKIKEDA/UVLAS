@@ -168,10 +168,22 @@ class StaticRun(unittest.TestCase):
                     self.assertEqual(answer.value, cli_data)
                     self.assertEqual(self.read_traction(other, answer.value), expected)
 
+    def test_traction_acquisition_limit(self):
+        model = self.install_traction("parametric", "acquisition", memory=1 << 20)
+        if binding:
+            case = uvlas.load_case(model).value
+            for entry in (uvlas.prepare, uvlas.run):
+                for source in (case, model):
+                    answer = entry(source, si_requirements=self.si)
+                    self.assertFalse(answer.ok)
+                    self.assertEqual(answer.failure.code, uvlas.FailureCode.ResourceExceeded)
+        self.command(model, None, 5)
+        self.assertFalse((model.parent / "results").exists())
+
     def test_traction_external_preflight(self):
         # The SI parser forecast alone exceeds this budget. No successful
         # result may be published when that forecast is refused.
-        model = self.install_traction("parametric", "external", memory=1 << 20)
+        model = self.install_traction("parametric", "external", memory=4 << 20)
         if binding:
             case = uvlas.load_case(model).value
             answer = uvlas.prepare(case, si_requirements=self.si)

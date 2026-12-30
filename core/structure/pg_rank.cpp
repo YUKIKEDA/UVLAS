@@ -1,3 +1,4 @@
+#include "numeric/owned_array.hpp"
 #include "structure/pg_rank_integer.hpp"
 
 #include <new>
@@ -75,7 +76,7 @@ Matrix normalize(const PgDictionaryData& d, PgRankData& out, Work& work) {
     m.selectable = 33 + static_cast<unsigned>(out.source.size());
     anchors(d, out, m.selectable, work);
     std::map<PgRow, unsigned> indices;
-    std::vector<unsigned> counts(out.source.size());
+    numeric::Array<unsigned> counts(out.source.size());
     visit(d, out, work, [&](PgRow key, unsigned i, const Rational&) {
         work.charge();
         indices.try_emplace(key, 0);
@@ -92,14 +93,14 @@ Matrix normalize(const PgDictionaryData& d, PgRankData& out, Work& work) {
     visit(d, out, work, [&](PgRow key, unsigned, const Rational& x) {
         include(m.row_scale[indices.at(key)], Int(denominator(x)), work);
     });
-    std::vector<std::vector<Term>> a(counts.size());
+    numeric::Array<numeric::Array<Term>> a(counts.size());
     for (unsigned i = 0; i < a.size(); ++i)
         a[i].reserve(counts[i]);
     visit(d, out, work, [&](PgRow key, unsigned i, const Rational& x) {
         const auto row = indices.at(key);
         a[i].push_back({row, scaled(x, m.row_scale[row], work)});
     });
-    std::vector<Int> buffer(rows);
+    numeric::Array<Int> buffer(rows);
     m.columns.resize(out.maps.size());
     m.scale.assign(out.maps.size(), 1);
     for (unsigned j = 0; j < out.maps.size(); ++j) {

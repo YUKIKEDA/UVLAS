@@ -1,5 +1,6 @@
 #pragma once
 #include "io/gmsh.hpp"
+#include "numeric/owned_array.hpp"
 
 namespace uvlas::io {
 struct GmshSiFace {
@@ -32,7 +33,7 @@ private:
     GmshSi(MeshOrigin mesh, InputDocument::Identity sidecar) : mesh_(mesh), sidecar_(sidecar) {}
     MeshOrigin mesh_;
     InputDocument::Identity sidecar_;
-    std::vector<GmshSiFace> faces_;
+    numeric::Array<GmshSiFace> faces_;
 };
 [[nodiscard]] numeric::Result<GmshSi> gmsh_si(const GmshMesh&, const MeshSelection&,
                                               const CheckedJson&, ExternalLimits, DocumentBudget&,

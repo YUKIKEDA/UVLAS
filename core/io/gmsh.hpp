@@ -1,5 +1,6 @@
 #pragma once
 #include "io/external_json.hpp"
+#include "numeric/owned_array.hpp"
 
 #include <compare>
 
@@ -88,12 +89,12 @@ private:
     MeshOrigin origin_;
     int width_{};
     bool defined_{};
-    std::vector<std::byte> raw_;
-    std::vector<PhysicalName> names_;
-    std::vector<MeshEntity> entities_;
-    std::vector<int> memberships_;
-    std::vector<MeshNode> nodes_;
-    std::vector<MeshElement> elements_;
+    numeric::Array<std::byte> raw_;
+    numeric::Array<PhysicalName> names_;
+    numeric::Array<MeshEntity> entities_;
+    numeric::Array<int> memberships_;
+    numeric::Array<MeshNode> nodes_;
+    numeric::Array<MeshElement> elements_;
 };
 [[nodiscard]] numeric::Result<GmshMesh> read_gmsh(const FieldCatalog&, const RootSnapshots&,
                                                   SourceId, MeshLimits, DocumentBudget&,
@@ -139,8 +140,8 @@ private:
         : mesh_(mesh), sidecar_(sidecar) {}
     MeshOrigin mesh_;
     InputDocument::Identity sidecar_;
-    std::vector<MappedFace> faces_;
-    std::vector<GroupMember> members_;
+    numeric::Array<MappedFace> faces_;
+    numeric::Array<GroupMember> members_;
 };
 [[nodiscard]] numeric::Result<MeshSelection> match_gmsh(const FieldCatalog&, const GmshMesh&,
                                                         const CheckedJson&, std::uint64_t work,

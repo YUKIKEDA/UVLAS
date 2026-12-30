@@ -1,5 +1,7 @@
 #include "app/build_info.hpp"
 
+#include "numeric/owned_array.hpp"
+
 #include <Eigen/Core>
 #include <boost/version.hpp>
 #include <nlohmann/json.hpp>
@@ -10,9 +12,9 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <span>
 #include <string_view>
-#include <vector>
 #if defined(__x86_64__) || defined(_M_X64)
 #include <xmmintrin.h>
 #endif
@@ -29,8 +31,31 @@
 
 namespace uvlas::app {
 namespace {
+// Only primitive fields and fixed groups occur here. Keep deterministic
+// key ordering and JSON escaping without parsing a generated document or
+// allocating a temporary array during JSON object destruction.
+class Object {
+    std::map<std::string, std::string> fields_;
+
+public:
+    template <class T>
+    void set(const char* key, const T& value) {
+        fields_[key] = nlohmann::json(value).dump();
+    }
+    void set(const char* key, const Object& value) {
+        fields_[key] = value.dump();
+    }
+    [[nodiscard]] std::string dump() const {
+        std::string result = "{";
+        for (const auto& [key, value] : fields_) {
+            if (result.size() != 1)
+                result += ',';
+            result += nlohmann::json(key).dump() + ":" + value;
+        }
+        return result + '}';
+    }
+};
 #include "build_stamp.inc"
-using Json = nlohmann::json;
 using numeric::Code;
 std::string version(unsigned major, unsigned minor, unsigned patch) {
     return std::to_string(major) + "." + std::to_string(minor) + "." + std::to_string(patch);
@@ -48,7 +73,7 @@ std::string runtime_version(const wchar_t* module) {
     const auto count = GetFileVersionInfoSizeW(path.data(), &unused);
     if (!count || count > (1U << 22))
         throw Code::Unsupported;
-    std::vector<unsigned char> data(count);
+    numeric::Array<unsigned char> data(count);
     void* ptr = nullptr;
     UINT bytes = 0;
     if (!GetFileVersionInfoW(path.data(), 0, count, data.data()) ||
@@ -131,16 +156,21 @@ int inspect_library(dl_phdr_info* info, std::size_t, void* context) noexcept {
 #endif
 } // namespace
 numeric::Result<BuildInfo> build_info() noexcept try {
-    Json data = Json::parse(stamp);
-    data["schema"] = "uvlas.build-info/1";
-    data["configuration"] = UVLAS_CONFIG;
-    data["compiler"] = UVLAS_COMPILER;
-    data["dependencies"] = {
-        {"eigen", version(EIGEN_MAJOR_VERSION, EIGEN_MINOR_VERSION, EIGEN_PATCH_VERSION)},
-        {"boost", version(BOOST_VERSION / 100000, BOOST_VERSION / 100 % 1000, BOOST_VERSION % 100)},
-        {"nlohmann_json", version(NLOHMANN_JSON_VERSION_MAJOR, NLOHMANN_JSON_VERSION_MINOR,
-                                  NLOHMANN_JSON_VERSION_PATCH)}};
-    bool comparable = data.at("commit") != "unknown" && !std::string_view(UVLAS_CONFIG).empty();
+    Object data;
+    add_stamp(data);
+    data.set("schema", "uvlas.build-info/1");
+    data.set("configuration", UVLAS_CONFIG);
+    data.set("compiler", UVLAS_COMPILER);
+    Object dependencies;
+    dependencies.set("eigen",
+                     version(EIGEN_MAJOR_VERSION, EIGEN_MINOR_VERSION, EIGEN_PATCH_VERSION));
+    dependencies.set(
+        "boost", version(BOOST_VERSION / 100000, BOOST_VERSION / 100 % 1000, BOOST_VERSION % 100));
+    dependencies.set("nlohmann_json",
+                     version(NLOHMANN_JSON_VERSION_MAJOR, NLOHMANN_JSON_VERSION_MINOR,
+                             NLOHMANN_JSON_VERSION_PATCH));
+    data.set("dependencies", dependencies);
+    bool comparable = known_commit && !std::string_view(UVLAS_CONFIG).empty();
 #if defined(__AVX512F__)
     constexpr auto isa = "avx512f";
 #elif defined(__AVX2__)
@@ -152,60 +182,61 @@ numeric::Result<BuildInfo> build_info() noexcept try {
 #else
     constexpr auto isa = "sse2";
 #endif
-    data["instruction_set"] = isa;
+    data.set("instruction_set", isa);
 #ifdef _WIN32
-    data["platform"] = "Windows x64";
-    data["platform_key"] = "windows-x64-msvc" + std::to_string(_MSC_VER / 100) + "." +
-                           std::to_string(_MSC_VER % 100) + "-" + isa;
-    data["floating_point"] = "/fp:strict";
-    auto& runtime = data["runtime"];
-    runtime["kernel32"] = runtime_version(L"kernel32.dll");
-    runtime["msvc_stl"] = _MSVC_STL_UPDATE;
+    data.set("platform", "Windows x64");
+    data.set("platform_key", "windows-x64-msvc" + std::to_string(_MSC_VER / 100) + "." +
+                                 std::to_string(_MSC_VER % 100) + "-" + isa);
+    data.set("floating_point", "/fp:strict");
+    Object runtime;
+    runtime.set("kernel32", runtime_version(L"kernel32.dll"));
+    runtime.set("msvc_stl", _MSVC_STL_UPDATE);
 #ifdef _DLL
 #ifdef _DEBUG
-    runtime["ucrt"] = runtime_version(L"ucrtbased.dll");
-    runtime["msvcp"] = runtime_version(L"msvcp140d.dll");
-    runtime["vcruntime"] = runtime_version(L"vcruntime140d.dll");
+    runtime.set("ucrt", runtime_version(L"ucrtbased.dll"));
+    runtime.set("msvcp", runtime_version(L"msvcp140d.dll"));
+    runtime.set("vcruntime", runtime_version(L"vcruntime140d.dll"));
 #else
-    runtime["ucrt"] = runtime_version(L"ucrtbase.dll");
-    runtime["msvcp"] = runtime_version(L"msvcp140.dll");
-    runtime["vcruntime"] = runtime_version(L"vcruntime140.dll");
+    runtime.set("ucrt", runtime_version(L"ucrtbase.dll"));
+    runtime.set("msvcp", runtime_version(L"msvcp140.dll"));
+    runtime.set("vcruntime", runtime_version(L"vcruntime140.dll"));
 #endif
 #else
-    runtime["static_msvc"] = _MSC_FULL_VER;
+    runtime.set("static_msvc", _MSC_FULL_VER);
 #endif
 #else
     utsname os{};
     if (uname(&os) != 0)
         throw Code::Unsupported;
-    data["platform"] = std::string(os.sysname) + " " + os.machine;
-    data["platform_key"] = "linux-x64-gnu" + std::to_string(__GNUC__) + "." +
-                           std::to_string(__GNUC_MINOR__) + "-" + isa;
-    data["floating_point"] = "-ffp-contract=off -fno-fast-math";
+    data.set("platform", std::string(os.sysname) + " " + os.machine);
+    data.set("platform_key", "linux-x64-gnu" + std::to_string(__GNUC__) + "." +
+                                 std::to_string(__GNUC_MINOR__) + "-" + isa);
+    data.set("floating_point", "-ffp-contract=off -fno-fast-math");
     Libraries libs{};
     dl_iterate_phdr(inspect_library, &libs);
-    if (!libs.dynamic_cxx && data.contains("static_libstdcxx_sha256"))
-        libs.ids[2] = "archive-sha256:" + data.at("static_libstdcxx_sha256").get<std::string>();
-    data.erase("static_libstdcxx_sha256");
+    if (!libs.dynamic_cxx && archive_hash[0])
+        libs.ids[2] = std::string("archive-sha256:") + archive_hash;
     for (const auto& id : libs.ids)
         comparable &= !id.empty();
     comparable &= !libs.failed;
-    data["runtime"] = {{"kernel", os.release},
-                       {"glibc", gnu_get_libc_version()},
-                       {"libstdcxx_headers", __GLIBCXX__},
-                       {"libc_id", libs.ids[0]},
-                       {"libm_id", libs.ids[1]},
-                       {"libstdcxx_id", libs.ids[2]}};
+    Object runtime;
+    runtime.set("kernel", os.release);
+    runtime.set("glibc", gnu_get_libc_version());
+    runtime.set("libstdcxx_headers", __GLIBCXX__);
+    runtime.set("libc_id", libs.ids[0]);
+    runtime.set("libm_id", libs.ids[1]);
+    runtime.set("libstdcxx_id", libs.ids[2]);
 #endif
+    data.set("runtime", runtime);
 #if defined(__x86_64__) || defined(_M_X64)
     const auto control = _mm_getcsr() & 0xffc0U;
-    data["mxcsr_control"] = control;
+    data.set("mxcsr_control", control);
     comparable &= control == 0x1f80U;
 #else
     throw Code::Unsupported;
 #endif
     const auto rounding = std::fegetround();
-    data["rounding"] = rounding;
+    data.set("rounding", rounding);
     std::fenv_t saved{};
     if (std::feholdexcept(&saved) != 0)
         throw Code::Unsupported;
@@ -218,11 +249,11 @@ numeric::Result<BuildInfo> build_info() noexcept try {
         consumed == normal;
     if (std::fesetenv(&saved) != 0)
         throw Code::Unsupported;
-    data["gradual_underflow"] = gradual;
+    data.set("gradual_underflow", gradual);
     comparable &= rounding == FE_TONEAREST && gradual;
-    data["workers"] = 1;
-    data["eigen_parallel"] = false;
-    data["comparable"] = comparable;
+    data.set("workers", 1);
+    data.set("eigen_parallel", false);
+    data.set("comparable", comparable);
     return BuildInfo{data.dump(), comparable};
 } catch (const std::bad_alloc&) {
     return std::unexpected(numeric::Failure(Code::ResourceExceeded, "build.info"));

@@ -1,5 +1,6 @@
 #include "structure/pg_volume_gram.hpp"
 
+#include "numeric/owned_array.hpp"
 #include "structure/pg_quadrature.hpp"
 
 #include <algorithm>
@@ -95,8 +96,9 @@ bool matches(const PgRankData& r, const PgPartitionData& p) {
     return a.n == b.n && a.width == b.width && a.x0 == b.x0 && a.sweep == b.sweep &&
            a.height == b.height && r.domain == p.domain;
 }
-std::vector<PgBound> compute(const PgRank& rank, const PgFrame& frame, const PgPartition& partition,
-                             const PgQuadrature& rule, Budget& work) {
+numeric::Array<PgBound> compute(const PgRank& rank, const PgFrame& frame,
+                                const PgPartition& partition, const PgQuadrature& rule,
+                                Budget& work) {
     work.charge();
     const auto& p = partition.data();
     const auto& q = rule.data();
@@ -119,8 +121,8 @@ std::vector<PgBound> compute(const PgRank& rank, const PgFrame& frame, const PgP
         work.limits.reference.integer_bits > available / (2 * n) ||
         (sizeof(PgRadical) + 2 * work.limits.reference.integer_bits) > available / n)
         throw Code::ResourceExceeded;
-    std::vector<PgRadical> raw(n);
-    std::vector<Range> sums(packed), values(n);
+    numeric::Array<PgRadical> raw(n);
+    numeric::Array<Range> sums(packed), values(n);
     work.inspect(frame.length);
     const Q cube = frame.length * frame.length * frame.length;
     std::size_t index = 0;
@@ -162,7 +164,7 @@ std::vector<PgBound> compute(const PgRank& rank, const PgFrame& frame, const PgP
     }
     if (index != q.volumes.size())
         throw Code::InvalidInput;
-    std::vector<PgBound> out;
+    numeric::Array<PgBound> out;
     out.reserve(packed);
     for (const auto& x : sums) {
         work.charge();
@@ -197,7 +199,7 @@ numeric::Result<PgTransform> PgVolumeGram::condition(unsigned factor_bits, unsig
     auto result =
         PgTransform::generate(std::move(rank_), data_, bits_, factor_bits, t_bits, limits, stop);
     if (result)
-        std::vector<PgBound>().swap(data_);
+        numeric::Array<PgBound>().swap(data_);
     return result;
 }
 } // namespace uvlas::structure

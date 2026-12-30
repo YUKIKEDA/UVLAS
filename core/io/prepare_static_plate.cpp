@@ -1,5 +1,7 @@
 #include "io/prepare_static_plate.hpp"
 
+#include "numeric/owned_array.hpp"
+
 #include <algorithm>
 #include <utility>
 
@@ -25,7 +27,7 @@ struct Work {
         --actions;
     }
     template <class T>
-    void reserve(std::vector<T>& v, std::size_t n) {
+    void reserve(numeric::Array<T>& v, std::size_t n) {
         step();
         if (n > v.max_size() || n > bytes / sizeof(T))
             throw Code::ResourceExceeded;
@@ -33,8 +35,9 @@ struct Work {
         v.reserve(n);
     }
 };
-std::vector<PgTraceSegment> root(const PgPartitionData& data, std::uint64_t boundary, Work& work) {
-    std::vector<PgTraceSegment> chain;
+numeric::Array<PgTraceSegment> root(const PgPartitionData& data, std::uint64_t boundary,
+                                    Work& work) {
+    numeric::Array<PgTraceSegment> chain;
     // Select the declared boundary by provenance. The atomic edge ordering
     // and the Case polyline direction are independent of increasing t.
     auto scan = [&](bool emit) {

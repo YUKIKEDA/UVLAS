@@ -32,7 +32,7 @@ def summarize(work, dest):
         if len(words) != 1:
             raise ValueError("missing limb scope")
         record = [int(x) for x in words[0].split(",")]
-        borrowed, peak, admitted, held, denied = record
+        borrowed, peak, admitted, held, denied, owned, rejected = record
         if external.setdefault(route, record) != record:
             raise ValueError("nonrepeatable external admission")
         if denied or borrowed != held or not borrowed <= peak <= admitted <= 67108864:
@@ -46,6 +46,8 @@ def summarize(work, dest):
             if values != sorted(values):
                 raise ValueError("nonmonotonic meter")
         by_name = {x[0]: x for x in stages}
+        if rejected or owned != int(by_name["return"][2]) or owned > 67108864:
+            raise ValueError("product budget differs from independent payload count")
         rank = int(by_name["rank"][2]) - int(by_name["dictionary"][2])
         results.append(
             [
@@ -79,6 +81,8 @@ def summarize(work, dest):
                 "case_forecast_B",
                 "remaining_B",
                 "denied",
+                "product_owned_B",
+                "arrays_denied",
                 "comparison_sha256",
             ]
         )

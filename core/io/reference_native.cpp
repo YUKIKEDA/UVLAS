@@ -1,5 +1,7 @@
 #include "io/reference_native.hpp"
 
+#include "numeric/owned_array.hpp"
+
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -62,8 +64,8 @@ Handle open_descendant(const Handle& root, const std::string& path, DocumentBudg
     admit(largest <= INT_MAX);
     charge(memory, count, sizeof(Handle));
     charge(memory, largest, sizeof(wchar_t));
-    std::vector<Handle> parents(count);
-    std::vector<wchar_t> scratch(largest);
+    numeric::Array<Handle> parents(count);
+    numeric::Array<wchar_t> scratch(largest);
     HANDLE parent = root.get();
     Size start = 0;
     for (Size i = 0; i <= count; ++i) {

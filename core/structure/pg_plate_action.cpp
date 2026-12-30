@@ -1,5 +1,6 @@
 #include "structure/pg_plate_action.hpp"
 
+#include "numeric/owned_array.hpp"
 #include "structure/pg_plate_detail.hpp"
 #include "structure/pg_positive.hpp"
 
@@ -356,8 +357,8 @@ void integrate(PlateAction& out, const PlateTrial& trial, const PlateLoad& load,
             add(v[i], out.direction[j], x, work);
         },
         work);
-    std::vector<Cell> cells(count);
-    std::vector<Response> responses(count);
+    numeric::Array<Cell> cells(count);
+    numeric::Array<Response> responses(count);
     visit(
         trial, d,
         [&](unsigned i, unsigned cell, unsigned j, const Exponent& k, const Q& g) {

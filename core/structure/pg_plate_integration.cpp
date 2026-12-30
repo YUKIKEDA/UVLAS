@@ -1,11 +1,12 @@
 #include "structure/pg_plate_integration.hpp"
 
+#include "numeric/owned_array.hpp"
 #include "structure/pg_stiffness_detail.hpp"
 
 namespace uvlas::structure::shell {
 namespace {
 using namespace stiffness_detail;
-using Array = std::vector<Q>;
+using Array = numeric::Array<Q>;
 unsigned offset(unsigned i, unsigned j) {
     return (i + j) * (i + j + 1) / 2 + j;
 }
@@ -24,7 +25,7 @@ PlateAxis axis(unsigned n, Work& w) {
     storage<Z>(w, 4 * Size{n} + 2, 1);
     PlateAxis result;
     result.nodes.reserve(n);
-    std::vector<Z> nodes(n), p(n + 1), acc(n);
+    numeric::Array<Z> nodes(n), p(n + 1), acc(n);
     const Z grid = Z(1) << 24;
     const Scalar pi = acos(Scalar(-1));
     Z common = 1;

@@ -1,5 +1,6 @@
 #pragma once
 #include "io/nastran.hpp"
+#include "numeric/owned_array.hpp"
 
 namespace uvlas::io {
 using DeckPoint = std::array<Rational, 3>;
@@ -45,9 +46,9 @@ public:
 private:
     explicit DeckCoordinates(DeckOrigin id) : origin_(id) {}
     DeckOrigin origin_;
-    std::vector<GridSi> grids_;
-    std::vector<FrameSi> frames_;
-    std::vector<DeckFaceSi> faces_;
+    numeric::Array<GridSi> grids_;
+    numeric::Array<FrameSi> frames_;
+    numeric::Array<DeckFaceSi> faces_;
     friend numeric::Result<DeckCoordinates> nastran_coordinates(const DeckSelection&,
                                                                 const CheckedJson&, ExternalLimits,
                                                                 DocumentBudget&,

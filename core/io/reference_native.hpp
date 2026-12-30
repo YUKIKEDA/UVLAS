@@ -1,5 +1,6 @@
 #pragma once
 #include "io/references.hpp"
+#include "numeric/owned_array.hpp"
 
 #include <utility>
 #ifdef __linux__
@@ -140,7 +141,7 @@ public:
 };
 Info pin_manifest(const std::filesystem::path&, Origin&, DocumentBudget&, std::stop_token);
 void snapshot(const Handle&, Info, FileLimits, FileLimits&, DocumentBudget&, std::stop_token,
-              std::vector<std::byte>&, const SourceDigest*);
+              numeric::Array<std::byte>&, const SourceDigest*);
 Handle open_root(const std::filesystem::path&);
 std::string normalize(Text, SnapshotLimits&, DocumentBudget&);
 Handle open_descendant(const Handle&, const std::string&, DocumentBudget&, std::stop_token,

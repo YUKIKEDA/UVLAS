@@ -1,3 +1,4 @@
+#include "numeric/owned_array.hpp"
 #include "structure/pg_rank_detail.hpp"
 
 #include <algorithm>
@@ -9,7 +10,7 @@ namespace {
 using Q = Rational;
 using Z = numeric::ExactInteger;
 using Point = PgPoint;
-using Polygon = std::vector<Point>;
+using Polygon = numeric::Array<Point>;
 using Line = std::array<Z, 3>;
 
 Line line(const Point& p, const Point& q) {
@@ -99,12 +100,12 @@ bool inside(const Polygon& d, const Polygon& piece) {
     }
     throw Code::GeometryInvalid;
 }
-void cut(std::vector<Polygon>& pieces, const Line& l, Work& work, std::uint64_t& count) {
+void cut(numeric::Array<Polygon>& pieces, const Line& l, Work& work, std::uint64_t& count) {
     const auto n = pieces.size();
     for (std::size_t k = 0; k < n; ++k) {
         auto& src = pieces[k];
         work.charge(src.size());
-        std::vector<Q> sign;
+        numeric::Array<Q> sign;
         sign.reserve(src.size());
         bool positive = false, negative = false;
         for (const auto& p : src) {
@@ -153,7 +154,7 @@ void partition(PgRankData& data, std::span<const PgPoint> polygon, Work& work) {
     for (unsigned s = 0; s < side; ++s)
         for (unsigned t = 0; t < side; ++t) {
             const Q a(s, side), b(s + 1, side), c(t, side), d(t + 1, side);
-            std::vector<Polygon> pieces{{{a, c}, {b, c}, {b, d}, {a, d}}};
+            numeric::Array<Polygon> pieces{{{a, c}, {b, c}, {b, d}, {a, d}}};
             for (const auto& l : lines)
                 cut(pieces, l, work, count);
             Q sum = 0;

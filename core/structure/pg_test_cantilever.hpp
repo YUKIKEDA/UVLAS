@@ -26,7 +26,7 @@ struct Plate {
     PgFrame frame;
     PgSparseChart chart;
     PgValues reference;
-    std::vector<Q> translation;
+    numeric::Array<Q> translation;
     [[nodiscard]] PlateTrial trial() const {
         return {chart, {chart.equations().data().blocks.at(0).physical, t, p, frame}, {12, 0}};
     }

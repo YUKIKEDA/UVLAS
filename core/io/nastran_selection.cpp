@@ -1,5 +1,6 @@
 #include "io/external_detail.hpp"
 #include "io/nastran_detail.hpp"
+#include "numeric/owned_array.hpp"
 
 namespace uvlas::io::deck_detail {
 using enum Type;
@@ -116,7 +117,7 @@ void Reader::bind(NodeView root, NodeView table) {
                 }
             }
         } else {
-            std::vector<U> plies;
+            numeric::Array<U> plies;
             Size last = prop.data.size();
             while (prop.data[last - 1].text.empty())
                 --last;

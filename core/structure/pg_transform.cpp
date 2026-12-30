@@ -1,5 +1,7 @@
 #include "structure/pg_transform.hpp"
 
+#include "numeric/owned_array.hpp"
+
 #include <algorithm>
 #include <utility>
 
@@ -95,7 +97,7 @@ Factor midpoint(const PgBound& a, unsigned bits, unsigned f, Work& work) {
 }
 void generate_units(std::span<const PgBound> gram, unsigned bits, unsigned f, unsigned t,
                     std::span<PgUnit> output, std::size_t n, Work& work) {
-    std::vector<Factor> r(gram.size()), column(n);
+    numeric::Array<Factor> r(gram.size()), column(n);
     for (std::size_t j = 0; j < n; ++j) {
         for (std::size_t i = 0; i <= j; ++i) {
             work.charge();
@@ -144,8 +146,8 @@ void verify(std::span<const PgBound> gram, unsigned bits, std::span<const PgUnit
             std::size_t n, Work& work) {
     const Wide one = Wide(1) << (bits + 2 * frac);
     const Wide scale("100000000000000000000");
-    std::vector<Interval> col(n);
-    std::vector<Wide> sums(n);
+    numeric::Array<Interval> col(n);
+    numeric::Array<Wide> sums(n);
     for (std::size_t j = 0; j < n; ++j) {
         if (t[index(j, j)] <= 0)
             throw Failure(Code::RankUnresolved, "pg.transform.diagonal");
@@ -175,9 +177,10 @@ void verify(std::span<const PgBound> gram, unsigned bits, std::span<const PgUnit
             throw Failure(Code::PrecisionUnresolved, "pg.transform.congruence");
     }
 }
-std::vector<PgUnit> transform(const PgRankData& rank, std::span<const PgBound> gram, unsigned bits,
-                              std::optional<unsigned> factor, std::span<const PgUnit> candidate,
-                              unsigned t, PgTransformLimits limits, const std::stop_token& stop) {
+numeric::Array<PgUnit> transform(const PgRankData& rank, std::span<const PgBound> gram,
+                                 unsigned bits, std::optional<unsigned> factor,
+                                 std::span<const PgUnit> candidate, unsigned t,
+                                 PgTransformLimits limits, const std::stop_token& stop) {
     Work work{limits.actions, stop};
     work.charge();
     const auto n = rank.basis.size();
@@ -198,7 +201,7 @@ std::vector<PgUnit> transform(const PgRankData& rank, std::span<const PgBound> g
         if (a.lo > a.hi)
             throw Failure(Code::InvalidInput, "pg.transform.interval");
     }
-    std::vector<PgUnit> units(p);
+    numeric::Array<PgUnit> units(p);
     if (factor)
         generate_units(gram, bits, *factor, t, units, n, work);
     else
@@ -257,7 +260,7 @@ numeric::Result<PgMap> PgTransform::required(unsigned k) const noexcept {
         if (k >= 33 || basis().coordinates.size() <= k)
             throw Failure(Code::InvalidInput, "pg.transform.required");
         const auto n = basis().required_rank;
-        std::vector<Rational> values(n);
+        numeric::Array<Rational> values(n);
         for (const auto& a : basis().coordinates[k])
             values.at(a.column) = a.weight;
         for (unsigned j = n; j-- > 0;) {

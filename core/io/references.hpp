@@ -1,5 +1,6 @@
 #pragma once
 #include "io/schema.hpp"
+#include "numeric/owned_array.hpp"
 
 #include <filesystem>
 #include <string>
@@ -95,7 +96,7 @@ struct RootFile {
     std::string declared, path;
     std::string_view role; // static FD literal
     SourceDigest digest;
-    std::vector<std::byte> bytes;
+    numeric::Array<std::byte> bytes;
 };
 /// Only direct declarations. File-format parsing and descendant discovery remain separate.
 class RootSnapshots {
@@ -119,8 +120,8 @@ private:
     friend class reference_detail::Collector;
     explicit RootSnapshots(InputDocument::Identity identity) : identity_(identity) {}
     InputDocument::Identity identity_;
-    std::vector<Declaration> edges_;
-    std::vector<RootFile> files_;
+    numeric::Array<Declaration> edges_;
+    numeric::Array<RootFile> files_;
 };
 [[nodiscard]] numeric::Result<RootSnapshots>
 acquire_root_references(const ReferenceInput&, SnapshotLimits, DocumentBudget&, std::stop_token,

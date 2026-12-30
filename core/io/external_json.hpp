@@ -1,5 +1,6 @@
 #pragma once
 #include "io/references.hpp"
+#include "numeric/owned_array.hpp"
 namespace uvlas::io {
 struct ExternalLimits {
     InputLimits input;
@@ -45,7 +46,7 @@ private:
         : document_(std::move(doc)), parent_(parent) {}
     InputDocument document_;
     InputDocument::Identity parent_;
-    std::vector<ReferenceComponent> components_;
+    numeric::Array<ReferenceComponent> components_;
 };
 [[nodiscard]] numeric::Result<CheckedJson>
 check_external_json(const FieldCatalog&, const RootSnapshots&, SourceId, ExternalLimits,

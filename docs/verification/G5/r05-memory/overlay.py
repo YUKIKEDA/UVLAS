@@ -61,7 +61,7 @@ def generate(lib, out):
     (out / "structure/pg_chart_detail.hpp").write_text(f'#include "{HERE}/terms.hpp"\n' + chart)
     for stem, count in [("schema", 1), ("document", 2), ("si_map", 5)]:
         source = (CORE / "io" / f"{stem}.cpp").read_text()
-        source, n = re.subn(r"std::make_unique<(\w+)\[\]>", r"::r05::owned<\1>", source)
+        source, n = re.subn(r"numeric::owned_array<(\w+)>", r"::r05::owned<\1>", source)
         if n != count:
             raise ValueError(stem)
         if stem == "document":
@@ -113,7 +113,7 @@ def generate(lib, out):
     app = substitute(
         app,
         "include_input(limbs, checked);",
-        "include_input(limbs, checked); ::r05::Snapshot snapshot{limbs, limbs.held()};",
+        "include_input(limbs, checked); ::r05::Snapshot snapshot{limbs, limbs.held(), arrays};",
     )
     (out / "prepare.cpp").write_text(f'#include "{HERE}/limbs.hpp"\n' + app)
     eq = (CORE / "structure/pg_equilibrium.cpp").read_text()

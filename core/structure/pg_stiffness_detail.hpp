@@ -1,4 +1,5 @@
 #pragma once
+#include "numeric/owned_array.hpp"
 #include "structure/pg_plate_detail.hpp"
 #include "structure/pg_stiffness.hpp"
 
@@ -12,18 +13,18 @@ struct Weight {
 struct Gradient {
     unsigned axis{}, power{};
     std::array<Z, 3> shift; // deformation at zero free position
-    std::vector<Weight> weights;
+    numeric::Array<Weight> weights;
 };
-using Cell = std::vector<Gradient>;
+using Cell = numeric::Array<Gradient>;
 struct Data {
     PgTraceId id{};
     unsigned n{}, bits{}, determinant_splits{};
     Z den, lambda, mu, material, common;
     Q volume, gradient_max;
-    std::vector<Cell> cells;
-    std::vector<Exponent> powers, pairs;
-    std::vector<unsigned> sums;
-    std::vector<std::vector<Weight>> moments;
+    numeric::Array<Cell> cells;
+    numeric::Array<Exponent> powers, pairs;
+    numeric::Array<unsigned> sums;
+    numeric::Array<numeric::Array<Weight>> moments;
     [[nodiscard]] unsigned pair(unsigned i, unsigned j) const {
         return sums[i * powers.size() + j];
     }

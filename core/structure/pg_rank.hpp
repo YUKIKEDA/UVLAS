@@ -1,4 +1,5 @@
 #pragma once
+#include "numeric/owned_array.hpp"
 #include "structure/pg_dictionary.hpp"
 
 #include <span>
@@ -30,17 +31,17 @@ struct PgOrigin {
 struct PgRankData {
     // Chart witness and positive area per half-cell, in dictionary order.
     PgGraph graph;
-    std::vector<PgPoint> domain;
-    std::vector<Rational> area;
-    std::vector<PgOrigin> source;
-    std::vector<PgRow> rows;
+    numeric::Array<PgPoint> domain;
+    numeric::Array<Rational> area;
+    numeric::Array<PgOrigin> source;
+    numeric::Array<PgRow> rows;
     // Candidate order: required fields, Cartesian translations X/Y/Z,
     // full V, then the kernel of the full background anchor.
-    std::vector<PgMap> maps; // L=[G,I,J]. T[k] = maps[selected[k]].
-    std::vector<unsigned> selected;
-    std::vector<unsigned> pivot_rows; // Independent row minor certified in selected order.
-    std::vector<PgMap> basis;         // B, indexed by row ordinal
-    std::vector<PgMap> coordinates;   // [W,S,Z], indexed by basis ordinal
+    numeric::Array<PgMap> maps; // L=[G,I,J]. T[k] = maps[selected[k]].
+    numeric::Array<unsigned> selected;
+    numeric::Array<unsigned> pivot_rows; // Independent row minor certified in selected order.
+    numeric::Array<PgMap> basis;         // B, indexed by row ordinal
+    numeric::Array<PgMap> coordinates;   // [W,S,Z], indexed by basis ordinal
     unsigned required_rank{}, quadratic_rank{}, digits{}, prime{};
     std::uint64_t actions{};
 };

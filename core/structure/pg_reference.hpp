@@ -1,4 +1,5 @@
 #pragma once
+#include "numeric/owned_array.hpp"
 #include "structure/pg_rank.hpp"
 
 namespace uvlas::structure {
@@ -68,8 +69,8 @@ struct PgShape {
 };
 struct PgSamples {
     std::size_t columns;
-    std::vector<PgGeometry> geometry;
-    std::vector<PgShape> shapes; // point-major, transformed columns
+    numeric::Array<PgGeometry> geometry;
+    numeric::Array<PgShape> shapes; // point-major, transformed columns
     std::uint64_t visits;
 };
 // Grids supplied to the transform must describe this same physical reference.

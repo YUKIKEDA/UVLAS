@@ -1,4 +1,5 @@
 #include "io/gmsh_detail.hpp"
+#include "numeric/owned_array.hpp"
 
 #include <charconv>
 
@@ -25,7 +26,7 @@ class Parser : public Plan {
     Text input_;
     Size pos_{};
     Counts used_;
-    std::vector<Block> blocks_;
+    numeric::Array<Block> blocks_;
     bool store_{};
     void skip() {
         while (pos_ < input_.size() && space(input_[pos_])) {

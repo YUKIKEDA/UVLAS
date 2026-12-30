@@ -77,8 +77,8 @@ inline Q dot(std::span<const PgTriple> a, std::span<const PgTriple> b) {
             sum += a[i][c] * b[i][c];
     return sum;
 }
-inline std::vector<PgTriple> coordinates(std::size_t n) {
-    std::vector<PgTriple> x;
+inline numeric::Array<PgTriple> coordinates(std::size_t n) {
+    numeric::Array<PgTriple> x;
     x.reserve(n);
     for (std::size_t i = 0; i < n; ++i)
         x.push_back({Q(i % 11, 7), -Q(i + 1, 13), Q(i * i + 1, 19)});

@@ -74,12 +74,8 @@ struct Example {
     }
     CheckedCase memory(bool rooted = true) {
         const auto data = document.dump();
-        DocumentBudget budget{app::memory_bytes};
-        std::optional<ReferenceIssue> why;
         auto root = rooted ? std::optional{base} : std::nullopt;
-        auto value = app::capture(ReferenceInput::memory(std::as_bytes(std::span(data)), {1}, root,
-                                                         app::acquisition, budget, {}, why),
-                                  budget, {}, why);
+        auto value = app::load_memory(std::as_bytes(std::span(data)), root);
         REQUIRE(value);
         return std::move(*value);
     }

@@ -2,6 +2,7 @@
 
 #include "io/external_detail.hpp"
 #include "io/input_quotas.hpp"
+#include "numeric/owned_array.hpp"
 
 namespace uvlas::io {
 namespace {
@@ -13,7 +14,7 @@ T take(numeric::Result<T> item) {
     return std::move(*item);
 }
 template <class T>
-void reserve(std::vector<T>& target, std::size_t n, DocumentBudget& budget) {
+void reserve(numeric::Array<T>& target, std::size_t n, DocumentBudget& budget) {
     admit(budget.charged <= budget.capacity && n <= target.max_size() &&
           n <= (budget.capacity - budget.charged) / sizeof(T));
     budget.charged += n * sizeof(T);
@@ -32,8 +33,10 @@ numeric::Result<CheckedCase> CheckedCase::check(LoadedCase&& source, CheckedLimi
     step();
     CheckedCase out(std::move(source));
     const auto* files = out.source_.references();
-    if (!files)
+    if (!files) {
+        out.acquisition_bytes_ = numeric::ArrayBudget::used();
         return out;
+    }
     const auto& parent = out.input().catalog();
     const auto root = ExternalAccess::root(parent);
     limits.json.input = apply_quotas(ExternalAccess::document(parent), limits.json.input);
@@ -90,6 +93,7 @@ numeric::Result<CheckedCase> CheckedCase::check(LoadedCase&& source, CheckedLimi
         }
     }
     step();
+    out.acquisition_bytes_ = numeric::ArrayBudget::used();
     return out;
 } catch (const numeric::Failure& f) {
     return std::unexpected(f);

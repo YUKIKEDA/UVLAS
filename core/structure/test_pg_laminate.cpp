@@ -27,7 +27,7 @@ std::pair<PgRank, PgPartition> partitioned(const Q& h) {
     const auto d = PgDictionary::make({1, 0, 1, 0, {{{2, 0}, Q(1, 8)}}},
                                       {21, 933, 10'000'000, 1'000'000, 2'000'000'000});
     REQUIRE(d);
-    const std::vector<PgPoint> triangle{{0, 0}, {Q(1, 2), 0}, {0, Q(1, 2)}};
+    const uvlas::numeric::Array<PgPoint> triangle{{0, 0}, {Q(1, 2), 0}, {0, Q(1, 2)}};
     auto rank = PgRank::make(*d, triangle, {16, 1000, 1'000'000'000, 128, 4});
     REQUIRE(rank);
     const PgMesh mesh{triangle, {h, 2 * h, h}, {{0, 1, 2}}, {{9, -1, Q(1, 4)}, {4, Q(1, 4), 1}}, {},

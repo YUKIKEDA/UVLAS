@@ -1,6 +1,7 @@
 #include "io/traction_execution.hpp"
 
 #include "io/external_detail.hpp"
+#include "numeric/owned_array.hpp"
 #include "structure/pg_chart_detail.hpp"
 
 #include <algorithm>
@@ -82,7 +83,7 @@ struct Observe {
     const TractionPlate& plate;
     StaticObservations plan;
     std::array<Q, 9> tolerance{};
-    std::vector<Q> weights;
+    numeric::Array<Q> weights;
     PgTriple world(const PgTriple& x) const {
         PgTriple y{};
         for (unsigned i = 0; i < 3; ++i)

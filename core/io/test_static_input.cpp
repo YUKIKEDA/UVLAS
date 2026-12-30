@@ -227,7 +227,7 @@ TEST_CASE("Both native file identities are checked before any byte is read", "[I
     DocumentBudget budget{1000000};
     auto before = pin_manifest(pair.si, origin, budget, {});
     const auto moved = pair.root / "moved";
-    std::vector<std::byte> data;
+    uvlas::numeric::Array<std::byte> data;
     auto pool = pair.policy.total;
 #ifdef __linux__
     fs::rename(pair.si, moved);

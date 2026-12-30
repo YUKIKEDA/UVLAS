@@ -1,5 +1,6 @@
 #pragma once
 #include "io/nastran.hpp"
+#include "numeric/owned_array.hpp"
 
 namespace uvlas::io {
 /// Caller supplies the SI definition of one isotropic layer and every physical
@@ -20,7 +21,7 @@ struct DeckLayerSi {
 };
 /// Compare explicit declarations in the selected shell only. Omitted fields
 /// remain absent. This is not a certificate of PG surface coverage.
-[[nodiscard]] numeric::Result<std::vector<DeckLayerSi>>
+[[nodiscard]] numeric::Result<numeric::Array<DeckLayerSi>>
 nastran_material(const DeckSelection&, const CheckedJson&, const IsotropicLayerSi&, ExternalLimits,
                  DocumentBudget&, std::stop_token = {}) noexcept;
 } // namespace uvlas::io

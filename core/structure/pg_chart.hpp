@@ -1,4 +1,5 @@
 #pragma once
+#include "numeric/owned_array.hpp"
 #include "structure/pg_trace.hpp"
 
 namespace uvlas::structure {
@@ -29,9 +30,9 @@ struct PgOriginal {
 struct PgGlobalData {
     PgTraceId id;
     unsigned columns{};
-    std::vector<PgBlock> blocks;
-    std::vector<PgOriginal> original;
-    std::vector<std::size_t> offsets;
+    numeric::Array<PgBlock> blocks;
+    numeric::Array<PgOriginal> original;
+    numeric::Array<std::size_t> offsets;
     PgMap terms;
     [[nodiscard]] std::span<const PgWeight> entries(std::size_t i) const& {
         return std::span(terms).subspan(offsets.at(i), offsets.at(i + 1) - offsets.at(i));
@@ -47,7 +48,7 @@ struct PgChartInput {
     PgTraceId id;
     std::span<const PgTriple> values;
 };
-using PgValues = std::vector<PgTriple>;
+using PgValues = numeric::Array<PgTriple>;
 class PgGlobalConstraints {
 public:
     [[nodiscard]] static numeric::Result<PgGlobalConstraints>
@@ -84,8 +85,8 @@ struct PgChartPreparation {
 };
 struct PgChartData {
     PgTraceId id;
-    std::vector<unsigned> free_columns;
-    std::vector<PgPivot> pivots;
+    numeric::Array<unsigned> free_columns;
+    numeric::Array<PgPivot> pivots;
     PgChartPreparation preparation;
 };
 struct PgDual {

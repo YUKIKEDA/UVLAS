@@ -1,3 +1,4 @@
+#include "numeric/owned_array.hpp"
 #include "structure/pg_chart_detail.hpp"
 #include "structure/pg_initial.hpp"
 
@@ -11,9 +12,9 @@ namespace {
 using namespace chart_detail;
 using Clock = std::chrono::steady_clock;
 
-std::vector<std::size_t> order(const PgGlobalData& g, Work& work) {
+numeric::Array<std::size_t> order(const PgGlobalData& g, Work& work) {
     storage<std::size_t>(work, g.original.size());
-    std::vector<std::size_t> rows(g.original.size());
+    numeric::Array<std::size_t> rows(g.original.size());
     std::iota(rows.begin(), rows.end(), std::size_t{});
     const auto key = [&](std::size_t i) {
         const auto& x = g.original[i];
@@ -60,8 +61,8 @@ void factor(PgChartData& out, const PgGlobalData& g, const PgChartLimits& limits
     storage<Size>(work, n);
     storage<unsigned char>(work, n);
     out.pivots.reserve(info.pivot_capacity);
-    std::vector<Size> physical(n);
-    std::vector<unsigned char> fixed(n);
+    numeric::Array<Size> physical(n);
+    numeric::Array<unsigned char> fixed(n);
     for (const auto& block : g.blocks) {
         work.charge(block.columns);
         std::fill_n(physical.begin() + block.offset, block.columns, block.physical);

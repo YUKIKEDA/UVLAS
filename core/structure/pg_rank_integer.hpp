@@ -1,4 +1,5 @@
 #pragma once
+#include "numeric/owned_array.hpp"
 #include "structure/pg_rank_detail.hpp"
 
 #include <algorithm>
@@ -14,8 +15,8 @@ struct Term {
     Int value;
 };
 struct Matrix {
-    std::vector<Int> row_scale, scale;
-    std::vector<std::vector<Term>> columns;
+    numeric::Array<Int> row_scale, scale;
+    numeric::Array<numeric::Array<Term>> columns;
     unsigned selectable;
 };
 // Avoid wide temporaries in fixed-backend multiplication. Accumulate

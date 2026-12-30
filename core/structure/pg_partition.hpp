@@ -1,4 +1,5 @@
 #pragma once
+#include "numeric/owned_array.hpp"
 #include "structure/pg_reference.hpp"
 
 #include <string>
@@ -17,12 +18,12 @@ struct PgRefinement {
     PgPoint start, end;
 };
 struct PgMesh {
-    std::vector<PgPoint> nodes;
-    std::vector<Rational> thickness;
-    std::vector<std::array<std::size_t, 3>> triangles;
-    std::vector<PgLayer> layers;
-    std::vector<PgNamedSegment> boundaries;
-    std::vector<PgRefinement> cuts;
+    numeric::Array<PgPoint> nodes;
+    numeric::Array<Rational> thickness;
+    numeric::Array<std::array<std::size_t, 3>> triangles;
+    numeric::Array<PgLayer> layers;
+    numeric::Array<PgNamedSegment> boundaries;
+    numeric::Array<PgRefinement> cuts;
 };
 struct PgPartitionLimits {
     std::uint64_t lines, vertices, pieces, records, visits, integer_bits, text_bytes;
@@ -34,7 +35,7 @@ struct PgLineOrigin {
 };
 struct PgSupportLine {
     std::array<numeric::ExactInteger, 3> coefficients;
-    std::vector<PgLineOrigin> sources;
+    numeric::Array<PgLineOrigin> sources;
 };
 struct PgIntersection {
     std::size_t first, second, vertex;
@@ -42,7 +43,7 @@ struct PgIntersection {
 struct PgPiece {
     unsigned cell_s, cell_t;
     std::size_t component, material_triangle;
-    std::vector<std::size_t> vertices; // CCW from least vertex
+    numeric::Array<std::size_t> vertices; // CCW from least vertex
     Rational area;
 };
 struct PgSegmentOrigin {
@@ -53,7 +54,7 @@ struct PgAtomicEdge {
     std::size_t first{}, second{}; // ascending indices
     std::optional<std::size_t> left, right;
     std::optional<PgSegmentOrigin> domain;
-    std::vector<PgSegmentOrigin> named;
+    numeric::Array<PgSegmentOrigin> named;
 };
 struct PgIntegrationTriangle {
     std::size_t piece;
@@ -79,25 +80,25 @@ struct PgContact {
 struct PgCellPartition {
     Rational area;
     std::size_t components{};
-    std::vector<PgContact> contacts;
+    numeric::Array<PgContact> contacts;
 };
 struct PgPartitionData {
     std::array<unsigned char, 32> identity{};
     PgGraph graph;
-    std::vector<PgPoint> domain;
+    numeric::Array<PgPoint> domain;
     bool clockwise{};
     PgMesh mesh;
-    std::vector<PgSupportLine> lines;
-    std::vector<PgIntersection> intersections;
-    std::vector<PgPoint> vertices;
-    std::vector<PgPiece> pieces;
-    std::vector<PgAtomicEdge> edges;
-    std::vector<PgCellPartition> cells;
-    std::vector<PgIntegrationTriangle> triangles;
+    numeric::Array<PgSupportLine> lines;
+    numeric::Array<PgIntersection> intersections;
+    numeric::Array<PgPoint> vertices;
+    numeric::Array<PgPiece> pieces;
+    numeric::Array<PgAtomicEdge> edges;
+    numeric::Array<PgCellPartition> cells;
+    numeric::Array<PgIntegrationTriangle> triangles;
     // Triangle-major, then layer. Each volume has two horizontal traces.
-    std::vector<PgVolumeTriangle> volumes;
-    std::vector<PgHorizontalFace> horizontal;
-    std::vector<PgLateralFace> lateral;
+    numeric::Array<PgVolumeTriangle> volumes;
+    numeric::Array<PgHorizontalFace> horizontal;
+    numeric::Array<PgLateralFace> lateral;
     std::uint64_t visits{}, records{};
 };
 class PgPartition {

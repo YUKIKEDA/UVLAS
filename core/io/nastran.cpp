@@ -1,5 +1,6 @@
 #include "io/external_detail.hpp"
 #include "io/nastran_detail.hpp"
+#include "numeric/owned_array.hpp"
 
 #include <charconv>
 namespace uvlas::io::deck_detail {
@@ -36,8 +37,8 @@ U number(Text v) {
 }
 void Reader::parse() {
     Text bytes(reinterpret_cast<const char*>(out_.raw_.data()), out_.raw_.size());
-    std::vector<Line> lines;
-    std::vector<std::pair<Text, Size>> named;
+    numeric::Array<Line> lines;
+    numeric::Array<std::pair<Text, Size>> named;
     Size n = 0;
     while (!bytes.empty()) {
         step();

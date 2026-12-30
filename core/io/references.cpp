@@ -1,6 +1,7 @@
 #include "io/external_detail.hpp"
 #include "io/input_quotas.hpp"
 #include "io/reference_native.hpp"
+#include "numeric/owned_array.hpp"
 
 #include <boost/hash2/sha2.hpp>
 
@@ -32,7 +33,7 @@ numeric::Result<T> guarded(std::optional<ReferenceIssue>& issue, std::stop_token
     return std::unexpected(numeric::Failure{Code::InvalidInput, "PrepareModel"});
 }
 template <class T>
-void room(std::vector<T>& dst, Size n, DocumentBudget& budget) {
+void room(numeric::Array<T>& dst, Size n, DocumentBudget& budget) {
     admit(n <= dst.max_size());
     charge(budget, n, sizeof(T));
     dst.reserve(n);
@@ -91,7 +92,7 @@ Info pin_manifest(const std::filesystem::path& manifest, Origin& origin, Documen
     return info;
 }
 void snapshot(const Handle& file, Info before, FileLimits one, FileLimits& pool,
-              DocumentBudget& memory, std::stop_token stop, std::vector<std::byte>& data,
+              DocumentBudget& memory, std::stop_token stop, numeric::Array<std::byte>& data,
               const SourceDigest* declared) {
     active(stop);
     admit(before.length <= one.bytes && before.length <= data.max_size());
@@ -176,7 +177,7 @@ public:
             }
             result.edges_.push_back({ref.node, index});
         }
-        std::vector<NativeId> identities;
+        numeric::Array<NativeId> identities;
         room(identities, result.files_.size(), memory);
         for (auto& edge : result.edges_) {
             if (edge.source < identities.size())
@@ -221,7 +222,7 @@ ReferenceInput::file(const std::filesystem::path& manifest, SourceId id, Acquisi
         auto info = pin_manifest(manifest, *origin, memory, stop);
         issue.size = info.length;
         admit(info.length <= limits.input.source);
-        std::vector<std::byte> raw;
+        numeric::Array<std::byte> raw;
         auto pool = limits.manifest;
         snapshot(origin->manifest, info, limits.manifest, pool, memory, stop, raw, nullptr);
         return ReferenceInput(parse(raw, id, limits, memory, stop), std::move(origin));
@@ -257,7 +258,7 @@ numeric::Result<MatchedRequirements> ReferenceInput::match_requirements(
     const auto before = pin_manifest(path, request, memory, stop);
     require(!origin_->identity || *origin_->identity != before.identity, Why::Duplicate);
     admit(before.length <= input.source);
-    std::vector<std::byte> bytes;
+    numeric::Array<std::byte> bytes;
     snapshot(request.manifest, before, limits.file, limits.file, memory, stop, bytes, nullptr);
     std::optional<InputDiagnostic> diagnostic;
     auto doc = read_document(bytes, id, Envelope::SiRequirements, input, memory, diagnostic);

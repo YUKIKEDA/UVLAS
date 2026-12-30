@@ -1,5 +1,6 @@
 #include "structure/pg_equilibrium.hpp"
 
+#include "numeric/owned_array.hpp"
 #include "structure/pg_chart_detail.hpp"
 
 #include <utility>
@@ -53,7 +54,7 @@ void validate_problem(const PlateTrial& trial, const EndTraction& load, const Pl
 }
 struct Branch {
     PgValues reference, direction, free_direction;
-    std::vector<Q> translation;
+    numeric::Array<Q> translation;
     Q span;
 };
 template <class T>
@@ -296,7 +297,7 @@ void solve(std::optional<PlateEquilibrium>& state, const PlateTrial& trial, cons
     validate_problem(trial, load, options, work);
     const auto a = branch(trial, work);
     storage<PlateStep>(work, options.iterations + 1, 9);
-    std::vector<PlateStep> history;
+    numeric::Array<PlateStep> history;
     history.reserve(options.iterations + 1);
     auto seed = evaluate_trial(trial, a, 1, load, limits, work);
     history.push_back(std::move(seed.step));

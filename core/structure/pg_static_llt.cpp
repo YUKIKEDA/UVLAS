@@ -1,5 +1,6 @@
 #include "structure/pg_static_llt.hpp"
 
+#include "numeric/owned_array.hpp"
 #include "structure/pg_trace_detail.hpp"
 
 #include <algorithm>
@@ -14,8 +15,8 @@ struct Entry {
     unsigned column;
     Z value;
 };
-using Row = std::vector<Entry>;
-using Factor = std::vector<Row>;
+using Row = numeric::Array<Entry>;
+using Factor = numeric::Array<Row>;
 void inspect(const Z& x, const Work& work) {
     if (x != 0 && boost::multiprecision::msb(abs(x)) >= work.cap.integer_bits)
         throw Code::ResourceExceeded;
@@ -116,7 +117,7 @@ PlateCorrection solve(const PlateSystem& system, std::span<const PgTriple> g,
             work.check(c);
             norm = std::max(norm, Q(abs(c)));
         }
-    std::vector<Z> x(n);
+    numeric::Array<Z> x(n);
     PlateCorrection out{PgValues(g.size()), 0, 0, 0, work.bytes};
     for (unsigned i = 0; i < n; ++i) {
         work.charge(lower[i].size());

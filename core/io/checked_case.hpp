@@ -1,6 +1,7 @@
 #pragma once
 #include "io/gmsh.hpp"
 #include "io/nastran.hpp"
+#include "numeric/owned_array.hpp"
 
 namespace uvlas::io {
 struct CheckedLimits {
@@ -37,11 +38,16 @@ public:
     }
     std::span<const DeckSelection> decks() const&& = delete;
 
+    [[nodiscard]] std::uint64_t acquisition_bytes() const noexcept {
+        return acquisition_bytes_;
+    }
+
 private:
+    std::uint64_t acquisition_bytes_{};
     explicit CheckedCase(LoadedCase&& source) noexcept : source_(std::move(source)) {}
     LoadedCase source_;
-    std::vector<CheckedJson> json_;
-    std::vector<MappedMesh> meshes_;
-    std::vector<DeckSelection> decks_;
+    numeric::Array<CheckedJson> json_;
+    numeric::Array<MappedMesh> meshes_;
+    numeric::Array<DeckSelection> decks_;
 };
 } // namespace uvlas::io

@@ -2,6 +2,7 @@
 
 #include "io/document_plan.hpp"
 #include "numeric/exact_storage.hpp"
+#include "numeric/owned_array.hpp"
 
 #include <boost/hash2/sha2.hpp>
 #include <nlohmann/json.hpp>
@@ -315,7 +316,7 @@ private:
         budget.charged += sizeof(Storage);
         auto make = [&]<class T>(std::unique_ptr<T[]>& target, Size count) {
             if (count) {
-                target = std::make_unique<T[]>(count);
+                target = numeric::owned_array<T>(count);
                 budget.charged += count * sizeof(T);
             }
         };
@@ -423,7 +424,7 @@ numeric::Result<InputDocument> InputDocument::clone(DocumentBudget& budget) cons
             return std::unique_ptr<T[]>{};
         if (size > (budget.capacity - budget.charged) / sizeof(T))
             throw std::bad_alloc{};
-        auto out = std::make_unique<T[]>(size);
+        auto out = numeric::owned_array<T>(size);
         budget.charged += size * sizeof(T);
         std::copy_n(values.get(), size, out.get());
         return out;

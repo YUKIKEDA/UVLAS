@@ -1,4 +1,5 @@
 #pragma once
+#include "numeric/owned_array.hpp"
 #include "structure/pg_transform.hpp"
 
 namespace uvlas::structure {
@@ -28,10 +29,10 @@ public:
     }
 
 private:
-    PgPlate(PgRank&& rank, std::vector<PgBound>&& data, unsigned bits) noexcept
+    PgPlate(PgRank&& rank, numeric::Array<PgBound>&& data, unsigned bits) noexcept
         : rank_(std::move(rank)), gram_(std::move(data)), bits_(bits) {}
     PgRank rank_;
-    std::vector<PgBound> gram_;
+    numeric::Array<PgBound> gram_;
     unsigned bits_;
 };
 } // namespace uvlas::structure

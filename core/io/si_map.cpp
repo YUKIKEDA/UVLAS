@@ -1,5 +1,7 @@
 #include "io/si_map.hpp"
 
+#include "numeric/owned_array.hpp"
+
 #include <algorithm>
 #include <charconv>
 #include <limits>
@@ -247,10 +249,10 @@ class Builder {
         fits(bytes);
         SiRows result(identity);
         result.count_ = count;
-        result.rows_ = std::make_unique<SiRow[]>(count);
+        result.rows_ = numeric::owned_array<SiRow>(count);
         budget_.charged += sizeof(SiRows) + count * sizeof(SiRow);
         if (characters_) {
-            result.text_ = std::make_unique<char[]>(static_cast<Size>(characters_));
+            result.text_ = numeric::owned_array<char>(static_cast<Size>(characters_));
             budget_.charged += characters_;
         }
         auto* cursor = result.text_.get();
@@ -301,9 +303,9 @@ public:
         const auto scratch = n * sizeof(SiRow) + capacity_ * sizeof(Size);
         admit(scratch <= limits_.scratch_bytes && scratch <= INT64_MAX);
         fits(scratch);
-        slots_ = std::make_unique<Size[]>(capacity_);
+        slots_ = numeric::owned_array<Size>(capacity_);
         budget_.charged += capacity_ * sizeof(Size);
-        auto pending = std::make_unique<SiRow[]>(n);
+        auto pending = numeric::owned_array<SiRow>(n);
         budget_.charged += n * sizeof(SiRow);
         for (Size i = 0; i < n; ++i)
             insert(*source.root(), i);
@@ -345,7 +347,7 @@ numeric::Result<SiRows> match_si_rows(const InputDocument& source,
         if (text.size() <= limits.diagnostic_bytes && budget.charged <= budget.capacity &&
             text.size() <= budget.capacity - budget.charged) {
             try {
-                issue.path = std::make_unique<char[]>(text.size());
+                issue.path = numeric::owned_array<char>(text.size());
                 budget.charged += text.size();
                 issue.length = text.size();
                 std::copy(text.begin(), text.end(), issue.path.get());

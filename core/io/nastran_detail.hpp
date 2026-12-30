@@ -1,6 +1,7 @@
 #pragma once
 #include "io/mesh_detail.hpp"
 #include "io/nastran.hpp"
+#include "numeric/owned_array.hpp"
 
 namespace uvlas::io::deck_detail {
 using namespace mesh_detail;
@@ -23,15 +24,15 @@ class Reader : public Plan {
     DeckSelection out_;
     DeckIssue& issue_;
     DeckLimit cap_;
-    std::vector<Index> ids_;
-    std::vector<Restraint> restraints_;
+    numeric::Array<Index> ids_;
+    numeric::Array<Restraint> restraints_;
     template <class T>
-    void room(std::vector<T>& list, U count) {
+    void room(numeric::Array<T>& list, U count) {
         reserve(list, count);
         list.reserve(count);
     }
     template <class T>
-    void grow(std::vector<T>& list, U limit) {
+    void grow(numeric::Array<T>& list, U limit) {
         admit(list.size() < limit);
         if (list.size() == list.capacity()) {
             admit(list.size() <= list.max_size() / 2);

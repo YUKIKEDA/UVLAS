@@ -1,3 +1,4 @@
+#include "numeric/owned_array.hpp"
 #include "structure/pg_stiffness_detail.hpp"
 
 namespace uvlas::structure::shell {
@@ -8,12 +9,12 @@ struct Entry {
     Q value;
 };
 struct Table {
-    std::vector<Entry> terms;
-    std::vector<Gradient> rows;
-    std::vector<unsigned> cell;
+    numeric::Array<Entry> terms;
+    numeric::Array<Gradient> rows;
+    numeric::Array<unsigned> cell;
     Z common{1};
 };
-unsigned index(const Exponent& e, std::vector<Exponent>& list, Work& work) {
+unsigned index(const Exponent& e, numeric::Array<Exponent>& list, Work& work) {
     work.charge(list.size());
     const auto it = std::ranges::find(list, e);
     if (it != list.end())
@@ -62,7 +63,7 @@ void project(Data& d, Table& t, const PgTransform& transform, const PgValues& q,
         inspect(den, work);
     }
     storage<Z>(work, q.size() + t.rows.size(), 1);
-    std::vector<Z> x(q.size()), g(t.rows.size());
+    numeric::Array<Z> x(q.size()), g(t.rows.size());
     for (unsigned j = 0; j < q.size(); ++j) {
         const auto& r = q[j][component];
         if (r == 0)
@@ -123,7 +124,7 @@ void moments(Data& d, Work& work) {
     }
     inspect(common, work);
     d.common = common;
-    storage<std::vector<Weight>>(work, d.pairs.size());
+    storage<numeric::Array<Weight>>(work, d.pairs.size());
     d.moments.resize(d.pairs.size());
     for (unsigned i = 0; i < d.pairs.size(); ++i) {
         for (unsigned j = 0; j < d.pairs.size(); ++j) {

@@ -1,6 +1,7 @@
 #include "io/nastran_si.hpp"
 
 #include "io/nastran_units.hpp"
+#include "numeric/owned_array.hpp"
 
 namespace uvlas::io {
 namespace {
@@ -20,9 +21,9 @@ class Coordinates : public Plan {
         Size row;
         Size result;
     };
-    std::vector<FrameIndex> frames_;
-    std::vector<Size> chain_;
-    std::vector<FrameSi>& result_;
+    numeric::Array<FrameIndex> frames_;
+    numeric::Array<Size> chain_;
+    numeric::Array<FrameSi>& result_;
     Rational length(Text v) {
         step(v.size() + 1);
         if (v.empty())
@@ -97,15 +98,15 @@ class Coordinates : public Plan {
 
 public:
     Coordinates(const DeckSelection& deck, Units units, ExternalLimits cap, DocumentBudget& budget,
-                std::stop_token stop, std::vector<FrameSi>& result)
+                std::stop_token stop, numeric::Array<FrameSi>& result)
         : Plan(budget, cap.work, stop),
           budget_(budget),
           units_(units),
           cap_(cap),
           cards_(deck.cards()),
           result_(result) {}
-    void run(std::vector<GridSi>& grids, std::span<const DeckBinding> bindings,
-             std::vector<DeckFaceSi>& faces) {
+    void run(numeric::Array<GridSi>& grids, std::span<const DeckBinding> bindings,
+             numeric::Array<DeckFaceSi>& faces) {
         Size m = 0, n = 0;
         for (const auto& c : cards_) {
             step();
