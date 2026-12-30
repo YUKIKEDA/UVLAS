@@ -1,13 +1,12 @@
 #pragma once
+#include "numeric/exact_storage.hpp"
 #include "numeric/failure.hpp"
-
-#include <boost/multiprecision/cpp_int.hpp>
 
 #include <array>
 #include <cstdint>
 
 namespace uvlas::io {
-using Rational = boost::multiprecision::cpp_rational;
+using Rational = numeric::ExactRational;
 
 using Dimension = std::array<std::int16_t, 4>;
 struct SiRequirement {

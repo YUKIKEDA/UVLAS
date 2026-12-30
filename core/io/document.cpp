@@ -1,6 +1,7 @@
 #include "io/document.hpp"
 
 #include "io/document_plan.hpp"
+#include "numeric/exact_storage.hpp"
 
 #include <boost/hash2/sha2.hpp>
 #include <nlohmann/json.hpp>
@@ -364,7 +365,7 @@ public:
         if (!plan)
             return std::unexpected(plan.error());
         diagnostic_.plan = *plan;
-        if (plan->forecast > limits_.parser_bytes) {
+        if (plan->forecast > limits_.parser_bytes || !numeric::LimbBudget::admit(plan->forecast)) {
             exhausted(Quota::Parser, limits_.parser_bytes);
             return reject();
         }

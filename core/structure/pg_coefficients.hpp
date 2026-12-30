@@ -1,6 +1,6 @@
 #pragma once
 
-#include <boost/multiprecision/cpp_int.hpp>
+#include "numeric/exact_storage.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -9,7 +9,7 @@
 #include <vector>
 
 namespace uvlas::structure {
-using Rational = boost::multiprecision::cpp_rational;
+using Rational = numeric::ExactRational;
 struct Power {
     unsigned first, second;
     auto operator<=>(const Power&) const = default;

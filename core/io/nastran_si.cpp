@@ -5,7 +5,7 @@
 namespace uvlas::io {
 namespace {
 using namespace deck_detail;
-using Z = boost::multiprecision::cpp_int;
+using Z = numeric::ExactInteger;
 U system_id(const BulkCard& c, Size i) {
     auto v = field(c, i);
     return v.empty() ? 0 : number(v);

@@ -16,6 +16,7 @@ def summarize(work, dest):
     if len(measured) != 18 or len(baseline) != 18:
         raise ValueError("incomplete diagnostic")
     results = []
+    external = {}
     traces = {}
     for row, expected in zip(measured, baseline, strict=True):
         if any(row[k] != v for k, v in expected.items() if k not in {"wall_ns", "max_rss_kib"}):
@@ -27,6 +28,15 @@ def summarize(work, dest):
         terms = (folder / "terms.csv").read_bytes()
         if traces.setdefault(route, memory) != memory or traces.setdefault("terms", terms) != terms:
             raise ValueError("nonrepeatable accounting")
+        words = (folder / "limbs.csv").read_text().splitlines()
+        if len(words) != 1:
+            raise ValueError("missing limb scope")
+        record = [int(x) for x in words[0].split(",")]
+        borrowed, peak, admitted, held, denied = record
+        if external.setdefault(route, record) != record:
+            raise ValueError("nonrepeatable external admission")
+        if denied or borrowed != held or not borrowed <= peak <= admitted <= 67108864:
+            raise ValueError("admission or release failure")
         stages = list(csv.reader(memory.decode().splitlines()))
         for phase in ("begin", "assembled", "llt", "accepted"):
             if sum(x[0] == phase for x in stages) != int(row["iterations"]):
@@ -45,6 +55,7 @@ def summarize(work, dest):
                 by_name["prepare"][2],
                 by_name["solve"][2],
                 *by_name["return"][2:5],
+                *record,
                 row["comparison_sha256"],
             ]
         )
@@ -61,8 +72,13 @@ def summarize(work, dest):
                 "prepared_B",
                 "solved_B",
                 "published_B",
-                "max_external_B",
-                "max_forecast_B",
+                "host_max_external_B",
+                "host_max_forecast_B",
+                "reserved_B",
+                "peak_with_limbs_B",
+                "case_forecast_B",
+                "remaining_B",
+                "denied",
                 "comparison_sha256",
             ]
         )

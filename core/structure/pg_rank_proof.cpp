@@ -165,7 +165,7 @@ bool recover(Wide value, const Wide& modulus, Fraction& x, Work& work) {
 }
 Rational fraction(const Wide& x, const Wide& y) {
     const Wide common = gcd(abs(x), y);
-    return {mp::cpp_int(x / common), mp::cpp_int(y / common)};
+    return {numeric::ExactInteger(x / common), numeric::ExactInteger(y / common)};
 }
 // One workspace per prime. Published maps own all weights and never
 // refer to these temporary column coordinates.

@@ -74,7 +74,7 @@ def generate(lib, out):
         ::r05::meter.enabled = running;
         if (!parsed)""",
             )
-            old = "if (plan->forecast > limits_.parser_bytes)"
+            old = "if (plan->forecast > limits_.parser_bytes"
             source = substitute(
                 source,
                 old,
@@ -110,7 +110,12 @@ def generate(lib, out):
         '::r05::record("prepare"); const auto run = io::run_traction_plate(',
     )
     app = substitute(app, "if (!run)", '::r05::record("solve"); if (!run)')
-    (out / "prepare.cpp").write_text(app)
+    app = substitute(
+        app,
+        "include_input(limbs, checked);",
+        "include_input(limbs, checked); ::r05::Snapshot snapshot{limbs, limbs.held()};",
+    )
+    (out / "prepare.cpp").write_text(f'#include "{HERE}/limbs.hpp"\n' + app)
     eq = (CORE / "structure/pg_equilibrium.cpp").read_text()
     for old, label in [
         ("auto budget = run->budget.begin_iteration(stop);", "begin"),

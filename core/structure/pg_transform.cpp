@@ -210,7 +210,7 @@ std::vector<PgUnit> transform(const PgRankData& rank, std::span<const PgBound> g
     return units;
 }
 Rational exact(const PgUnit& x, unsigned bits) {
-    return Rational(mp::cpp_int(x), mp::cpp_int(1) << bits);
+    return Rational(numeric::ExactInteger(x), numeric::ExactInteger(1) << bits);
 }
 } // namespace
 numeric::Result<PgTransform> PgTransform::generate(PgRank&& rank, std::span<const PgBound> gram,

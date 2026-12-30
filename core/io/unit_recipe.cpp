@@ -8,7 +8,7 @@
 
 namespace uvlas::io {
 namespace {
-using boost::multiprecision::cpp_int;
+using cpp_int = numeric::ExactInteger;
 using numeric::Code;
 using numeric::Failure;
 using U = std::uint64_t;

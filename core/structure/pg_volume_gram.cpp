@@ -11,7 +11,7 @@ namespace mp = boost::multiprecision;
 using numeric::Code;
 using numeric::Failure;
 using Q = Rational;
-using Z = mp::cpp_int;
+using Z = numeric::ExactInteger;
 using Wide = mp::number<mp::cpp_int_backend<4671, 4671, mp::signed_magnitude, mp::checked, void>,
                         mp::et_off>;
 struct Range {

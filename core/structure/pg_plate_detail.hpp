@@ -14,13 +14,13 @@ std::pair<Q, Q> lame(const Isotropic&, Work&);
 template <class Apply>
 void transform(const PgTransform& t, const Apply& apply, Work& work) {
     const auto units = t.units();
-    const auto den = boost::multiprecision::cpp_int(1) << t.bits();
+    const auto den = numeric::ExactInteger(1) << t.bits();
     for (unsigned j = 0; j < t.basis().basis.size(); ++j)
         for (unsigned i = 0; i <= j; ++i) {
             work.charge();
             const auto& u = units[j * (j + 1) / 2 + i];
             if (u != 0)
-                apply(i, j, Q(boost::multiprecision::cpp_int(u), den));
+                apply(i, j, Q(numeric::ExactInteger(u), den));
         }
 }
 template <class Gradient, class Face>

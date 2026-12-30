@@ -7,7 +7,7 @@ namespace uvlas::structure::shell {
 namespace stiffness_detail {
 struct Data;
 }
-using PlateInteger = boost::multiprecision::cpp_int;
+using PlateInteger = numeric::ExactInteger;
 struct PlateSystem {
     unsigned order{};
     // Packed upper columns K_ij at j*(j+1)/2+i; Cartesian-interleaved

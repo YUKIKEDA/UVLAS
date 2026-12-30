@@ -105,6 +105,8 @@ PlateCorrection solve(const PlateSystem& system, std::span<const PgTriple> g,
     if (terms > (work.cap.bytes - work.bytes) / width)
         throw Code::ResourceExceeded;
     work.reserve<unsigned char>(terms * width);
+    if (!numeric::LimbBudget::admit(work.bytes))
+        throw Code::ResourceExceeded;
     Factor lower(n);
     factor(system, lower, true, work);
     factor(system, lower, false, work);

@@ -4,7 +4,7 @@
 namespace uvlas::structure::partition_detail {
 using Q = Rational;
 using Point = PgPoint;
-using Z = boost::multiprecision::cpp_int;
+using Z = numeric::ExactInteger;
 using numeric::Code;
 struct Work {
     PgPartitionLimits limits{};
