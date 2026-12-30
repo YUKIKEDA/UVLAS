@@ -1,5 +1,6 @@
 #include "app/catalog.hpp"
 #include "coupled/advance_j1.hpp"
+#include "coupled/test_original_columns.hpp"
 #include "io/case_history.hpp"
 #include "io/flutter_arnoldi.hpp"
 #include "io/flutter_search.hpp"
@@ -1176,6 +1177,64 @@ TEST_CASE("Case history extracts Ritz candidates at a free operating point",
         REQUIRE(item.vector.size() == n);
     }
     REQUIRE(op.execution());
+}
+TEST_CASE("Two-panel Case original coefficients and mapping inputs",
+          "[.case-matrix][CS-02][J1-D04][J1-D05][UW-D04]") {
+    auto cfg = run_limits();
+    cfg.wake_intervals = 2;
+    const auto initial = prescribed_limits(cfg);
+    j1::TransientControls controls{initial.transient, {1ULL << 26, 90, 100}, 1e-12, .25, 8, 10};
+    controls.endpoint.projection = initial.work;
+    controls.endpoint.projection->bytes = 24ULL << 30;
+    controls.endpoint.plate.integration.bytes = 24ULL << 30;
+    controls.endpoint.value.reduced = controls.endpoint.derivative.reduced =
+        Rational(controls.force_tolerance) * Rational(controls.linear_fraction) / 8;
+    const uvlas::coupled::transfer::Key key{3, 4, 1, 5, 6};
+    auto input = prescribed_case("solve-start-free-plus");
+    REQUIRE(input);
+    const auto count = input->equilibrium().plate().seed().values.size();
+    const auto material = 12 * count + 4;
+    const auto history = CaseHistory::prepare(std::move(*input), key, cfg, controls);
+    if (!history)
+        FAIL(history.error().operation.data()
+             << " code " << static_cast<int>(history.error().code));
+    auto& op = **history;
+    std::vector<uvlas::numeric::WordPair> direction(material + 6 * 6 + 4);
+    REQUIRE(op.order() == direction.size());
+    direction[material + 3 * 6 + 3].hi = 0x1p-9;
+    const auto width = Rational(1, boost::multiprecision::cpp_int(1) << 80);
+    REQUIRE(op.order() == 908);
+    struct ColumnCase {
+        const j1::TransientModel& model;
+        pg::PgTraceId id;
+        pg::PgValues zero, u;
+    };
+    const ColumnCase t{op.model(), op.input().plate().seed().id,
+                       pg::PgValues(op.input().plate().reference().size()), pg::PgValues(count)};
+    const auto& x = op.endpoint();
+    const auto& e = op.limits();
+    SECTION("residual") {
+        const auto product = j1::column_test::take(op.apply(direction, width));
+        j1::column_test::export_mapping(t, x, e, product);
+        const auto rows = j1::column_test::take(
+            j1::history_residuals(t.model, product.step, e.plate.integration));
+        REQUIRE(rows.size() == 452);
+        for (const auto& row : rows) {
+            if (row.equation != j1::HistoryEquation::KinematicSpeed)
+                std::cout << "residual " << row.output << " " << row.center << " " << row.radius
+                          << "\n";
+        }
+        REQUIRE(std::cout.good());
+    }
+    for (unsigned part = 0; part < 6; ++part) {
+        DYNAMIC_SECTION("matrix-" << part) {
+            pg::shell::Bdf2Point point;
+            for (unsigned col = part; col < 236; col += 6) {
+                CAPTURE(col);
+                j1::column_test::write_column(t, x, e, point, col);
+            }
+        }
+    }
 }
 TEST_CASE("Case equilibrium drives the complete fixed-age history action",
           "[CS-02][J1-D04][J1-D05][UW-D04]") {

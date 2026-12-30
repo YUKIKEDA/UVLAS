@@ -46,6 +46,18 @@ public:
         return *source_;
     }
     const StaticInput& input() const&& = delete;
+    [[nodiscard]] const coupled::j1::TransientModel& model() const& noexcept {
+        return model_;
+    }
+    const coupled::j1::TransientModel& model() const&& = delete;
+    [[nodiscard]] const coupled::j1::TransientInput& endpoint() const& noexcept {
+        return endpoint_;
+    }
+    const coupled::j1::TransientInput& endpoint() const&& = delete;
+    [[nodiscard]] const coupled::j1::TransientLimits& limits() const& noexcept {
+        return controls_.endpoint;
+    }
+    const coupled::j1::TransientLimits& limits() const&& = delete;
     [[nodiscard]] std::size_t order() const noexcept {
         return order_;
     }
