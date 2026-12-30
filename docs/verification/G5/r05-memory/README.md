@@ -1,6 +1,6 @@
 # R-05の所有配列と外部見積もり
 
-[Caseの外部領域の検査を追加した62bee1ab](external.md)では、所有配列の累積と外部見積もりがそれぞれ64 MiB以内に収まった。製品での累積確保量の制限は残る。
+[Caseの外部領域の検査を追加した62bee1ab](external.md)では、所有配列の累積と外部見積もりがそれぞれ64 MiB以内に収まった。[製品で累積量も制限した3269f8e1](owned.md)では、配列の累積は最大47,658,417 Bであり、製品側と独立計測が全18回で一致した。
 
 ## 配列の再利用後の判定
 
@@ -40,7 +40,7 @@ Linux x86_64、Ryzen 7 8845HS、GCC 14.2.0、CPython 3.12.3、Release。別の�
 dir=$PWD/docs/verification/G5/r05-memory
 work=$(mktemp -d)
 python3 -B "$dir/overlay.py" /usr/include/c++/14 "$work/overlay"
-g++-14 -std=c++23 -I"$work/overlay" -include "$dir/probe.hpp" -O3 \
+g++-14 -std=c++23 -Icore -I"$work/overlay" -include "$dir/probe.hpp" -O3 \
   "$dir/test_probe.cpp" -o "$work/test_probe"
 "$work/test_probe"
 cmake -S core -B "$work/build" -G Ninja -DCMAKE_CXX_COMPILER=g++-14 \
