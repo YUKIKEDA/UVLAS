@@ -1,0 +1,42 @@
+[
+  {
+    "id": "G5-spar-bending-solid.py",
+    "sha256": "5f16dcadbc285725a9e3a79c027f356fffc3d98ec6ca89393a818ea18e0a519e"
+  },
+  {
+    "id": "G5-spar-bending-compare.py",
+    "sha256": "d86dc5fdb5deffeab8dfe2133ef6b747c0ff66fd95cc4dc127060bb01cb9d301"
+  },
+  {
+    "id": "G5-spar-bending-refine.py",
+    "sha256": "5ebfcaebde38a3c191c30487fe74c3b498b72dfb04b210f301c8d140ec562ca2"
+  },
+  {
+    "id": "G5-spar-bending-reference.json",
+    "sha256": "45a9bf9c19dd8bb626a80bf69d7060e70d04d7873c3fc29d9cab0737af13d3e8"
+  },
+  {
+    "id": "G5-spar-bending-coarse.json",
+    "sha256": "a69a8f5de00bd553bf1828c0cfe567748d85a519d4da3465c8f5b1ee0446342e"
+  },
+  {
+    "id": "G5-spar-bending-effects.json",
+    "sha256": "19609e0ce80e26aa32f08f933dc13f91edaf4887e43ee118fed08a1bb756108a"
+  },
+  {
+    "id": "G5-spar-bending-effects.py",
+    "sha256": "d8fddfe3e24baa27200aee4a16834644319f3d781fd338d776ab667f640f2b3b"
+  },
+  {
+    "id": "G5-spar-bending-experiment.py",
+    "sha256": "c4f2097be94bf9dac4c9b119494d2a242cb00d773047352aceb3afae33a5b0ba"
+  },
+  {
+    "id": "G5-spar-bending-fine.json",
+    "sha256": "5f287447e98c23711c26c8c0a3ca3005aeed57852c54e670c0e42343197fa674"
+  },
+  {
+    "id": "G5-spar-bending-protocol.md",
+    "sha256": "5de6e34a1010ba0caa7c59ebe4e4f44fe2528fdf5ebd2f68f2b97d68060f72a0"
+  }
+]
