@@ -43,9 +43,9 @@ TEST_CASE("Restored wake continues the birth and BDF2 stencils without its origi
     REQUIRE_FALSE(short_save);
     REQUIRE(short_save.error().code == Code::ResourceExceeded);
     const auto block = save_block(*two);
-    auto failure = [&](WakeHistoryKey k, WakeHistoryLimits limits, Code code,
+    auto failure = [&](WakeHistoryKey k, WakeHistoryLimits restore_limits, Code code,
                        std::stop_token token = {}) {
-        const auto r = restore_wake_history(k, c.bound, block, limits, token);
+        const auto r = restore_wake_history(k, c.bound, block, restore_limits, token);
         REQUIRE_FALSE(r);
         REQUIRE(r.error().code == code);
     };
