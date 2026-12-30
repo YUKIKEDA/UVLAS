@@ -76,10 +76,11 @@ struct StartupLimits {
                                                              const InitialWake&, const Transport&,
                                                              StartupLimits,
                                                              std::stop_token = {}) noexcept;
-// The PG assembler forms A_eff and the known rate by scattering W-P1
+// The PG assembler forms A_eff (age) or A_bb (material) and the known rate by scattering W-P1
 // columns directly. Do not apply the transport derivative a second time.
 namespace j1::initial {
-[[nodiscard]] numeric::Result<StartupSolution>
-solve_fixed_block(const StartupBlock&, const Scales&, StartupLimits, std::stop_token) noexcept;
+[[nodiscard]] numeric::Result<StartupSolution> solve_prescribed_block(Source, const StartupBlock&,
+                                                                      const Scales&, StartupLimits,
+                                                                      std::stop_token) noexcept;
 }
 } // namespace uvlas::coupled

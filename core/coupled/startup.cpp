@@ -252,20 +252,20 @@ numeric::Result<StartupSolution> solve_startup(const StartupBlock& b, const Scal
         return std::unexpected(numeric::Failure(Code::FactorizationFailed, "J1 startup"));
     }
 }
-numeric::Result<StartupSolution> j1::initial::solve_fixed_block(const StartupBlock& b,
-                                                                const Scales& scales,
-                                                                StartupLimits limits,
-                                                                std::stop_token stop) noexcept try {
+numeric::Result<StartupSolution>
+j1::initial::solve_prescribed_block(Source source, const StartupBlock& b, const Scales& scales,
+                                    StartupLimits limits, std::stop_token stop) noexcept try {
     poll(stop);
+    require(source == Source::Age || source == Source::Material);
     const auto size = size_of(b, scales, limits);
     return finish(b, scales,
-                  {Source::Age, Policy::Prescribed, {}, {}, {}, b.bound, b.direct, {}, {}, {}},
-                  size, stop);
+                  {source, Policy::Prescribed, {}, {}, {}, b.bound, b.direct, {}, {}, {}}, size,
+                  stop);
 } catch (Code code) {
-    return std::unexpected(numeric::Failure(code, "J1 fixed age"));
+    return std::unexpected(numeric::Failure(code, "J1 prescribed"));
 } catch (const std::bad_alloc&) {
-    return std::unexpected(numeric::Failure(Code::ResourceExceeded, "J1 fixed age"));
+    return std::unexpected(numeric::Failure(Code::ResourceExceeded, "J1 prescribed"));
 } catch (...) {
-    return std::unexpected(numeric::Failure(Code::FactorizationFailed, "J1 fixed age"));
+    return std::unexpected(numeric::Failure(Code::FactorizationFailed, "J1 prescribed"));
 }
 } // namespace uvlas::coupled
