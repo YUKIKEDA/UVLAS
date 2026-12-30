@@ -1,6 +1,8 @@
 #pragma once
 #include "structure/pg_plate_action.hpp"
 
+#include <memory>
+
 namespace uvlas::structure::shell {
 // Same full rectangle and homogeneous layer as PlateTrial. Fixed affine
 // chart, no damping. Density and step stay fixed in the state tangent.
@@ -54,11 +56,30 @@ struct DynamicPair {
                                                       PlateEndpoint, PgChartInput acceleration,
                                                       PlateLimits,
                                                       const std::stop_token& stop = {}) noexcept;
+// One projected linearization, filled only by a successful BDF2 call.
+// Immutable after binding. A different base state must use a new owner.
+class Bdf2Point final {
+    struct Data;
+    std::shared_ptr<const Data> state_;
+    friend numeric::Result<DynamicPair>
+    plate_bdf2(const DynamicPlate&, const Rational&, PlateEndpoint, PlateEndpoint, PlateStencil,
+               std::optional<PlateStencil>, PlateLimits, const std::stop_token&,
+               std::optional<PgTraceLimits>, Bdf2Point*) noexcept;
+
+public:
+    Bdf2Point() = default;
+    Bdf2Point(Bdf2Point&&) noexcept = default;
+    Bdf2Point& operator=(Bdf2Point&&) noexcept = default;
+    bool bound() const noexcept {
+        return static_cast<bool>(state_);
+    }
+};
 // J1-D01/02. Trial residuals only. Optional history variations are taken at
 // the same two instants. Absent variations mean an immutable Newton parent.
 // The returned acceleration is D_h v, not a recovered output acceleration.
 [[nodiscard]] numeric::Result<DynamicPair>
 plate_bdf2(const DynamicPlate&, const Rational& time, PlateEndpoint, PlateEndpoint direction,
            PlateStencil, std::optional<PlateStencil> history_direction, PlateLimits,
-           const std::stop_token& stop = {}, std::optional<PgTraceLimits> projection = {}) noexcept;
+           const std::stop_token& stop = {}, std::optional<PgTraceLimits> projection = {},
+           Bdf2Point* point = nullptr) noexcept;
 } // namespace uvlas::structure::shell

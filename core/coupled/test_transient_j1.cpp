@@ -459,7 +459,21 @@ TEST_CASE("The projected trial encloses every original and reduced PG force and 
     const auto ref = x.run(m);
     auto bound = budget;
     bound.projection = PgTraceLimits{10000, 1000000, 4000000000ULL, 2000000000, 16384};
-    const auto projected = take(j1::transient_action(m, x.input(), x.direction(), bound));
+    j1::TransientPoint point;
+    const auto projected =
+        take(j1::transient_action(m, x.input(), x.direction(), bound, {}, &point));
+    auto changed = x.input();
+    auto direction = x.direction();
+    ++changed.key.trial;
+    direction.key = changed.key;
+    const auto stale = j1::transient_action(m, changed, direction, bound, {}, &point);
+    REQUIRE_FALSE(stale);
+    REQUIRE(stale.error().code == Code::StaleGeneration);
+    const auto replay = take(j1::transient_action(m, x.input(), x.direction(), bound, {}, &point));
+    REQUIRE(replay.structure.derivative.balance.original ==
+            projected.structure.derivative.balance.original);
+    REQUIRE(replay.reduced_width == projected.reduced_width);
+    REQUIRE(replay.derivative_width == projected.derivative_width);
     auto check = [](const uvlas::structure::shell::DynamicAction& original,
                     const uvlas::structure::shell::DynamicAction& trial, const Q& radius,
                     const PgValues& widths) {

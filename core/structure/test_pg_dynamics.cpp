@@ -182,6 +182,87 @@ TEST_CASE("Real BDF2 histories and original reactions participate in the full ta
     verify([](const DynamicAction& x) -> const auto& { return x.balance.dual.lambda; });
     verify([](const DynamicAction& x) -> const auto& { return x.balance.support; });
 }
+TEST_CASE(
+    "A projected BDF2 point preserves exact primal and directional fields and rejects mixed inputs",
+    "[pg][J1-D01][J1-D02][J1-D05][J1-D08]") {
+    const auto& p = specimen();
+    DynamicPlate model{p.trial(), rho, dt};
+    const auto id = p.chart.data().id;
+    auto r = position(p, Q(1, 8)), v = p.free(axial(p, 1)), f = axial(p, 2);
+    const PlateEndpoint state{{id, r}, {id, v}, {id, f}};
+    PlateHistory parent{id, dt, position(p, Q(1, 12)), axial(p, 2), PlateOrigin::Physical};
+    PlateHistory earlier{id, 0, position(p, 0), axial(p, 3), PlateOrigin::Physical};
+    const auto direction = p.free(axial(p, Q(1, 5))), velocity = p.free(axial(p, -1)),
+               load = axial(p, 3);
+    PlateEndpoint delta{{id, direction}, {id, velocity}, {id, load}};
+    const auto blank = PgValues(v.size());
+    const auto unloaded = PgValues(f.size());
+    const PlateEndpoint zero{{id, blank}, {id, blank}, {id, unloaded}};
+    Bdf2Point point;
+    auto projection = cap;
+    auto run = [&](PlateEndpoint dx, Bdf2Point* fixed, std::stop_token token = {}) {
+        return plate_bdf2(model, 2 * dt, state, dx, {parent, earlier}, {}, plan, token, projection,
+                          fixed);
+    };
+    const auto compare = [](const DynamicAction& a, const DynamicAction& b) {
+        REQUIRE(a.endpoint.id == b.endpoint.id);
+        REQUIRE(a.endpoint.time == b.endpoint.time);
+        REQUIRE(a.endpoint.origin == b.endpoint.origin);
+        REQUIRE(a.endpoint.velocity == b.endpoint.velocity);
+        REQUIRE(a.endpoint.position == b.endpoint.position);
+        REQUIRE(a.kinematic == b.kinematic);
+        REQUIRE(a.position == b.position);
+        REQUIRE(a.balance.acceleration == b.balance.acceleration);
+        REQUIRE(a.balance.inertia == b.balance.inertia);
+        REQUIRE(a.balance.original == b.balance.original);
+        REQUIRE(a.balance.dual.free_force == b.balance.dual.free_force);
+        REQUIRE(a.balance.dual.lambda == b.balance.dual.lambda);
+        REQUIRE(a.balance.support == b.balance.support);
+    };
+    std::stop_source cancel;
+    cancel.request_stop();
+    REQUIRE_FALSE(run(zero, &point, cancel.get_token()));
+    REQUIRE_FALSE(point.bound());
+    const auto seed = take(run(zero, &point));
+    REQUIRE(point.bound());
+    const auto reference = take(run(delta, nullptr));
+    auto replay = take(run(delta, &point));
+    compare(seed.value, reference.value);
+    compare(replay.value, reference.value);
+    compare(replay.derivative, reference.derivative);
+    REQUIRE(replay.internal_width == reference.internal_width);
+    REQUIRE(replay.derivative_width == reference.derivative_width);
+    REQUIRE(replay.derivative_width != seed.derivative_width);
+    // Editing the public result or caller-owned data cannot alter the retained state.
+    replay.value.position.clear();
+    const auto stale = [&] {
+        const auto result = run(delta, &point);
+        REQUIRE_FALSE(result);
+        REQUIRE(result.error().code == Code::StaleGeneration);
+    };
+    const Q tiny(1, boost::multiprecision::cpp_int(1) << 80);
+    for (auto* values : {&r, &v, &f, &parent.position, &earlier.velocity}) {
+        values->at(0)[0] += tiny;
+        stale();
+        values->at(0)[0] -= tiny;
+    }
+    model.density += 1;
+    stale();
+    model.density -= 1;
+    model.trial.material.young += 1;
+    stale();
+    model.trial.material.young -= 1;
+    --projection.actions;
+    stale();
+    ++projection.actions;
+    const auto stopped = run(delta, &point, cancel.get_token());
+    REQUIRE_FALSE(stopped);
+    REQUIRE(stopped.error().code == Code::Cancelled);
+    const auto retry = take(run(zero, &point));
+    compare(seed.value, retry.value);
+    compare(seed.derivative, retry.derivative);
+    REQUIRE(retry.derivative_width == seed.derivative_width);
+}
 TEST_CASE("Rejected PG stencils leave physical history available for a deterministic retry",
           "[pg][J1-D08][N4-08]") {
     const auto& p = specimen();
