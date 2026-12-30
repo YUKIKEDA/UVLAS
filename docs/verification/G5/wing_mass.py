@@ -1,4 +1,4 @@
-"""Independent Decimal reference for P-CURVED-BOX (excluding the beam)."""
+"""Independent Decimal reference for P-CURVED-BOX."""
 
 from decimal import Decimal as D
 from decimal import getcontext

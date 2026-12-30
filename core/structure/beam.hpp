@@ -51,6 +51,14 @@ struct Section {
     std::string source;
     bool free_warping;
 };
+struct Rectangle {
+    Real width, height, density, young, poisson;
+    Real shear_area_y, shear_area_z;
+    std::string source;
+};
+// Centred isotropic rectangle, free Saint-Venant warping. No default
+// effective shear areas, residual strain or locked warping parameter.
+[[nodiscard]] numeric::Result<Section> rectangular_section(const Rectangle&) noexcept;
 struct Elastic {
     Twist strain, resultant;
     Real energy;
@@ -74,6 +82,9 @@ struct Inertia {
 struct Station {
     Real coordinate, weight;
 };
+// Norm of the linear part of Log(g0^-1 g1), the physical length
+// of the adopted constant-body-twist interpolation.
+[[nodiscard]] numeric::Result<Real> arc_length(const Nodes&) noexcept;
 class Element {
 public:
     // Physical arc length per unit of the supplied material coordinate.
@@ -82,6 +93,11 @@ public:
     numeric::Result<Elastic> evaluate(const Nodes&) const noexcept;
     numeric::Result<PointResponse> point(const Nodes&, const Real& coordinate, const Real& y,
                                          const Real& z, const Increment& velocity) const noexcept;
+    // Rigid attachment p+R*eta, not a material point in the section.
+    // eta can have an axial component. All offset derivatives stay local.
+    numeric::Result<PointResponse> attachment(const Nodes&, const Real& coordinate,
+                                              const Point& eta,
+                                              const Increment& velocity) const noexcept;
     // The caller owns the quadrature rule on [0,L]. No implicit point masses.
     numeric::Result<Inertia> inertia(const Nodes&, const Increment& velocity,
                                      std::span<const Station>) const noexcept;

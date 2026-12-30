@@ -3,7 +3,9 @@
 #include "io/static_execution.hpp"
 #include "io/static_numerics.hpp"
 #include "io/static_observations.hpp"
+#include "structure/pg_spar.hpp"
 
+#include <boost/math/quadrature/gauss.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <bit>
@@ -151,30 +153,214 @@ TEST_CASE("PG Case rejects inconsistent geometry and exhausted stages", "[CS-03]
     REQUIRE(check(request, l));
     REQUIRE_FALSE(issue);
 }
+auto wing_tiles(bool tail) {
+    using uvlas::structure::shell::WingTile;
+    std::vector<WingTile> out;
+    for (unsigned row = 0; row < (tail ? 7U : 16U); ++row)
+        for (unsigned col = 0; col < 4; ++col) {
+            const auto name = std::string(tail ? "mass-tail-" : "mass-main-") +
+                              std::to_string(row) + "-" + std::to_string(col);
+            CAPTURE(name);
+            auto catalog = scan(file(name + ".json"));
+            auto si = read(file(name + ".si"), Envelope::SiRequirements);
+            DocumentBudget budget{500000000};
+            std::optional<PgPatchIssue> issue;
+            auto result = read_wing_tile(catalog, si, 1, patch_limits(), budget, {}, issue);
+            REQUIRE(result);
+            REQUIRE_FALSE(issue);
+            REQUIRE(result->density == 1600);
+            out.push_back(std::move(*result));
+        }
+    return out;
+}
+namespace spar_test {
+using namespace uvlas::structure::shell;
+namespace beam = uvlas::structure::beam;
+using S = Scalar;
+using Directions = std::array<beam::Increment, 6>;
+Directions rigid(const SparSegment& seg) {
+    Directions modes{};
+    for (unsigned i = 0; i < 2; ++i) {
+        const auto p = seg.element.point(seg.nodes, i * seg.length, 0, 0, {});
+        REQUIRE(p);
+        for (unsigned j = 0; j < 3; ++j) {
+            modes[j][6 * i + j] = 1;
+            const unsigned k = (j + 1) % 3, l = (j + 2) % 3;
+            modes[j + 3][6 * i + k] = -p->position[l];
+            modes[j + 3][6 * i + l] = p->position[k];
+            for (unsigned r = 0; r < 3; ++r)
+                modes[j + 3][6 * i + 3 + r] = p->rotation[j][r];
+        }
+    }
+    return modes;
+}
+void compare_tile(const WingTile& tile, const SparTrace& p) {
+    const auto& g = tile.graph;
+    const S width(g.width), skew(g.sweep), length(tile.frame.length);
+    const S u = p.s, v = p.t;
+    REQUIRE(u >= 0);
+    REQUIRE(u <= 1 + (S(tile.tip_width) - 1) * v);
+    S z{}, du{}, dv{};
+    for (const auto& [exp, value] : g.height) {
+        const auto [i, j] = exp;
+        z += S(value) * pow(u, i) * pow(v, j);
+        if (i)
+            du += i * S(value) * pow(u, i - 1) * pow(v, j);
+        if (j)
+            dv += j * S(value) * pow(u, i) * pow(v, j - 1);
+    }
+    const S gx = du / width, gy = dv - skew * gx;
+    const S h = S(tile.thickness) / (2 * sqrt(1 + gx * gx + gy * gy));
+    const Vec point{S(tile.frame.origin[0]) + length * (S(g.x0) + width * u + skew * v) + h * gx,
+                    S(tile.frame.origin[1]) + length * v + h * gy,
+                    S(tile.frame.origin[2]) + length * z - h};
+    for (unsigned i = 0; i < 3; ++i)
+        REQUIRE(abs(point[i] - p.position[i]) < S("2e-16"));
+}
+S verify_trace(const PgSparMesh& mesh, const WingGrid& grid, unsigned row,
+               const Directions& modes) {
+    const auto& seg = mesh.segments()[row];
+    S peak{};
+    for (unsigned i = 0; i <= 2; ++i)
+        for (int side = -1; side <= 1; ++side) {
+            const S t = S(i) / 2;
+            const auto trace = mesh.trace(row, t, S(".002") * side);
+            REQUIRE(trace);
+            const auto& p = *trace;
+            REQUIRE(p.row == row);
+            if (side != 0)
+                REQUIRE(p.column == (side > 0 ? 0U : 1U));
+            compare_tile(grid.tiles[4 * row + p.column], p);
+            const auto response = seg.element.attachment(seg.nodes, p.coordinate, p.eta, modes[5]);
+            REQUIRE(response);
+            for (unsigned j = 0; j < 3; ++j)
+                REQUIRE(abs(response->position[j] - p.position[j]) < S("1e-70"));
+            REQUIRE(abs(response->velocity[0] + p.position[1]) < S("1e-70"));
+            REQUIRE(abs(response->velocity[1] - p.position[0]) < S("1e-70"));
+            REQUIRE(abs(response->velocity[2]) < S("1e-70"));
+            if (side == 0) {
+                const auto origin = seg.element.point(seg.nodes, p.coordinate, 0, 0, {});
+                REQUIRE(origin);
+                S norm{};
+                for (unsigned j = 0; j < 3; ++j) {
+                    const S delta =
+                        p.position[j] - origin->position[j] - (j == 2 ? S(".0125") : S(0));
+                    norm += delta * delta;
+                }
+                if (i == 1)
+                    peak = sqrt(norm);
+                else {
+                    REQUIRE(norm < S("1e-130"));
+                    REQUIRE(abs(p.eta[0]) > S("0.0003"));
+                }
+            }
+        }
+    // Independent metric from the two directions on the contact surface.
+    const S h("1e-18"), mid(".5");
+    const auto t0 = mesh.trace(row, mid - h, 0), t1 = mesh.trace(row, mid + h, 0);
+    const auto w0 = mesh.trace(row, mid, -h), w1 = mesh.trace(row, mid, h);
+    const auto centre = mesh.trace(row, mid, 0);
+    REQUIRE(t0);
+    REQUIRE(t1);
+    REQUIRE(w0);
+    REQUIRE(w1);
+    REQUIRE(centre);
+    Vec u{}, v{};
+    for (unsigned j = 0; j < 3; ++j) {
+        u[j] = (t1->position[j] - t0->position[j]) / (2 * h);
+        v[j] = (w1->position[j] - w0->position[j]) / (2 * h);
+    }
+    S squared{};
+    for (unsigned j = 0; j < 3; ++j) {
+        const unsigned k = (j + 1) % 3, l = (j + 2) % 3;
+        const S x = u[k] * v[l] - u[l] * v[k];
+        squared += x * x;
+    }
+    REQUIRE(abs(centre->area - sqrt(squared)) < S("1e-34"));
+    return peak;
+}
+TEST_CASE("A5 spar connects 16 SE3 segments to adjacent Case skin columns",
+          "[BM-D01][BM-D02][BM-D05][CN-D02]") {
+    const auto tiles = wing_tiles(false);
+    const WingGrid grid{tiles, 16, 4, S("2e-16")};
+    const WingSkin skin{0,        0,       S("1.2"),  S(".4"), S(1) / 6, S(0x1.74b49cf3902d4p-2),
+                        S(".04"), S(".2"), S(".001"), 1600};
+    const WingSpar front{S(".25"), S(".004"), S(".025"), S(".0125")};
+    // Explicit test-only shear areas; no implicit value in beam preparation.
+    const S shear = front.width * front.height * 5 / 6;
+    const auto section = beam::rectangular_section(
+        {front.width, front.height, 2700, S("70e9"), S(".33"), shear, shear, "A5 inertia test"});
+    if (!section)
+        FAIL(section.error().operation.data());
+    const auto mesh = PgSparMesh::make(skin, grid, front, 2700, *section);
+    if (!mesh)
+        FAIL(mesh.error().operation.data());
+    REQUIRE(mesh->segments().size() == 16);
+    S peak{};
+    beam::Matrix<6> spatial{};
+    for (unsigned row = 0; row < 16; ++row) {
+        CAPTURE(row);
+        const auto& seg = mesh->segments()[row];
+        if (row > 0) {
+            const auto& previous = mesh->segments()[row - 1].nodes[1];
+            REQUIRE(previous.origin == seg.nodes[0].origin);
+            REQUIRE(previous.orientation.quaternion() == seg.nodes[0].orientation.quaternion());
+        }
+        auto modes = rigid(seg);
+        peak = std::max(peak, verify_trace(*mesh, grid, row, modes));
+        using Rule = boost::math::quadrature::gauss<S, 7>;
+        std::array<beam::Station, 7> rule{};
+        for (unsigned i = 0; i < 7; ++i) {
+            const unsigned j = (i + 1) / 2;
+            const S r = (i % 2 ? 1 : -1) * Rule::abscissa()[j];
+            rule[i] = {seg.length * (1 + r) / 2, seg.length * Rule::weights()[j] / 2};
+        }
+        const auto inertia = seg.element.inertia(seg.nodes, {}, rule);
+        REQUIRE(inertia);
+        for (unsigned i = 0; i < 6; ++i)
+            for (unsigned j = 0; j < 6; ++j)
+                for (unsigned a = 0; a < 12; ++a)
+                    for (unsigned b = 0; b < 12; ++b)
+                        spatial[i][j] += modes[i][a] * inertia->mass[a][b] * modes[j][b];
+    }
+    // Independent planar circular arc and four-point section integration.
+    // docs/verification/G5/spar_mesh.py
+    const std::array expected{"3.4061669076600339832682189314529242681533e-1",
+                              "9.9933211761212068655405581451075102108211e-2",
+                              "2.0437733027658433636158981994388174535536e-1",
+                              "4.9390673802745780449488871578685248300452e-3",
+                              "3.3565731880632072475854325133134337053781e-2",
+                              "7.3135884670725985579763269162644241344653e-2",
+                              "1.9264384900592408969040129546595732033884e-3",
+                              "1.6350516505765674499161866061243327511330e-1",
+                              "4.4446661347903952353153074234818408431076e-3",
+                              "1.4305385711701622091046533626726285604544e-4"};
+    REQUIRE(abs(peak - S("5.2134348266351508000203896222499369813e-8")) < S("1e-39"));
+    const auto& e = expected;
+    const Vec first{S(e[1]), S(e[2]), S(e[3])};
+    const Tensor q{
+        {{S(e[4]), S(e[5]), S(e[6])}, {S(e[5]), S(e[7]), S(e[8])}, {S(e[6]), S(e[8]), S(e[9])}}};
+    for (unsigned i = 0; i < 3; ++i)
+        for (unsigned j = 0; j < 3; ++j) {
+            const S mass = i == j ? S(e[0]) : S(0);
+            const S moment =
+                i == j ? S(0) : ((i + 1) % 3 == j ? first[3 - i - j] : -first[3 - i - j]);
+            const S inertia = i == j ? q[0][0] + q[1][1] + q[2][2] - q[i][j] : -q[i][j];
+            REQUIRE(abs(spatial[i][j] - mass) < S("1e-36"));
+            REQUIRE(abs(spatial[i][j + 3] - moment) < S("1e-36"));
+            REQUIRE(abs(spatial[j + 3][i] - moment) < S("1e-36"));
+            REQUIRE(abs(spatial[i + 3][j + 3] - inertia) < S("1e-36"));
+        }
+    REQUIRE_FALSE(mesh->trace(16, 0, 0));
+    REQUIRE_FALSE(mesh->trace(0, 2, 0));
+    REQUIRE_FALSE(mesh->trace(0, 0, S(".00201")));
+}
+} // namespace spar_test
 TEST_CASE("A5 mass reads each of the 92 Case and SI pairs into its own slot",
           "[CS-02][CN-D06][SH-D07]") {
     using namespace uvlas::structure::shell;
     using S = Scalar;
-    auto tiles = [](bool tail) {
-        std::vector<WingTile> out;
-        for (unsigned row = 0; row < (tail ? 7U : 16U); ++row)
-            for (unsigned col = 0; col < 4; ++col) {
-                const auto name = std::string(tail ? "mass-tail-" : "mass-main-") +
-                                  std::to_string(row) + "-" + std::to_string(col);
-                CAPTURE(name);
-                auto catalog = scan(file(name + ".json"));
-                auto si = read(file(name + ".si"), Envelope::SiRequirements);
-                DocumentBudget budget{500000000};
-                std::optional<PgPatchIssue> issue;
-                auto result = read_wing_tile(catalog, si, 1, patch_limits(), budget, {}, issue);
-                REQUIRE(result);
-                REQUIRE_FALSE(issue);
-                REQUIRE(result->density == 1600);
-                out.push_back(std::move(*result));
-            }
-        return out;
-    };
-    auto a = tiles(false), b = tiles(true);
+    auto a = wing_tiles(false), b = wing_tiles(true);
     const WingSkin main_skin{
         0,        0,       S("1.2"),  S(".4"), S(1) / 6, S(0x1.74b49cf3902d4p-2),
         S(".04"), S(".2"), S(".001"), 1600};
