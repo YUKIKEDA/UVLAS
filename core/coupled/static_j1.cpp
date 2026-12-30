@@ -372,20 +372,21 @@ numeric::Result<State> detail::projected_trial(const shell::PlateTrial& trial, P
 } catch (...) {
     return std::unexpected(Failure(Code::PrecisionUnresolved, "j1.project.arithmetic"));
 }
-numeric::Result<Balance>
-detail::aerodynamic_action(const structure::shell::PlateTrial& trial,
-                           const structure::PgValues& position, structure::PgChartInput increment,
-                           const Conditions& a, const TangentLimits& budget,
-                           const std::stop_token& stop, WakeTrial wake,
-                           std::span<const AgePoint> change, AgeBalance* age) noexcept try {
+numeric::Result<Balance> detail::aerodynamic_action(
+    const structure::shell::PlateTrial& trial, const structure::PgValues& position,
+    structure::PgChartInput increment, const Conditions& a, const TangentLimits& budget,
+    const std::stop_token& stop, WakeTrial wake, std::span<const AgePoint> change, AgeBalance* age,
+    const aero::Position& delta_wind) noexcept try {
     Work work{budget.value.actions, stop};
     auto dq = take(trial.chart.tangent(increment, budget.value.plate.chart, stop));
     Variations v{dq, {}, {}, {}};
     transfer::Widths conversion{};
-    auto response = wing_derivative(trial, position, a, budget, work, v,
-                                    aero::detail::EliminateCirculation{}, conversion, wake, change);
+    auto response =
+        wing_derivative(trial, position, a, budget, work, v, aero::detail::EliminateCirculation{},
+                        conversion, wake, change, delta_wind);
     if (age)
-        *age = take(detail::age_action(response.value, a, budget, v.points, response.rows, stop));
+        *age = take(detail::age_action(response.value, a, budget, v.points, response.rows, stop,
+                                       delta_wind));
     Balance out{};
     reduce(out, PgValues(dq.size()), response.generalized, trial.chart, budget.value.plate.chart,
            work);

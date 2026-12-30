@@ -31,15 +31,22 @@ class BranchMetric final {
 public:
     [[nodiscard]] static numeric::Result<BranchMetric>
     prepare(const StaticInput&, ExactLimits, const std::stop_token& = {}) noexcept;
+    [[nodiscard]] numeric::Result<void> check_domain(const StaticInput&, const Rational& lower,
+                                                     const Rational& upper,
+                                                     const std::stop_token& = {}) const noexcept;
     [[nodiscard]] std::size_t order() const noexcept {
         return order_;
     }
+    [[nodiscard]] const Rational& speed_scale() const& noexcept {
+        return speed_;
+    }
+    const Rational& speed_scale() const&& = delete;
     // A positive product with the previous tangent preserves orientation.
     // The speed component itself need not keep its sign through a fold.
     [[nodiscard]] numeric::Result<Rational> product(const BranchDirection&, const BranchDirection&,
                                                     const std::stop_token& = {}) const noexcept;
-    [[nodiscard]] numeric::Result<Rational> offset(const BranchDirection&, const BranchPoint& point,
-                                                   const BranchPoint& prediction,
-                                                   const std::stop_token& = {}) const noexcept;
+    [[nodiscard]] numeric::Result<Rational>
+    offset(const BranchDirection&, const BranchPoint& point, const BranchPoint& prediction,
+           const std::stop_token& = {}, const Rational* trial_speed = nullptr) const noexcept;
 };
 } // namespace uvlas::io

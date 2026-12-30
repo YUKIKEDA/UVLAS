@@ -37,7 +37,7 @@ struct Reader {
     const StaticScales& scales;
     ExactLimits each;
     Work work;
-    Rational value(NodeView item, Dimension units) {
+    Rational value(NodeView item, Dimension units, bool allow_zero = false) {
         const auto& list = data.quantities;
         auto it = std::lower_bound(list.begin(), list.end(), item.ordinal(),
                                    [&](const auto& entry, auto i) {
@@ -49,7 +49,7 @@ struct Reader {
         auto x = it->original.materialize(each);
         if (!x)
             throw x.error();
-        check(*x > 0);
+        check(*x > 0 || (allow_zero && *x == 0));
         return std::move(*x);
     }
     Rational read(NodeView root) {
@@ -149,6 +149,41 @@ numeric::Result<BranchMetric> BranchMetric::prepare(const StaticInput& input, Ex
                             3 * (shell + width * data.window->intervals), limits);
     });
 }
+numeric::Result<void> BranchMetric::check_domain(const StaticInput& input, const Rational& lower,
+                                                 const Rational& upper,
+                                                 const std::stop_token& stop) const noexcept {
+    return checked<void>([&]() -> numeric::Result<void> {
+        const auto& data = input.plate().input().data();
+        Reader reader{data, input.numerics().scales, limits_, {limits_, stop}};
+        reader.work.tick();
+        if (data.branch != branch_ || data.source.digest != source_ ||
+            data.requirements.digest != requirements_)
+            throw Code::StaleGeneration;
+        bound(lower, limits_.bits);
+        bound(upper, limits_.bits);
+        check(lower >= 0 && lower < upper && data.speed >= lower && data.speed <= upper);
+        const auto analysis = field(ExternalAccess::root(input.catalog()), "analysis");
+        const auto branch = reader.find(field(analysis, "branches"));
+        const auto arc = field(field(branch, "continuation"), "arclength");
+        supported(std::get<bool>(field(arc, "enable_at_limit").value()));
+        // The Newton trust interval must lie in one connected component
+        // of the original search. Never step over a gap in a single solve.
+        const auto intervals = field(analysis, "intervals");
+        constexpr Dimension speed{1, 0, -1, 0};
+        Rational covered = lower;
+        while (covered < upper) {
+            const auto before = covered;
+            for (auto range = intervals.first(); range; range = range->next()) {
+                reader.work.tick();
+                if (reader.value(field(*range, "lower"), speed, true) <= covered)
+                    covered = std::max(covered, reader.value(field(*range, "upper"), speed));
+            }
+            if (covered == before)
+                throw Failure(Code::InvalidInput, "flutter.arc_domain");
+        }
+        return {};
+    });
+}
 template <class Component>
 Rational BranchMetric::project(const BranchDirection& a, const Rational& speed, Component value,
                                const std::stop_token& stop) const {
@@ -182,7 +217,8 @@ numeric::Result<Rational> BranchMetric::product(const BranchDirection& a, const 
 }
 numeric::Result<Rational> BranchMetric::offset(const BranchDirection& a, const BranchPoint& point,
                                                const BranchPoint& prediction,
-                                               const std::stop_token& stop) const noexcept {
+                                               const std::stop_token& stop,
+                                               const Rational* trial_speed) const noexcept {
     return checked<Rational>([&] {
         const auto& fields = point.input.plate().input().data();
         const auto& base = prediction.input.plate().input().data();
@@ -212,7 +248,7 @@ numeric::Result<Rational> BranchMetric::offset(const BranchDirection& a, const B
             return Rational(x.hi) + Rational(x.lo);
         };
         return project(
-            a, fields.speed - base.speed,
+            a, (trial_speed ? *trial_speed : fields.speed) - base.speed,
             [&](std::size_t i) -> Rational {
                 return coordinate(point, i) - coordinate(prediction, i);
             },
