@@ -391,6 +391,12 @@ def make(output, label):
             case["numerics"]["wake_rows"]["maximum_rows"] = 1
         eigen = case["numerics"]["eigen"] = flutter["numerics"]["eigen"]
         eigen["limits"]["maximum_order"] = 1000
+        if label in ("solve-flutter-scales-free-zero", "solve-flutter-restricted-free-zero"):
+            velocity_y = 0.1 if label == "solve-flutter-restricted-free-zero" else 6
+            scales = [[2, 3, 4], [5, velocity_y, 7], [8], [9, 10, 11], [12]]
+            branch = analysis["branches"][0]["continuation"]["arclength"]["state_scales"]
+            for i, values in enumerate(scales):
+                branch[i]["values"] = case["numerics"]["scales"][i]["values"] = values
         if label == "solve-flutter-explicit":
             seed = [{"real": 0, "imaginary": 0} for _ in range(908)]
             seed[889]["real"] = -0.0078125
@@ -460,6 +466,8 @@ for name in [
     "solve-flutter-half",
     "solve-flutter-short",
     "solve-flutter-explicit",
+    "solve-flutter-scales-free-zero",
+    "solve-flutter-restricted-free-zero",
     "solve-flutter-zero-seed",
     "solve-flutter-complex",
     "solve-flutter-proven",

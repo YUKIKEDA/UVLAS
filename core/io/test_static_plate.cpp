@@ -805,6 +805,74 @@ TEST_CASE("Flutter Arnoldi preserves exact requests and checks the prepared hist
         REQUIRE(stopped.error().code == Code::Cancelled);
     }
 }
+j1::TransientControls history_controls(const StaticRunLimits& cfg) {
+    const auto initial = prescribed_limits(cfg);
+    j1::TransientControls controls{initial.transient, {1ULL << 26, 90, 100}, 1e-12, .25, 8, 10};
+    controls.endpoint.projection = initial.work;
+    controls.endpoint.projection->bytes = 24ULL << 30;
+    controls.endpoint.plate.integration.bytes = 24ULL << 30;
+    controls.endpoint.value.reduced = controls.endpoint.derivative.reduced =
+        Rational(controls.force_tolerance) * Rational(controls.linear_fraction) / 8;
+    return controls;
+}
+TEST_CASE("History diagonal follows both PG frames and each material ID in physical SI order",
+          "[CS-02][J1-D05][FD-10][N4-07]") {
+    const auto load_history = [](const std::string& label) {
+        auto point = flutter_point(label);
+        if (!point)
+            FAIL(point.error().operation.data()
+                 << " code " << static_cast<int>(point.error().code));
+        auto cfg = run_limits();
+        cfg.wake_intervals = point->plate().input().data().window->intervals;
+        auto value = CaseHistory::prepare_flutter(std::move(*point), {3, 4, 1, 5, 6}, cfg,
+                                                  history_controls(cfg));
+        if (!value)
+            FAIL(value.error().operation.data()
+                 << " code " << static_cast<int>(value.error().code));
+        return std::move(*value);
+    };
+    constexpr std::uint64_t bytes = 908 * sizeof(double);
+    SECTION("every scale and both histories, excluding dependent trailing-edge strengths") {
+        auto point = load_history("solve-flutter-scales-free-zero");
+        std::stop_source cancel;
+        cancel.request_stop();
+        const auto stopped = point->history_diagonal(admission.each, bytes, cancel.get_token());
+        REQUIRE_FALSE(stopped);
+        REQUIRE(stopped.error().code == Code::Cancelled);
+        const auto small = point->history_diagonal(admission.each, bytes - 1);
+        REQUIRE_FALSE(small);
+        REQUIRE(small.error().code == Code::ResourceExceeded);
+        const auto limited = point->history_diagonal({1, 1}, bytes);
+        REQUIRE_FALSE(limited);
+        REQUIRE(limited.error().code == Code::ResourceExceeded);
+        const auto d = point->history_diagonal(admission.each, bytes);
+        REQUIRE(d);
+        REQUIRE(point->order() == 908);
+        REQUIRE(d->size() == point->order());
+        point.reset();
+        for (std::size_t i = 0; i < d->size(); ++i) {
+            CAPTURE(i);
+            const double axis = static_cast<double>(i % 3);
+            if (i < 864)
+                REQUIRE(d->at(i) == (i / 216 % 2 == 0 ? 2. : 5.) + axis);
+            else if (i < 868)
+                REQUIRE(d->at(i) == 8.);
+            else if (i < 904)
+                REQUIRE(d->at(i) == 9. + static_cast<double>((i - 868) % 3));
+            else
+                REQUIRE(d->at(i) == 12.);
+        }
+    }
+    SECTION("a two-word velocity can still exceed its binary64 SI allowance") {
+        const auto point = load_history("solve-flutter-restricted-free-zero");
+        const auto& scale = point->input().numerics().scales.structural_velocity;
+        REQUIRE(scale);
+        REQUIRE((*scale)[1] == Rational(1, 10));
+        const auto denied = point->history_diagonal(admission.each, bytes);
+        REQUIRE_FALSE(denied);
+        REQUIRE(denied.error().code == Code::PrecisionUnresolved);
+    }
+}
 TEST_CASE("Flutter Case prepares the selected PG branch and its own material window",
           "[CS-02][J1-D04][J1-D05][J1-D07][UW-D04]") {
     const std::string loaded = "solve-flutter-free-plus";
@@ -841,13 +909,7 @@ TEST_CASE("Flutter Case prepares the selected PG branch and its own material win
         REQUIRE(input->plate().seed().values.size() == 72);
         const auto wind = data.wind;
         auto cfg = run_limits();
-        const auto initial = prescribed_limits(cfg);
-        j1::TransientControls controls{initial.transient, {1ULL << 26, 90, 100}, 1e-12, .25, 8, 10};
-        controls.endpoint.projection = initial.work;
-        controls.endpoint.projection->bytes = 24ULL << 30;
-        controls.endpoint.plate.integration.bytes = 24ULL << 30;
-        controls.endpoint.value.reduced = controls.endpoint.derivative.reduced =
-            Rational(controls.force_tolerance) * Rational(controls.linear_fraction) / 8;
+        const auto controls = history_controls(cfg);
         const uvlas::coupled::transfer::Key key{3, 4, 1, 5, 6};
         const auto mismatch = CaseHistory::prepare_flutter(std::move(*input), key, cfg, controls);
         REQUIRE_FALSE(mismatch);

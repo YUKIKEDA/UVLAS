@@ -1,10 +1,9 @@
 #include "io/flutter_arnoldi.hpp"
 
 #include "io/external_detail.hpp"
-#include "io/transport_policy.hpp"
+#include "io/physical_projection.hpp"
 
 #include <algorithm>
-#include <cmath>
 #include <new>
 #include <stdexcept>
 
@@ -59,21 +58,7 @@ struct Reader {
         return q;
     }
     double project(NodeView parent, Text name, bool tolerance = false) {
-        const auto& q = get(parent, name);
-        auto value = [&](const SiRecipe& x) { return take(x.materialize(cap.each)); };
-        const auto x = value(q.original);
-        if (tolerance)
-            check(x > 0);
-        const auto d = tolerance ? transport_detail::lower(x) : x.convert_to<double>();
-        if (!std::isfinite(d) || (x != 0 && d == 0))
-            throw Code::PrecisionUnresolved;
-        const auto dimension = q.original.dimension();
-        auto ok = check_si_error(dimension, x, x, abs(x - Rational(d)),
-                                 {dimension, value(q.scale), value(q.absolute), value(q.relative)},
-                                 cap.each.bits);
-        if (!ok)
-            throw ok.error();
-        return d;
+        return projection_detail::binary64(get(parent, name), cap.each, tolerance);
     }
     double real(NodeView entry) {
         supported(take(get(entry, "imaginary").original.materialize(cap.each)) == 0);
