@@ -1,5 +1,7 @@
 #include "coupled/endpoint_history.hpp"
 
+#include "coupled/material_history.hpp"
+#include "coupled/pg_grid.hpp"
 #include "structure/pg_history_detail.hpp"
 
 #include <bit>
@@ -10,7 +12,9 @@ using namespace structure;
 using namespace shell;
 using namespace history_detail;
 namespace flow = aero::detail;
-constexpr Size tag = 0x554a31454e445001ULL;
+Size tag(const EndpointPolicy& p) {
+    return p.material ? 0x554a31454e445002ULL : 0x554a31454e445001ULL;
+}
 constexpr Size trailer = PgTraceId{}.size();
 template <class T>
 T take(numeric::Result<T> result) {
@@ -60,7 +64,10 @@ struct Record : Writer {
         scalar(x.tangent);
         scalar(x.coefficient);
     }
-    void policy(const RecoveryLimits& limits) {
+    void policy(const EndpointPolicy& selected) {
+        if (selected.material)
+            raw(take(material_identity(*selected.material, work.cap, work.stop)));
+        const auto& limits = selected.recovery;
         // Numerical policy, independent of available resources on the new host.
         const auto& t = limits.transient;
         const auto& g = t.flow.growth;
@@ -184,10 +191,10 @@ ParentHistory read_stencil(Reader& in, const ParentHistoryLimits& limits) {
     std::ranges::copy(in.raw(record.digest.size()), record.digest.begin());
     return record;
 }
-struct State {
+struct EndpointState {
     PgValues v, zero, full;
     std::vector<flow::MaterialPosition> points, delta;
-    State(const TransientModel& m, const TransientParent& next, Work& work) {
+    EndpointState(const TransientModel& m, const TransientParent& next, Work& work) {
         const auto& cols = m.plate.trial.chart.data().free_columns;
         const auto& current = next.current();
         storage<PgTriple>(work, 2 * cols.size() + current.velocity.size(), 3);
@@ -235,7 +242,7 @@ numeric::Result<EndpointLayout> endpoint_layout(const ReplayedEndpoint& endpoint
         const auto payload = image.first(image.size() - trailer);
         require(std::ranges::equal(checksum(payload, work), image.last(trailer)));
         Reader in{work, payload};
-        require(in.word() == tag && in.word() == epoch &&
+        require(in.word() == tag(policy) && in.word() == epoch &&
                 in.word() == a.candidate->grid().key.trial &&
                 in.word() == a.parent->grid().key.trial);
         EndpointLayout out;
@@ -249,7 +256,7 @@ numeric::Result<EndpointLayout> endpoint_layout(const ReplayedEndpoint& endpoint
             (void)in.raw(in.bytes.size() - w.remaining);
         };
         scan([&](Record& w) {
-            w.policy(policy.recovery);
+            w.policy(policy);
             w.forcing(force);
         });
         Size start = 0;
@@ -321,7 +328,7 @@ numeric::Result<ReplayedEndpoint> restore_endpoint(const TransientModel& m, tran
         const auto payload = input.first(input.size() - trailer);
         require(std::ranges::equal(checksum(payload, work), input.last(trailer)));
         Reader in{work, payload};
-        require(in.word() == tag, incompatible);
+        require(in.word() == tag(policy), incompatible);
         require(epoch.value && in.word() == epoch.value && in.word() == key.trial,
                 Code::StaleGeneration);
         auto prior_key = key;
@@ -329,7 +336,7 @@ numeric::Result<ReplayedEndpoint> restore_endpoint(const TransientModel& m, tran
         validate_load(m, force, work);
         const auto& r = policy.recovery;
         verify(in, incompatible, [&](Record& w) {
-            w.policy(r);
+            w.policy(policy);
             w.forcing(force);
         });
         TransientParent::Owner parent;
@@ -337,18 +344,39 @@ numeric::Result<ReplayedEndpoint> restore_endpoint(const TransientModel& m, tran
             require(prior_key == m.grid.key, Code::StaleGeneration);
             const auto size = in.word();
             require(size <= limits.start.bytes, limit);
-            parent = take(restore_initial_history(m, in.raw(size), policy.initial, limits.start,
-                                                  stop, expected_start))
-                         .parent;
+            const auto record = in.raw(size);
+            if (policy.material)
+                parent = take(restore_material_history(m, record, *policy.material, policy.initial,
+                                                       limits.start, stop, expected_start))
+                             .parent;
+            else
+                parent = take(restore_initial_history(m, record, policy.initial, limits.start, stop,
+                                                      expected_start))
+                             .parent;
         } else {
             auto previous = read_stencil(in, limits.start.blocks);
             parent = take(restore_transient_parent(m, prior_key, {epoch.value - 1}, previous,
                                                    r.transient, limits.start.blocks, stop));
         }
+        const auto& sheet = parent->wake()->prescribed_sheet();
+        require(sheet.has_value() == static_cast<bool>(policy.material), incompatible);
+        if (sheet) {
+            // After epoch one there is no t=0 block. A caller can pass
+            // an unrelated Case when sealing a later accepted stencil.
+            const auto& c = policy.material->equilibrium.conditions;
+            require(sheet->intervals == c.intervals, incompatible);
+            Rational error{};
+            for (unsigned k = 0; k < 3; ++k) {
+                const auto v = grid::pack(c.transport[k], error,
+                                          policy.initial.transient.mapping.conversion.speed);
+                require(v.hi == sheet->velocity[k].hi && v.lo == sheet->velocity[k].lo,
+                        incompatible);
+            }
+        }
         auto record = read_stencil(in, limits.start.blocks);
         auto next = take(restore_transient_parent(m, key, epoch, record, r.transient,
                                                   limits.start.blocks, stop));
-        State state(m, *next, work);
+        EndpointState state(m, *next, work);
         const auto x = state.input(parent, *next, force);
         auto a = take(transient_action(m, x, state.direction(x), r.transient, stop));
         const auto rebuilt =
@@ -376,16 +404,16 @@ numeric::Result<PlateBytes> save_endpoint(const TransientModel& m, Predecessor p
                 Code::InvalidInput);
         const auto current =
             take(save_transient_parent(m, a, r.transient, limits.start.blocks, stop));
-        State state(m, *a.candidate, work);
+        EndpointState state(m, *a.candidate, work);
         const auto x = state.input(a.parent, *a.candidate, force);
         const auto out = take(recover_endpoint(m, x, a, r, stop));
         require(limits.bytes >= trailer, limit);
         auto result = encode(work, limits.bytes - trailer, [&](Record& w) {
-            w.word(tag);
+            w.word(tag(policy));
             w.word(epoch.value);
             w.word(key.trial);
             w.word(a.parent->grid().key.trial);
-            w.policy(r);
+            w.policy(policy);
             w.forcing(force);
             if (epoch.value == 1)
                 w.block(std::get<Bytes>(previous));

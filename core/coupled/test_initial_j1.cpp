@@ -1,6 +1,7 @@
 #include "coupled/advance_j1.hpp"
 #include "coupled/fixed_start.hpp"
-#include "coupled/material_start.hpp"
+#include "coupled/material_history.hpp"
+#include "io/stencil_chunks.hpp"
 #include "structure/pg_test_cantilever.hpp"
 
 #include <Eigen/Geometry>
@@ -245,7 +246,7 @@ j1::InitialLimits loaded_budget(const j1::NewtonLimits& cfg) {
     return loaded_limits;
 }
 TEST_CASE("Prescribed material startup retains all rows through restart",
-          "[J1-D03][IO4-06][J1-D01][UW-D03]") {
+          "[J1-D03][IO4-06][J1-D01][J1-D08][UW-D03]") {
     Problem p;
     auto& model = p.model;
     model.growth.transport = flow::Transport::Prescribed;
@@ -307,10 +308,72 @@ TEST_CASE("Prescribed material startup retains all rows through restart",
         take(j1::save_transient_parent(model, first.step.endpoint, endpoint, blocks));
     const auto resumed = take(
         j1::restore_transient_parent(model, parent->grid().key, {1}, archive, endpoint, blocks));
+    namespace io = uvlas::io;
+    using ClockBudget = uvlas::numeric::ExecutionBudget;
+    using Bytes = std::span<const unsigned char>;
+    constexpr j1::EndpointHistoryLimits history{{blocks, 16'000'000}, 64'000'000, cap};
+    constexpr io::StencilLimits stencil{history, {256, 10'000'000, 32'000'000, cap}};
+    auto start = forcing;
+    start.wind_rate = {};
+    const auto source = std::make_shared<const j1::MaterialReplay>(
+        j1::MaterialReplay{eq, {increments.front()}, {}, steady});
+    const j1::EndpointPolicy policy{initial, {endpoint, 4096, cap, 0, 0, 0}, source};
+    auto init =
+        take(j1::save_material_history(model, start, result, *source, initial, history.start));
+    const auto empty = j1::restore_initial_history(model, init, initial, history.start);
+    REQUIRE_FALSE(empty);
+    REQUIRE(empty.error().code == Code::CheckpointIncompatible);
+    auto wrong = *source;
+    wrong.equilibrium.conditions.transport[1] += width;
+    auto incompatible = j1::restore_material_history(model, init, wrong, initial, history.start);
+    REQUIRE_FALSE(incompatible);
+    REQUIRE(incompatible.error().code == Code::StaleGeneration);
+    auto damaged = init;
+    damaged.back() ^= 1;
+    auto corrupt = j1::restore_material_history(model, damaged, *source, initial, history.start);
+    REQUIRE_FALSE(corrupt);
+    REQUIRE(corrupt.error().code == Code::CheckpointCorrupt);
+    auto short_size = history.start;
+    short_size.bytes = init.size() - 1;
+    auto limited = j1::restore_material_history(model, init, *source, initial, short_size);
+    REQUIRE_FALSE(limited);
+    REQUIRE(limited.error().code == Code::ResourceExceeded);
+    auto changed = start;
+    changed.wind_rate[2].lo = 0x1p-78;
+    auto mismatch =
+        j1::restore_material_history(model, init, *source, initial, history.start, {}, &changed);
+    REQUIRE_FALSE(mismatch);
+    REQUIRE(mismatch.error().code == Code::CheckpointIncompatible);
+    const j1::EndpointForcing external{forcing.structure.load, wind, {}};
+    auto image =
+        take(j1::save_endpoint(model, Bytes(init), external, first.step.endpoint, policy, history));
+    auto no_material = policy;
+    no_material.material.reset();
+    auto stale =
+        j1::restore_endpoint(model, parent->grid().key, {1}, external, image, no_material, history);
+    REQUIRE_FALSE(stale);
+    REQUIRE(stale.error().code == Code::CheckpointIncompatible);
+    const std::array samples{external, external};
+    const io::J1RunView run{model, start, samples, policy, step};
+    const auto ids = take(io::j1_fingerprints(run, cap));
+    auto foreign = policy;
+    foreign.material = std::make_shared<const j1::MaterialReplay>(wrong);
+    auto other = take(io::j1_fingerprints({model, start, samples, foreign, step}, cap));
+    REQUIRE(ids[0] != other[0]);
+    constexpr uvlas::numeric::ExecutionRecord prior{{3600000000000ULL, 20}, {6000000000ULL, 2}};
+    auto clock = take(ClockBudget::start(ClockBudget::Clock::now(), prior.limit, prior));
+    auto chunks = take(io::j1_chunks(run, parent->grid().key, {1}, image, clock, stencil));
+    auto restart =
+        take(io::resume_j1_chunks(run, chunks, {ClockBudget::Clock::now(), prior.limit}, stencil));
+    REQUIRE(restart.endpoint.current.digest == archive.digest);
+    REQUIRE(restart.endpoint.action.parent->wake()->rows().size() == 4);
+    REQUIRE(restart.endpoint.recovered.candidate != resumed);
+    REQUIRE(restart.endpoint.recovered.a_bal == first.recovered.a_bal);
+    REQUIRE(restart.endpoint.recovered.support == first.recovered.support);
     auto next = [&](const j1::TransientParent::Owner& state) {
         return take(j1::advance_transient(model, {state, forcing.structure.load, wind, {}}, step));
     };
-    const auto second = next(resumed);
+    const auto second = next(restart.endpoint.recovered.candidate);
     const auto continuous = next(parent);
     const auto restart_archive =
         take(j1::save_transient_parent(model, second.step.endpoint, endpoint, blocks));
@@ -320,6 +383,19 @@ TEST_CASE("Prescribed material startup retains all rows through restart",
     REQUIRE(restart_archive.plate == full_archive.plate);
     REQUIRE(restart_archive.digest == full_archive.digest);
     const auto end = second.recovered.candidate;
+    auto subsequent = take(j1::save_endpoint(model, std::cref(restart.endpoint.current), external,
+                                             second.step.endpoint, policy, history));
+    auto later = take(
+        j1::restore_endpoint(model, end->grid().key, {2}, external, subsequent, policy, history));
+    REQUIRE(later.current.digest == full_archive.digest);
+    auto stale_case =
+        j1::restore_endpoint(model, end->grid().key, {2}, external, subsequent, foreign, history);
+    REQUIRE_FALSE(stale_case);
+    REQUIRE(stale_case.error().code == Code::CheckpointIncompatible);
+    auto mixed = j1::save_endpoint(model, std::cref(restart.endpoint.current), external,
+                                   second.step.endpoint, foreign, history);
+    REQUIRE_FALSE(mixed);
+    REQUIRE(mixed.error().code == Code::CheckpointIncompatible);
     REQUIRE(end->current().time == 1);
     REQUIRE(end->wake()->rows().size() == 8);
     for (std::size_t i = 0; i < 6; ++i) {
@@ -330,7 +406,7 @@ TEST_CASE("Prescribed material startup retains all rows through restart",
     }
 }
 TEST_CASE("Material detachment keeps the bound added mass and all original PG reactions",
-          "[J1-D03][SH-D03][UW-D03]") {
+          "[J1-D03][SH-D03][UW-D03][IO4-06][J1-D08]") {
     Problem p;
     auto& model = p.model;
     model.growth.transport = flow::Transport::Prescribed;
@@ -376,6 +452,25 @@ TEST_CASE("Material detachment keeps the bound added mass and all original PG re
         REQUIRE(result.detached.size() == 2 * (intervals + 1));
         REQUIRE(result.frozen.size() == intervals + 1);
         REQUIRE(result.rates.size() == 1);
+        if (intervals == 1) {
+            const j1::MaterialReplay source{eq, {increments.front()}, {}, steady};
+            constexpr j1::InitialHistoryLimits storage{{{10'000'000, cap, cap}, 1'000'000},
+                                                       16'000'000};
+            const auto bytes =
+                take(j1::save_material_history(model, forcing, result, source, budget, storage));
+            const auto resumed = take(
+                j1::restore_material_history(model, bytes, source, budget, storage, {}, &forcing));
+            REQUIRE(resumed.rates.front().rate.hi == result.rates.front().rate.hi);
+            REQUIRE(resumed.rates.front().rate.lo == result.rates.front().rate.lo);
+            REQUIRE(resumed.plate.balance.acceleration == result.plate.balance.acceleration);
+            REQUIRE(resumed.plate.balance.support == result.plate.balance.support);
+            auto wrong = result;
+            wrong.frozen.front().strength.lo = 0x1p-80;
+            const auto refused =
+                j1::save_material_history(model, forcing, wrong, source, budget, storage);
+            REQUIRE_FALSE(refused);
+            REQUIRE(refused.error().code == Code::InvalidInput);
+        }
         const auto rate = result.rates.front().rate.hi;
         REQUIRE(std::abs(rate - ref.rate) < 1e-10);
         REQUIRE(std::abs(rate - oracle<12>(p.p, bound<32>() + front<32>()).rate) > 1e-5);
