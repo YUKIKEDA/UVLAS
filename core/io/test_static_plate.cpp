@@ -139,9 +139,14 @@ TEST_CASE("Signed one-degree inflow is independent of the prescribed transport",
     REQUIRE(a->transport == b->transport);
     REQUIRE(a->transport[2] == 0);
 }
+TEST_CASE("Free Case retains an explicit transport policy", "[J1-D04][FD-06]") {
+    const auto free = load("free");
+    REQUIRE(free);
+    REQUIRE(free->data().free_transport);
+    REQUIRE(free->data().wind == free->data().transport);
+}
 TEST_CASE("Refuse mismatched physical assumptions and uncertified projections", "[CS-02]") {
-    for (auto label :
-         {"tip", "partial", "moving", "prestrain", "map", "grid", "free", "unsteady"}) {
+    for (auto label : {"tip", "partial", "moving", "prestrain", "map", "grid", "unsteady"}) {
         CAPTURE(label);
         auto r = load(label);
         REQUIRE_FALSE(r);
@@ -551,10 +556,10 @@ TEST_CASE("Static Case and SI fields drive the full constrained equilibrium", "[
             FAIL(result.error().operation.data()
                  << " code " << static_cast<int>(result.error().code));
         REQUIRE(result->age_step == Rational(1, 2));
-        REQUIRE(result->execution.spent.iterations + 1 == result->equilibrium.history.size());
+        REQUIRE(result->execution.spent.iterations + 1 == result->branch().history.size());
         REQUIRE(result->execution.spent.nanoseconds > 0);
         REQUIRE(result->execution.limit.nanoseconds == 3600000000000ULL);
-        const auto& state = result->equilibrium.solution;
+        const auto& state = result->branch().solution;
         const auto& wing = state.wing;
         // Compare the enclosed P1 load with the independent contour
         // integration on the converged geometry, before support reduction.
@@ -603,7 +608,7 @@ TEST_CASE("Static Case and SI fields drive the full constrained equilibrium", "[
         const auto lift = std::ldexp(f.center.hi + f.center.lo, f.exponent);
         const auto tip = wing.mapping->topology().input().points[5].current[2].hi;
         REQUIRE(std::abs(rows[2].components[2].center.convert_to<double>() - tip) < 1e-11);
-        const auto& last = result->equilibrium.history.back();
+        const auto& last = result->branch().history.back();
         CAPTURE(lift, tip, last.force, last.change, last.observation);
         REQUIRE(last.force <= options.force_relative * options.force_scale);
         REQUIRE(last.change <= options.correction_relative);
@@ -803,7 +808,7 @@ TEST_CASE("Prescribed checkpoint across independent Case preparations",
         {{plate.trial(), plate.input().data().density, input->interval().step},
          run->start.initial.parent->grid(),
          run->start.initial.parent->wake()->model(),
-         run->start.steady.equilibrium.conditions.density},
+         run->start.steady.branch().conditions.density},
         run->last.step.endpoint, controls.solve.endpoint, history.start.blocks);
     REQUIRE(image);
     auto write = [resume](const std::string& part, const auto& data) {
@@ -946,7 +951,7 @@ TEST_CASE("Case equilibrium feeds a prescribed two-strip J1 initial frame",
     REQUIRE(frame.inherited.conditions.step == source->interval().step);
     REQUIRE(result->execution.spent.iterations == result->steady.execution.spent.iterations);
     REQUIRE(result->execution.spent.nanoseconds > result->steady.execution.spent.nanoseconds);
-    const auto& wing = result->steady.equilibrium.solution.wing;
+    const auto& wing = result->steady.branch().solution.wing;
     REQUIRE(frame.rates.size() == wing.rows.size());
     REQUIRE_FALSE(frame.inherited.fixed_age);
     const auto span = frame.inherited.conditions.spanwise;

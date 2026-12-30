@@ -66,7 +66,8 @@ j1::EndpointPolicy prepared_policy(Trial& t, bool material) {
         for (const auto& pt : points.last(2))
             tail.push_back({pt.id, pt.current});
         const Q tol(1, 10000000000LL);
-        return take(j1::solve_free(trial, {t.id, t.r}, c, tail, {{1, 1, 1}, {tol, tol, tol}}, cfg));
+        return take(j1::solve_free(trial, {t.id, t.r}, c, tail,
+                                   {{1, 1, 1}, {tol, tol, tol}, {1, 1, 1}}, cfg));
     };
     auto eq = prepare();
     p.initial.linear.max_transport_entries = 14;
