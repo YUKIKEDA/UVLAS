@@ -53,7 +53,7 @@ struct Row {
     Vec location, normal;
     Range rhs;
 };
-WingCost plan(const WingInput& in) {
+WingCost plan(const WingInput& in, bool retained = false) {
     require(in.geometry && in.mapping, Code::InvalidInput);
     const auto& top = in.geometry->topology();
     require(&in.mapping->topology() == &top, Code::StaleGeneration);
@@ -61,12 +61,12 @@ WingCost plan(const WingInput& in) {
     const Count n = in.stations.size(), p = view.points.size(), e = view.edges.size(),
                 f = top.facets().size(), d = in.mapping->motion().dofs.size();
     require(n && n <= view.faces.size(), Code::InvalidInput);
-    const Count queries = add(mul(2, n), std::min(e, mul(n, 4)));
+    const Count queries = retained ? n : add(mul(2, n), std::min(e, mul(n, 4)));
     // At most 2F-1 tree nodes, F narrow predicates, and one lookup
     // pass each through the edge, point and trailing ownership arrays.
     const Count probe =
         add(mul(3, f), add(add(p, e), add(view.faces.size(), top.trailing().size())));
-    const Count nn = mul(n, n);
+    const Count nn = retained ? 0 : mul(n, n);
     const Count dense_work = mul(4, mul(nn, n));
     // Charge one dense matrix, a full LU copy, scratch and permutations.
     // Map node/allocator costs are forecasts, not portable hard bounds.
@@ -322,6 +322,9 @@ struct Action {
         require(solution.allFinite(), Code::LinearUnconverged);
         for (Ord i = 0; i < rows.size(); ++i)
             result.rows[i].circulation = solution[static_cast<Eigen::Index>(i)];
+        residual(true);
+    }
+    void residual(bool solved) {
         for (auto& e : filaments) {
             check(stop);
             for (auto c : e.columns)
@@ -331,7 +334,8 @@ struct Action {
         for (Ord i = 0; i < rows.size(); ++i) {
             collocate(i);
             auto r = dot(rows[i].normal, velocity(std::nullopt)) - rows[i].rhs;
-            require(r.magnitude() <= bound, Code::LinearUnconverged);
+            if (solved)
+                require(r.magnitude() <= bound, Code::LinearUnconverged);
             result.rows[i].residual = enclose(r, limits.load_width);
         }
     }
@@ -404,6 +408,38 @@ numeric::Result<WingCost> plan_wing(const WingInput& in) noexcept {
     } catch (Code code) {
         return std::unexpected(Failure(code, "mapped wing plan"));
     }
+}
+numeric::Result<RetainedRows> retained_residual(const WingInput& in, std::span<const WingRow> fixed,
+                                                WingLimits limits, std::stop_token stop) noexcept
+    try {
+    check(stop);
+    const auto cost = plan(in, true);
+    admit(cost, limits);
+    contour::environment();
+    WingSolution out{};
+    out.usage = cost;
+    Action action(in, limits, stop, out);
+    action.prepare();
+    require(fixed.size() == out.rows.size(), Code::StaleGeneration);
+    for (Ord i = 0; i < fixed.size(); ++i) {
+        check(stop);
+        require(fixed[i].station.face == out.rows[i].station.face, Code::StaleGeneration);
+        require(std::isfinite(fixed[i].circulation), Code::Nonfinite);
+        out.rows[i].circulation = fixed[i].circulation;
+    }
+    action.residual(false);
+    check(stop);
+    return RetainedRows{std::move(out.rows), out.usage};
+} catch (const Failure& f) {
+    return std::unexpected(f);
+} catch (Code c) {
+    return std::unexpected(Failure(c, "wing.retained"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "wing.retained.alloc"));
+} catch (const std::length_error&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "wing.retained.size"));
+} catch (...) {
+    return std::unexpected(Failure(Code::InvalidInput, "wing.retained.input"));
 }
 numeric::Result<WingSolution> solve_wing(const WingInput& in, WingLimits limits,
                                          std::stop_token stop) noexcept {

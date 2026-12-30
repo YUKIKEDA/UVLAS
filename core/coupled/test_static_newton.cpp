@@ -1,4 +1,4 @@
-#include "coupled/static_newton.hpp"
+#include "coupled/inherited_flow.hpp"
 #include "coupled/test_j1_plate.hpp"
 
 namespace {
@@ -19,8 +19,101 @@ j1::NewtonLimits settings() {
             1e-11,
             1e-10};
 }
+void inherit(const PlateTrial& trial, const j1::Equilibrium& eq, int angle) {
+    auto change = [&](const PgPolynomialField& d, const PgPolynomialField& v) {
+        return std::array{take(initial_increment(trial.patch, d, v, cap))};
+    };
+    auto check = [&](const auto& values, const j1::Limits& local, std::stop_token token = {}) {
+        return j1::inherit_prescribed(trial, eq, eq.conditions.key.trial + 1, values, {}, local,
+                                      token);
+    };
+    const auto same = change({}, {});
+    auto bounded = limits;
+    bounded.wing.capacity.dense_work = 0;
+    const auto result = take(check(same, bounded));
+    const auto& base = eq.solution.wing;
+    REQUIRE(result.flow.rows.size() == base.rows.size());
+    REQUIRE(result.flow.usage.dense_work == 0);
+    REQUIRE(result.flow.usage.queries == base.rows.size());
+    REQUIRE(result.state.position == eq.solution.position);
+    REQUIRE(result.wing.key.trial == eq.conditions.key.trial + 1);
+    for (std::size_t i = 0; i < base.rows.size(); ++i) {
+        REQUIRE(result.flow.rows[i].circulation == base.rows[i].circulation);
+        REQUIRE(center(result.flow.rows[i].residual) == center(base.rows[i].residual));
+        if (angle != 0)
+            REQUIRE(base.rows[i].circulation != 0);
+    }
+    PgPolynomialField normal;
+    normal.r.push_back({{2, 0}, {0, 0, Q(1, 64)}});
+    const auto incompatible = check(change({}, normal), bounded);
+    REQUIRE_FALSE(incompatible);
+    REQUIRE(incompatible.error().code == Code::InvalidInput);
+    REQUIRE(incompatible.error().id);
+    REQUIRE(std::string_view(incompatible.error().operation.data()) == "j1.inherit.nonpenetration");
+    if (angle != 0)
+        return;
+    // At span stations s=1/4 and 3/4 this gives normal velocities equal
+    // to one ninth of the bound and exactly the bound, respectively.
+    PgPolynomialField edge;
+    edge.r.push_back({{2, 0}, {0, 0, eq.nonpenetration_scale * 16 / 900000000000LL}});
+    const auto uncertain = check(change({}, edge), bounded);
+    REQUIRE_FALSE(uncertain);
+    REQUIRE(uncertain.error().code == Code::PrecisionUnresolved);
+    REQUIRE(uncertain.error().id);
+    REQUIRE(uncertain.error().id->value == 1);
+    edge.r.front().value[2] *= Q(999, 1000);
+    REQUIRE(check(change({}, edge), bounded));
+    PgPolynomialField along;
+    along.r.push_back({{2, 0}, {0, Q(1, 32), 0}});
+    const auto motion = change(normal, along);
+    const auto moved = take(check(motion, bounded));
+    const auto raw = moved.wing.contact->topology().input();
+    const auto old = base.geometry->topology().input();
+    REQUIRE(raw.points.size() == 9);
+    for (std::size_t j = 0; j < 3; ++j) {
+        REQUIRE(raw.points[3 + j].current[2].hi == static_cast<double>(j * j) / 256);
+        REQUIRE(old.points[3 + j].current[2].hi == 0);
+        REQUIRE(raw.points[6 + j].id == old.points[6 + j].id);
+        for (unsigned k = 0; k < 3; ++k) {
+            REQUIRE(raw.points[6 + j].current[k].hi == old.points[6 + j].current[k].hi);
+            REQUIRE(raw.points[6 + j].current[k].lo == old.points[6 + j].current[k].lo);
+        }
+    }
+    REQUIRE(moved.flow.rows.front().station.surface_velocity[1].hi == 1. / 512);
+    auto bad = eq;
+    bad.solution.wing.rows.front().circulation = 1;
+    const auto wrong = j1::inherit_prescribed(trial, bad, 9, same, {}, bounded);
+    REQUIRE_FALSE(wrong);
+    REQUIRE(wrong.error().code == Code::InvalidInput);
+    bad = eq;
+    bad.solution.wing.rows.front().station.face.value = 99;
+    const auto face = j1::inherit_prescribed(trial, bad, 9, same, {}, bounded);
+    REQUIRE_FALSE(face);
+    REQUIRE(face.error().code == Code::StaleGeneration);
+    bad = eq;
+    bad.chart[0] ^= 1;
+    const auto generation = j1::inherit_prescribed(trial, bad, 9, same, {}, bounded);
+    REQUIRE_FALSE(generation);
+    REQUIRE(generation.error().code == Code::StaleGeneration);
+    auto stale = trial;
+    stale.material.young += 1;
+    const auto mismatch = j1::inherit_prescribed(stale, eq, 9, same, {}, bounded);
+    REQUIRE_FALSE(mismatch);
+    REQUIRE(mismatch.error().code == Code::StaleGeneration);
+    auto low = bounded;
+    low.wing.capacity.queries = 1;
+    const auto shortfall = check(motion, low);
+    REQUIRE_FALSE(shortfall);
+    REQUIRE(shortfall.error().code == Code::ResourceExceeded);
+    std::stop_source stopped;
+    stopped.request_stop();
+    const auto cancelled = check(motion, bounded, stopped.get_token());
+    REQUIRE_FALSE(cancelled);
+    REQUIRE(cancelled.error().code == Code::Cancelled);
+    REQUIRE(take(check(motion, bounded)).state.position == moved.state.position);
+}
 TEST_CASE("Static Newton solves zero and opposite incidence with the same full support",
-          "[J1-D02][J1-D04][N4-04]") {
+          "[J1-D02][J1-D04][N4-04][FD-08]") {
     const auto p = make_plate(Q(1, 8));
     auto trial = p.trial();
     trial.material.young = 10000000;
@@ -49,10 +142,12 @@ TEST_CASE("Static Newton solves zero and opposite incidence with the same full s
     const auto zero = take(j1::solve(trial, {id, seed}, conditions(0), cfg));
     REQUIRE(zero.history.size() == 1);
     REQUIRE(zero.free == seed);
+    inherit(trial, zero, 0);
     double first_lift = 0, first_tip = 0;
     for (int angle : {1, -1}) {
         CAPTURE(angle);
         const auto result = take(j1::solve(trial, {id, seed}, conditions(angle), cfg));
+        inherit(trial, result, angle);
         const auto& state = result.solution;
         const auto& last = result.history.back();
         REQUIRE(result.history.size() > 1);

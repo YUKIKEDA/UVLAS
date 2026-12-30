@@ -86,6 +86,7 @@ add_library(uvlas_operators STATIC
     coupled/transient_newton.cpp
     coupled/advance_j1.cpp
     coupled/static_newton.cpp
+    coupled/inherited_flow.cpp
     coupled/pg_transfer.cpp
     coupled/pg_wing.cpp
     io/document.cpp
