@@ -6,6 +6,7 @@
 #include "io/static_execution.hpp"
 #include "io/static_numerics.hpp"
 #include "io/static_observations.hpp"
+#include "io/test_case_speeds.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -689,6 +690,45 @@ j1::InitialLimits prescribed_limits(const StaticRunLimits& cfg) {
         exact};
     return initial;
 }
+TEST_CASE("Case speed uses each wind component's own SI bounds", "[CS-02][J1-D04][IO4-01]") {
+    const auto source = file("solve-start-free-zero.json");
+    auto side = file("solve-start-free-zero.si");
+    constexpr InputLimits docs{
+        1048576, 128, 100000, 50000, 1024, 256, 500000, Admission::EstimateAdmission, 500000000};
+    const StaticInputLimits input{{13}, {14}, docs, docs, limits, cap, prep, 500000000};
+    speed_test::verify_axis(source, std::move(side), input);
+}
+TEST_CASE("Case speeds drive independent loaded equilibrium history actions",
+          "[CS-02][J1-D04][J1-D05][N4-08]") {
+    const auto source = file("solve-start-free-plus.json"), side = file("solve-start-free-plus.si");
+    constexpr InputLimits docs{
+        1048576, 128, 100000, 50000, 1024, 256, 500000, Admission::EstimateAdmission, 500000000};
+    const StaticInputLimits input{{13}, {14}, docs, docs, limits, cap, prep, 500000000};
+    auto cfg = run_limits();
+    cfg.wake_intervals = 2;
+    const auto initial = prescribed_limits(cfg);
+    j1::TransientControls controls{initial.transient, {1ULL << 26, 90, 100}, 1e-12, .25, 8, 10};
+    controls.endpoint.projection = initial.work;
+    controls.endpoint.projection->bytes = 24ULL << 30;
+    controls.endpoint.plate.integration.bytes = 24ULL << 30;
+    controls.endpoint.value.reduced = controls.endpoint.derivative.reduced =
+        Rational(controls.force_tolerance) * Rational(controls.linear_fraction) / 8;
+    SECTION("a failed point retains its diagnostic and stops the sweep") {
+        const auto flat = file("solve-start-free-zero.json"),
+                   exact = file("solve-start-free-zero.si");
+        const std::array<Rational, 2> speeds{6, 8};
+        speed_test::RejectPoint reject;
+        const auto ended =
+            run_case_speeds(std::as_bytes(std::span{flat}), std::as_bytes(std::span{exact}), input,
+                            {speeds, 2}, {3, 4, 1, 5, 6}, cfg, controls, reject);
+        REQUIRE_FALSE(ended);
+        REQUIRE(ended.error().code == Code::EigenCoverageUnresolved);
+        REQUIRE(Text(ended.error().operation.data()) == "test.reject");
+        REQUIRE(reject.calls == 1);
+    }
+    speed_test::verify(source, side, input, cfg, controls);
+}
+
 TEST_CASE("Case history rejects a different transport or insufficient budget before equilibrium",
           "[CS-02][J1-D04][N4-08]") {
     auto cfg = run_limits();
