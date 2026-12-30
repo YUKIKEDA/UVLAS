@@ -1,0 +1,40 @@
+[
+  {
+    "root_fixed": false,
+    "exact_panels": [
+      51,
+      23
+    ],
+    "prefix_volume": 16185,
+    "prefix_rank": 12812,
+    "pg_bounds": [
+      10119,
+      13515
+    ],
+    "extra": 7359,
+    "beam": 102,
+    "total_bounds": [
+      17580,
+      20976
+    ]
+  },
+  {
+    "root_fixed": true,
+    "exact_panels": [
+      59,
+      26
+    ],
+    "prefix_volume": 18725,
+    "prefix_rank": 14896,
+    "pg_bounds": [
+      11487,
+      13212
+    ],
+    "extra": 7248,
+    "beam": 96,
+    "total_bounds": [
+      18831,
+      20556
+    ]
+  }
+]
