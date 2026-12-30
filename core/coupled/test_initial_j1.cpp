@@ -1,6 +1,7 @@
 #include "coupled/advance_j1.hpp"
 #include "coupled/fixed_start.hpp"
 #include "coupled/material_history.hpp"
+#include "coupled/pg_grid.hpp"
 #include "io/stencil_chunks.hpp"
 #include "structure/pg_test_cantilever.hpp"
 
@@ -516,6 +517,56 @@ uvlas::aero::Position tail_cancellation(const flow::WingSolution& wing) {
                 0., 1.);
     }
     return rate;
+}
+TEST_CASE("Free material startup carries the steady induced transport",
+          "[J1-D02][J1-D03][J1-D04][UW-D04]") {
+    Problem p;
+    auto& model = p.model;
+    model.growth.transport = flow::Transport::Free;
+    model.plate.trial.material.young = 10000000;
+    const auto cfg = steady_limits();
+    const auto f = p.input();
+    auto wind = f.wind;
+    wind[2] = {.025, 0};
+    const j1::Conditions a{model.grid.key,      1,    1, Q(1, 2), {0, -2, 0}, wind, {},
+                           model.growth.radius, 1.25, 2};
+    const auto plate = j1::evaluate(model.plate.trial, f.structure.position, a, cfg.tangent.value);
+    REQUIRE(plate);
+    const auto pts = plate->wing.mapping->topology().input().points;
+    std::vector<j1::AgePoint> wake;
+    for (std::size_t i = 4; i < pts.size(); ++i)
+        wake.push_back({{i}, pts[i].current});
+    const Q v(2, 10000000000LL);
+    const auto eq = take(j1::solve_free(model.plate.trial, f.structure.position, a, wake,
+                                        {{2, 2, 2}, {v, v, v}}, cfg));
+    const auto increments = std::array{take(
+        initial_increment(model.plate.trial.patch, PgPolynomialField{}, PgPolynomialField{}, cap))};
+    model.grid.key.trial = a.key.trial + 1;
+    auto budget = loaded_budget(cfg);
+    budget.linear.max_transport_entries = 21;
+    auto run = [&] {
+        return j1::initialize_free_material(model, eq, increments, {}, f.structure.load, {},
+                                            cfg.tangent.value, budget);
+    };
+    const auto result = take(run());
+    REQUIRE(result.parent->wake()->free_intervals() == 2);
+    REQUIRE(result.detached.size() == 6);
+    REQUIRE(result.frozen.size() == 3);
+    REQUIRE(result.rates.size() == 1);
+    REQUIRE(result.inherited.flow.rows[0].circulation ==
+            eq.branch.solution.wing.rows[0].circulation);
+    REQUIRE(std::abs(result.inherited.flow.rows[0].circulation) > 1e-4);
+    const auto& line = *result.parent->wake();
+    for (std::size_t i = 0; i < 6; ++i) {
+        const auto& u =
+            i < 2 ? line.front()[i].velocity : line.rows()[(2 - i / 2) * 2 + i % 2].velocity;
+        for (unsigned k = 0; k < 3; ++k) {
+            const auto [c, r] = j1::grid::read(u[k]);
+            REQUIRE(abs(c - eq.transport.velocity[i][k]) <= r + eq.transport.velocity_width[i][k]);
+        }
+    }
+    model.growth.transport = flow::Transport::Prescribed;
+    REQUIRE_FALSE(run());
 }
 TEST_CASE("The growing material wake keeps its far boundary and freezes the released strengths",
           "[J1-D03][SH-D03][UW-D03][UW-D04]") {

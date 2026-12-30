@@ -253,19 +253,21 @@ numeric::Result<StartupSolution> solve_startup(const StartupBlock& b, const Scal
     }
 }
 numeric::Result<StartupSolution>
-j1::initial::solve_prescribed_block(Source source, const StartupBlock& b, const Scales& scales,
-                                    StartupLimits limits, std::stop_token stop) noexcept try {
+j1::initial::solve_retained_block(Source source, Policy policy, const StartupBlock& b,
+                                  const Scales& scales, StartupLimits limits,
+                                  std::stop_token stop) noexcept try {
     poll(stop);
-    require(source == Source::Age || source == Source::Material);
+    require(
+        (source == Source::Age || source == Source::Material) &&
+        (policy == Policy::Prescribed || (source == Source::Material && policy == Policy::Free)));
     const auto size = size_of(b, scales, limits);
-    return finish(b, scales,
-                  {source, Policy::Prescribed, {}, {}, {}, b.bound, b.direct, {}, {}, {}}, size,
+    return finish(b, scales, {source, policy, {}, {}, {}, b.bound, b.direct, {}, {}, {}}, size,
                   stop);
 } catch (Code code) {
-    return std::unexpected(numeric::Failure(code, "J1 prescribed"));
+    return std::unexpected(numeric::Failure(code, "J1 retained"));
 } catch (const std::bad_alloc&) {
-    return std::unexpected(numeric::Failure(Code::ResourceExceeded, "J1 prescribed"));
+    return std::unexpected(numeric::Failure(Code::ResourceExceeded, "J1 retained"));
 } catch (...) {
-    return std::unexpected(numeric::Failure(Code::FactorizationFailed, "J1 prescribed"));
+    return std::unexpected(numeric::Failure(Code::FactorizationFailed, "J1 retained"));
 }
 } // namespace uvlas::coupled

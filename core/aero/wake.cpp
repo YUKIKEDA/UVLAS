@@ -144,17 +144,27 @@ WakeGrowth::start_prescribed(GrowthModel model, BoundFrame frame, PrescribedShee
                              std::stop_token stop) noexcept {
     return evaluate(nullptr, model, frame, positions, limits, stop, sheet);
 }
+numeric::Result<WakeGrowth::Owner>
+WakeGrowth::start_free(GrowthModel model, BoundFrame frame, std::uint64_t intervals,
+                       std::span<const MaterialPosition> positions, GrowthLimits limits,
+                       std::stop_token stop) noexcept {
+    if (!intervals)
+        return std::unexpected(numeric::Failure(Code::InvalidInput, "wake.free.intervals"));
+    return evaluate(nullptr, model, frame, positions, limits, stop, {}, intervals);
+}
 numeric::Result<WakeGrowth::Owner> WakeGrowth::trial(BoundFrame frame,
                                                      std::span<const MaterialPosition> positions,
                                                      GrowthLimits limits,
                                                      std::stop_token stop) const noexcept {
     const Prior prior{epoch_, bound_, front_, rows_, bands_, gamma_, converged_};
-    return evaluate(&prior, model_, frame, positions, limits, stop, sheet_);
+    return evaluate(&prior, model_, frame, positions, limits, stop, sheet_, free_intervals_);
 }
-numeric::Result<WakeGrowth::Owner>
-WakeGrowth::evaluate(const Prior* parent, GrowthModel model, BoundFrame frame,
-                     std::span<const MaterialPosition> positions, GrowthLimits limits,
-                     std::stop_token stop, std::optional<PrescribedSheet> sheet) noexcept try {
+numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const Prior* parent, GrowthModel model,
+                                                        BoundFrame frame,
+                                                        std::span<const MaterialPosition> positions,
+                                                        GrowthLimits limits, std::stop_token stop,
+                                                        std::optional<PrescribedSheet> sheet,
+                                                        std::uint64_t free_intervals) noexcept try {
     p1::check(stop);
     require(frame.bound && scalar(model.step).low.m > 0 && scalar(model.radius).low.m > 0 &&
             (model.transport == Transport::Free || model.transport == Transport::Prescribed));
@@ -174,7 +184,10 @@ WakeGrowth::evaluate(const Prior* parent, GrowthModel model, BoundFrame frame,
     }
     if (sheet)
         require(model.transport == Transport::Prescribed && sheet->intervals > 0);
-    const auto released = p1::checked_add(frame.epoch.value, sheet ? sheet->intervals : 0);
+    if (free_intervals)
+        require(!sheet && model.transport == Transport::Free);
+    const auto inherited = sheet ? sheet->intervals : free_intervals;
+    const auto released = p1::checked_add(frame.epoch.value, inherited);
     const Count count = p1::checked_product(n, released);
     require(count <= limits.material_points, Code::ResourceExceeded);
     require(count == positions.size());
@@ -191,6 +204,7 @@ WakeGrowth::evaluate(const Prior* parent, GrowthModel model, BoundFrame frame,
     out.epoch_ = frame.epoch;
     out.material_epoch_ = {released};
     out.sheet_ = sheet;
+    out.free_intervals_ = free_intervals;
     if (model.transport == Transport::Free) {
         out.usage_.reservation = take(plan_p1(top.facets().size(), p1::checked_product(2, strips),
                                               p1::checked_add(n, count)));
@@ -227,9 +241,11 @@ WakeGrowth::evaluate(const Prior* parent, GrowthModel model, BoundFrame frame,
     std::vector<SignedStrength> columns;
     if (parent) {
         out.birth_velocities_.reserve(n);
+        if (free_intervals && !parent->epoch_.value)
+            out.initial_velocities_.reserve(count - n);
 
         out.bands_ = parent->bands_;
-    } else if (sheet) {
+    } else if (inherited) {
         out.bands_.reserve(p1::checked_add(strips, m));
         for (Count i = 0; i < released; ++i) {
             p1::check(stop);
@@ -260,9 +276,11 @@ WakeGrowth::evaluate(const Prior* parent, GrowthModel model, BoundFrame frame,
                 continue;
             }
             const bool birth = i >= parent->rows_.size();
-            const bool restart = !birth && sheet && !parent->epoch_.value;
+            const bool restart = !birth && inherited && !parent->epoch_.value;
             if (!birth)
                 require(id == parent->rows_[i].id, Code::StaleGeneration);
+            if (restart && free_intervals)
+                out.initial_velocities_.push_back(parent->rows_[i].velocity);
             const Position& old =
                 birth ? parent->front_[i % n].position : parent->rows_[i].position;
             out.rows_.push_back(
@@ -356,8 +374,9 @@ WakeGrowth::evaluate(const Prior* parent, GrowthModel model, BoundFrame frame,
             row.residual = save(r, limits.history_width);
             out.converged_ &= within(r, limits.history_tolerance);
         } else {
-            const auto prior =
-                row.stencil == Stencil::Trapezoid ? v : unpack(out.birth_velocities_[i % n]);
+            const auto prior = row.stencil == Stencil::Trapezoid
+                                   ? (sheet ? v : unpack(out.initial_velocities_.at(i)))
+                                   : unpack(out.birth_velocities_[i % n]);
             const auto r = increment - (v + prior) * (h / Interval(2));
             row.residual = save(r, limits.birth_width);
             out.converged_ &= within(r, limits.birth_tolerance);
