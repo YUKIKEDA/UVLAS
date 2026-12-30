@@ -7,6 +7,11 @@ namespace uvlas::aero::detail {
 // already hold material rows. Their release numbers precede the t=0
 // trailing edge and do not count as accepted physical time steps.
 enum class Transport { Prescribed, Free };
+// Explicit closed window for a single equilibrium step. Its shifted trial
+// is not a new growing-wake parent or a resumable checkpoint.
+struct FixedAge {
+    std::uint64_t intervals;
+};
 struct GrowthModel {
     numeric::ModelId id;
     std::uint64_t input_revision;
@@ -85,8 +90,15 @@ public:
     [[nodiscard]] static numeric::Result<Owner>
     start_free(GrowthModel, BoundFrame, std::uint64_t intervals, std::span<const MaterialPosition>,
                GrowthLimits, std::stop_token = {}) noexcept;
+    // Synthetic, stationary BDF2 history for the fixed-window operator only.
+    // The input frame is at epoch zero. The parent uses epochs 0..R by age.
+    [[nodiscard]] static numeric::Result<Owner> steady_free(GrowthModel, BoundFrame, FixedAge,
+                                                            std::span<const MaterialPosition>,
+                                                            GrowthLimits,
+                                                            std::stop_token = {}) noexcept;
     [[nodiscard]] numeric::Result<Owner> trial(BoundFrame, std::span<const MaterialPosition>,
-                                               GrowthLimits, std::stop_token = {}) const noexcept;
+                                               GrowthLimits, std::stop_token = {},
+                                               std::optional<FixedAge> window = {}) const noexcept;
     WakeGrowth(const WakeGrowth&) = delete;
     WakeGrowth& operator=(const WakeGrowth&) = delete;
     const GrowthModel& model() const& noexcept {
@@ -132,6 +144,12 @@ public:
     P1Usage usage() const noexcept {
         return usage_;
     }
+    bool shifted_window() const noexcept {
+        return shifted_;
+    }
+    Position wind() const noexcept {
+        return wind_;
+    }
     bool transport_converged() const noexcept {
         return converged_;
     }
@@ -150,10 +168,10 @@ private:
         const std::vector<BoundStrength>& gamma_;
         bool converged_;
     };
-    static numeric::Result<Owner> evaluate(const Prior*, GrowthModel, BoundFrame,
-                                           std::span<const MaterialPosition>, GrowthLimits,
-                                           std::stop_token, std::optional<PrescribedSheet> = {},
-                                           std::uint64_t free_intervals = 0) noexcept;
+    static numeric::Result<Owner>
+    evaluate(const Prior*, GrowthModel, BoundFrame, std::span<const MaterialPosition>, GrowthLimits,
+             std::stop_token, std::optional<PrescribedSheet> = {}, std::optional<FixedAge> = {},
+             std::uint64_t free_intervals = 0, bool steady = false) noexcept;
     GrowthModel model_{};
     ReleaseEpoch epoch_{}, material_epoch_{};
     std::optional<PrescribedSheet> sheet_;
@@ -170,5 +188,6 @@ private:
     std::vector<BoundStrength> gamma_, prior_;
     P1Usage usage_{};
     bool converged_{true};
+    bool shifted_{}, steady_{};
 };
 } // namespace uvlas::aero::detail

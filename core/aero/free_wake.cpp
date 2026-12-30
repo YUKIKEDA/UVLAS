@@ -30,7 +30,8 @@ P1Cost reserve(const UnsteadyInput& x, const FreeWakeLimits& l) {
     const auto& top = x.bound->topology();
     const auto n = top.input().faces.size(), m = x.positions.size(),
                attached = top.attached().size();
-    const auto intervals = checked_add(x.parent->material_epoch().value, 1);
+    const auto intervals =
+        x.window ? x.window->intervals : checked_add(x.parent->material_epoch().value, 1);
     require(m == checked_product(attached, intervals) && n && m);
     require(m <= l.endpoint.growth.material_points && n <= l.endpoint.max_panels &&
                 m <= std::numeric_limits<Ord>::max() / 3,

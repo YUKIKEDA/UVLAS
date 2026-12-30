@@ -1,11 +1,13 @@
 #include "coupled/transient_newton.hpp"
 
 #include "coupled/pg_grid.hpp"
+#include "coupled/transient_history_detail.hpp"
 #include "structure/pg_chart_detail.hpp"
 #include "structure/pg_stiffness.hpp"
 
 #include <Eigen/SparseLU>
 
+#include <array>
 #include <cmath>
 #include <limits>
 
@@ -43,6 +45,7 @@ struct Problem {
     }
     Q factor;
     PgValues zero;
+    std::optional<aero::detail::FixedAge> window{};
     // Positions are free coordinates, whereas stored velocities are physical.
     void kinematics(State& y) const {
         const auto& columns = m.plate.trial.chart.data().free_columns;
@@ -54,7 +57,8 @@ struct Problem {
                 y.v[i][k] = (3 * y.r[i][k] - 4 * a.at(i)[k] + b.at(i)[k]) / (2 * m.plate.step);
         }
     }
-    TransientAction evaluate(const State& y, Plane high = {}, Plane low = {}) const {
+    TransientAction evaluate(const State& y, Plane high = {}, Plane low = {},
+                             const step_detail::MappedHistory* history = nullptr) const {
         check();
         if ((!high.empty() && high.size() != 3 * (y.r.size() + y.x.size())) ||
             (!low.empty() && low.size() != high.size()))
@@ -74,6 +78,10 @@ struct Problem {
             for (unsigned k = 0; k < 3; ++k) {
                 dr[i][k] = words(component());
                 dv[i][k] = factor * dr[i][k];
+                if (history)
+                    dv[i][k] += (-4 * history->plate.parent.position.at(i)[k] +
+                                 history->plate.earlier.position.at(i)[k]) /
+                                (2 * m.plate.step);
             }
         for (const auto& p : y.x)
             dx.push_back({p.id, {component(), component(), component()}});
@@ -86,7 +94,7 @@ struct Problem {
                                    seed.origin};
         const TransientDirection direction{seed.parent, y.key, {{id, dr}, {id, dv}, {id, zero}},
                                            dx,          {},    {}};
-        auto action = transient_action(m, value, direction, c.endpoint, stop);
+        auto action = step_detail::evaluate(m, value, direction, history, c.endpoint, stop, window);
         check();
         return take(std::move(action));
     }
@@ -358,5 +366,250 @@ numeric::Result<TransientStep> solve_transient(const TransientModel& m, const Tr
         return TransientStep{std::move(a), std::move(y.r), std::move(y.v), std::move(fractions),
                              products};
     });
+}
+
+namespace {
+namespace flow = aero::detail;
+void validate_history(const StepVariation& d, const TransientModel& m, Work& work) {
+    const auto& w = *d.owner->wake();
+    auto check = [&](const auto& values, const auto& base, auto identify) {
+        if (values.size() != base.size())
+            throw Code::InvalidInput;
+        for (std::size_t i = 0; i < base.size(); ++i) {
+            work.charge();
+            if (identify(values[i]) != identify(base[i]))
+                throw Code::StaleGeneration;
+        }
+    };
+    const auto face = [](const auto& t) { return t.face; };
+    check(d.circulation, w.circulation(), face);
+    check(d.prior, w.prior_circulation(), face);
+    check(d.initial, d.owner->initial(), face);
+    check(d.material, w.rows(), [](const auto& t) { return t.id; });
+    const auto bands = w.bands();
+    const auto te = w.geometry()->topology().trailing().size();
+    if (te > bands.size())
+        throw Code::InvalidInput;
+    check(d.released, bands.first(bands.size() - te),
+          [](const auto& t) { return std::pair{t.trailing, t.epoch}; });
+    const auto& chart = m.plate.trial.chart;
+    const auto& id = chart.data().id;
+    for (const auto* state : {&d.current, &d.earlier}) {
+        validate({state->id, state->position}, id, chart.data().free_columns.size(), work);
+        validate({state->id, state->velocity}, id, chart.equations().data().columns, work);
+    }
+}
+bool equal_position(const aero::Position& a, const aero::Position& b) {
+    return std::ranges::equal(a, b, [](auto x, auto y) { return x.hi == y.hi && x.lo == y.lo; });
+}
+// At a fixed point every stored physical state must recur at equal age.
+// Comparing residuals alone would also admit a converged travelling transient.
+void verify_fixed_point(const TransientAction& a, Work& work) {
+    const auto& parent = *a.parent;
+    const auto& child = *a.candidate;
+    const auto& w = *parent.wake();
+    const auto& v = *child.wake();
+    auto require = [](bool ok) {
+        if (!ok)
+            throw Failure(Code::NonlinearUnconverged, "j1.step.fixed_point");
+    };
+    for (const auto* state : {&parent.earlier(), &child.current()}) {
+        require(state->position == parent.current().position);
+        require(state->velocity == parent.current().velocity);
+    }
+    require(equal_position(w.wind(), v.wind()));
+    auto same = [&](auto x, auto y, auto eq) {
+        require(std::ranges::equal(x, y, [&](const auto& p, const auto& q) {
+            work.charge();
+            return eq(p, q);
+        }));
+    };
+    auto gamma = [](const auto& x, const auto& y) {
+        return x.face == y.face && words(x.gamma) == words(y.gamma);
+    };
+    same(w.circulation(), v.circulation(), gamma);
+    same(w.prior_circulation(), v.prior_circulation(), gamma);
+    same(w.bands(), v.bands(), [](const auto& x, const auto& y) {
+        return x.trailing == y.trailing && x.epoch.value + 1 == y.epoch.value &&
+               words(x.mu) == words(y.mu);
+    });
+    same(w.front(), v.front(), [](const auto& x, const auto& y) {
+        return x.id.point == y.id.point && equal_position(x.position, y.position);
+    });
+    same(w.rows(), v.rows(), [](const auto& x, const auto& y) {
+        return x.id.point == y.id.point && x.id.epoch.value + 1 == y.id.epoch.value &&
+               equal_position(x.position, y.position) && equal_position(x.parent, y.parent) &&
+               x.previous.has_value() == y.previous.has_value() &&
+               (!x.previous || equal_position(*x.previous, *y.previous));
+    });
+}
+// Shift the same material ID, never a neighbouring row. A new row's old
+// position is the old attached TE displacement, not a fabricated age slot.
+StepVariation shift(const StepVariation& d, const TransientAction& a, const numeric::Correction& z,
+                    std::span<const flow::Motion> bound, Work& work) {
+    const auto& wake = *a.candidate->wake();
+    StepVariation next{};
+    next.owner = a.candidate;
+    next.current = a.structure.derivative.endpoint;
+    next.earlier = d.current;
+    next.prior = d.circulation;
+    next.circulation.reserve(a.flow.rows.size());
+    next.released.reserve(d.owner->wake()->bands().size());
+    for (const auto& row : a.flow.rows)
+        next.circulation.push_back({row.equation.face, row.equation.circulation});
+    for (const auto& b : a.flow.bands)
+        if (b.epoch != wake.material_epoch())
+            next.released.push_back(b);
+    std::size_t index = 3 * next.current.position.size();
+    auto component = [&]() {
+        const auto i = index++;
+        return numeric::WordPair{z.value.at(i), z.low.at(i)};
+    };
+    // moving_wing numbers its bound grid consecutively in (chord, span) order.
+    auto attached = [&](aero::PointId point) {
+        if (point.value >= bound.size() || bound[point.value].point != point)
+            throw Code::StaleGeneration;
+        return bound[point.value].direction;
+    };
+    next.material.reserve(wake.rows().size());
+    for (const auto& row : wake.rows()) {
+        work.charge();
+        const auto old = [&] {
+            if (row.stencil == flow::Stencil::Birth)
+                return attached(row.id.point);
+            const auto offset = wake.shifted_window() ? wake.front().size() : 0;
+            const auto& prior = d.material.at(offset + next.material.size());
+            if (prior.id != row.id)
+                throw Code::StaleGeneration;
+            return prior.position;
+        }();
+        next.material.push_back({row.id, {component(), component(), component()}, old});
+    }
+    if (wake.shifted_window()) {
+        if (next.material.size() != d.material.size() || next.released.size() != d.released.size())
+            throw Code::StaleGeneration;
+        next.owner = d.owner;
+        next.current.time = d.current.time;
+        next.earlier.time = d.earlier.time;
+        for (std::size_t i = 0; i < next.material.size(); ++i)
+            next.material[i].id = d.material[i].id;
+        for (std::size_t i = 0; i < next.released.size(); ++i)
+            next.released[i].epoch = d.released[i].epoch;
+    }
+    return next;
+}
+numeric::Result<StepLinearization>
+apply_linearization(const TransientModel& m, const TransientInput& x, const StepVariation& d,
+                    const TransientControls& c, const std::stop_token& stop,
+                    numeric::ExecutionBudget* execution,
+                    std::optional<flow::FixedAge> window) noexcept {
+    return attempt([&] {
+        Work work{c.endpoint.plate.integration, stop};
+        work.charge();
+        if (execution)
+            (void)take(execution->inspect(stop));
+        if (!x.parent || x.parent != d.owner || !x.parent->matches_model(m) ||
+            x.key.trial <= x.parent->grid().key.trial)
+            throw Code::StaleGeneration;
+        if (!x.parent->wake()->transport_converged())
+            throw Code::NonlinearUnconverged;
+        work.check(m.plate.step);
+        work.check(x.time);
+        const auto& g = c.endpoint.flow.growth;
+        for (double t :
+             {c.force_tolerance, c.linear_fraction, g.birth_tolerance, g.history_tolerance})
+            if (!std::isfinite(t) || t <= 0)
+                throw Code::InvalidInput;
+        if (m.plate.step <= 0 || c.linear_fraction >= 1 ||
+            x.time != x.parent->current().time + m.plate.step)
+            throw Code::InvalidInput;
+        const auto& trial = m.plate.trial;
+        const auto& chart = trial.chart;
+        const auto n = chart.data().free_columns.size(),
+                   count = static_cast<std::size_t>(chart.equations().data().columns);
+        if (x.positions.size() > g.material_points ||
+            n > std::numeric_limits<std::size_t>::max() / 3 ||
+            x.positions.size() > std::numeric_limits<std::size_t>::max() / 3 - n)
+            throw Code::ResourceExceeded;
+        const auto& id = chart.data().id;
+        validate(x.structure.position, id, n, work);
+        validate(x.structure.velocity, id, n, work);
+        validate(x.structure.load, id, count, work);
+        validate_history(d, m, work);
+        if (window &&
+            (!window->intervals || window->intervals != x.parent->wake()->material_epoch().value ||
+             !equal_position(d.wind, {})))
+            throw Code::InvalidInput;
+        storage<PgTriple>(work, 6 * count + 3 * n, 3);
+        storage<Point>(work, x.positions.size());
+        storage<flow::PastMotion>(work, x.positions.size());
+        storage<std::array<flow::CirculationVariation, 2>>(work, d.circulation.size());
+        storage<flow::BandVariation>(work, x.parent->wake()->bands().size());
+        const auto key = x.parent->grid().key;
+        const auto& current = x.parent->current();
+        const auto q = take(chart.position({id, current.position}, c.endpoint.plate.chart, stop));
+        const auto dq = take(chart.tangent({id, d.current.position}, c.endpoint.plate.chart, stop));
+        const auto old =
+            take(moving_wing(trial.patch, x.parent->grid(), {key, q, current.velocity, {1}},
+                             {key, dq, d.current.velocity, {1}}, c.endpoint.mapping, stop));
+        storage<flow::Motion>(work, old.bound.size());
+        std::vector<flow::Motion> mapped;
+        mapped.reserve(old.bound.size());
+        for (const auto& node : old.bound)
+            mapped.push_back({node.point, node.location});
+        const step_detail::MappedHistory history{
+            {d.current, d.earlier},
+            {mapped, d.material, d.released, d.circulation, d.prior, d.wind},
+            d.initial};
+        const auto& s = x.structure;
+        const TransientSeed seed{x.parent,    x.key,  s.position, s.load,
+                                 x.positions, x.wind, x.origin};
+        const Problem problem{
+            m, seed, c, stop, execution, 3 / (2 * m.plate.step), PgValues(count), window};
+        State y{x.key,
+                {s.position.values.begin(), s.position.values.end()},
+                {},
+                {x.positions.begin(), x.positions.end()}};
+        problem.kinematics(y);
+        if (!std::ranges::equal(y.v, s.velocity.values))
+            throw Failure(Code::NonlinearUnconverged, "j1.step.kinematics");
+        const auto source = problem.evaluate(y, {}, {}, &history);
+        if (!source.candidate->wake()->transport_converged() || collect(source, c, false).merit > 1)
+            throw Failure(Code::NonlinearUnconverged, "j1.step.base");
+        if (window)
+            verify_fixed_point(source, work);
+        const auto rows = source.candidate->wake()->rows();
+        y.x.clear();
+        for (const auto& row : rows)
+            y.x.push_back({row.id, row.position});
+        const auto rhs = collect(source, c, true);
+        const Linear op(problem, y, rhs, rows);
+        const auto solution =
+            take(numeric::gmres(op, rhs.scales, c.linear_fraction / 2, c.linear, stop));
+        auto action = problem.evaluate(y, solution.value, solution.low, &history);
+        const auto residual = collect(action, c, true);
+        if (residual.merit > Q(c.linear_fraction) ||
+            std::ranges::any_of(action.structure.derivative.kinematic,
+                                [](const auto& row) { return row != PgTriple{}; }))
+            throw Failure(Code::LinearUnconverged, "j1.step.original");
+        auto next = shift(d, action, solution, mapped, work);
+        problem.check();
+        return StepLinearization{std::move(next), std::move(action), old.direction_error,
+                                 residual.merit, solution.actions};
+    });
+}
+} // namespace
+numeric::Result<StepLinearization>
+apply_step_linearization(const TransientModel& m, const TransientInput& x, const StepVariation& d,
+                         const TransientControls& c, const std::stop_token& stop,
+                         numeric::ExecutionBudget* execution) noexcept {
+    return apply_linearization(m, x, d, c, stop, execution, {});
+}
+numeric::Result<StepLinearization>
+apply_fixed_age_linearization(const TransientModel& m, const TransientInput& x,
+                              const StepVariation& d, aero::detail::FixedAge window,
+                              const TransientControls& c, const std::stop_token& stop,
+                              numeric::ExecutionBudget* execution) noexcept {
+    return apply_linearization(m, x, d, c, stop, execution, window);
 }
 } // namespace uvlas::coupled::j1

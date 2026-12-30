@@ -225,6 +225,7 @@ std::vector<BoundStrength> columns(Reader& in, const Topology& top, bool present
 
 struct WakeHistoryCodec {
     static void encode(Writer& out, const WakeGrowth& s, numeric::Generation generation) {
+        check(!s.shifted_ && !s.steady_, incompatible);
         const auto& model = s.model_;
         out.word(s.free_intervals_ ? free_magic : s.sheet_ ? sheet_magic : magic);
         out.word(generation.value);
@@ -384,7 +385,7 @@ struct WakeHistoryCodec {
         auto rebuilt =
             WakeGrowth::evaluate(epoch ? &history : nullptr, model,
                                  {bound, gamma, wind, key.epoch, model.id, model.input_revision},
-                                 proposal, limits, stop, sheet, free_intervals);
+                                 proposal, limits, stop, sheet, {}, free_intervals);
         if (!rebuilt) {
             const auto code = rebuilt.error().code;
             throw code == limit || code == Code::Cancelled || code == Code::Unsupported ? code

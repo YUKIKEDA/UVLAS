@@ -20,6 +20,7 @@ struct UnsteadyInput {
     std::uint64_t input_revision;
     Position wind, origin;
     double density;
+    std::optional<FixedAge> window{};
 };
 struct UnsteadyLimits {
     GrowthLimits growth;

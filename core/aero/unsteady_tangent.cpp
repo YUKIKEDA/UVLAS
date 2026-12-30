@@ -319,7 +319,8 @@ struct Action {
             if (r.stencil == Stencil::Trapezoid) {
                 // The inherited material is already detached. Evaluate the
                 // parent field at its old vertex, not at the parent TE.
-                const auto j = out.transport.size();
+                const auto offset = now.wake.shifted_window() ? parent.wake.front().size() : 0;
+                const auto j = offset + out.transport.size();
                 const auto prior_rows = parent.wake.rows();
                 require(j < prior_rows.size() && prior_rows[j].id == r.id, Code::StaleGeneration);
                 const auto old_v =

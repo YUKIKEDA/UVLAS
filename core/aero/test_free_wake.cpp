@@ -224,6 +224,23 @@ TEST_CASE("A free sheet retains its two clocks, trapezoids and replay velocities
     REQUIRE(live);
     REQUIRE(resumed);
     REQUIRE(*live == *resumed);
+    // Repeat with a closed tail. All retained initial particles use
+    // their own old velocity, even after dropping epoch zero.
+    auto closed = grid.input(start, 0, std::array{0.}, 0.);
+    closed.window = FixedAge{2};
+    std::erase_if(grid.seed, [](const auto& r) { return !r.id.epoch.value; });
+    closed.positions = grid.seed;
+    auto cap = policy;
+    cap.endpoint.growth.material_points = 4;
+    const auto shifted = solve_free_wake(closed, cap);
+    REQUIRE(shifted);
+    const auto& w = *shifted->endpoint.candidate;
+    REQUIRE(w.rows().size() == 4);
+    REQUIRE(w.rows()[0].id.epoch.value == 1);
+    REQUIRE(w.rows()[0].stencil == Stencil::Trapezoid);
+    REQUIRE(w.rows()[2].stencil == Stencil::Birth);
+    REQUIRE(w.transport_converged());
+    REQUIRE_FALSE(save_wake_history(w, {11}, caps));
     REQUIRE(start->rows().size() == 4);
 }
 TEST_CASE("Free wake solves interacting wings from unordered displaced tips",

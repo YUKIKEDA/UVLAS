@@ -53,6 +53,34 @@ TEST_CASE("Inherited signed strengths stay attached to their material rows",
     auto bytes = save_block(*first);
     REQUIRE(save_block(*value(
                 restore_wake_history({model(), {1}, {42}}, b.bound, bytes, history_cap))) == bytes);
+    // A seeded sheet predates physical time zero. Its age window is the
+    // material count, not the accepted step count. Retiring one row keeps
+    // the signed traces of both wings at their actual release epochs.
+    Frame c(2, true);
+    auto kept = old;
+    for (auto& node : kept) {
+        ++node.id.epoch.value;
+        node.position[0].hi += 1;
+    }
+    for (const auto& node : first->front()) {
+        auto position = node.position;
+        position[0].hi += 1;
+        kept.push_back({{node.id.point, first->material_epoch()}, position});
+    }
+    REQUIRE_FALSE(first->trial(c.input(), kept, budget, {}, FixedAge{1}));
+    const auto next = value(first->trial(c.input(), kept, budget, {}, FixedAge{2}));
+    REQUIRE(next->epoch().value == 2);
+    REQUIRE(next->material_epoch().value == 3);
+    REQUIRE(next->transport_converged());
+    REQUIRE(next->bands().size() == 12);
+    for (Ord i = 0; i < 12; ++i) {
+        const auto& band = next->bands()[i];
+        const auto edge = i % 4;
+        const auto wing = edge / 2;
+        REQUIRE(band.epoch.value == 1 + i / 4);
+        REQUIRE(band.mu.hi == (wing ? -1. : 1.) * strength(i / 4, wing, edge % 2));
+    }
+    REQUIRE(save_block(*first) == bytes);
     proposal1[0].position[0].hi += .125;
     REQUIRE_FALSE(value(restored->trial(b.input(), proposal1, budget))->transport_converged());
 }
