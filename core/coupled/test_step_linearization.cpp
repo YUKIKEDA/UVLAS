@@ -515,6 +515,93 @@ void check_history_bounds(const j1::HistoryProduct& product, std::size_t columns
     REQUIRE_FALSE(qualified);
     REQUIRE(qualified.error().code == Code::PrecisionUnresolved);
 }
+void check_history_equations(const j1::HistoryProduct& product, const j1::TransientModel& model,
+                             const j1::TransientControls& c) {
+    using Kind = j1::HistoryEquation;
+    const auto& step = product.step;
+    const auto& a = step.action;
+    auto row_cap = c.endpoint.plate.integration;
+    row_cap.rows = 445;
+    const auto rows = take(j1::history_residuals(model, step, row_cap));
+    REQUIRE(rows.size() == 445);
+    const auto& free = model.plate.trial.chart.data().free_columns;
+    REQUIRE(free.size() == 72);
+    const auto& balance = a.structure.derivative.balance;
+    const auto& g = c.endpoint.flow.growth;
+    Q scaled{};
+    const auto score = [&](const j1::HistoryResidual& row, double scale) {
+        scaled = std::max(scaled, Q((abs(row.center) + row.radius) / Q(scale)));
+    };
+    // Compare with the original two words and signed exponents, without
+    // first adding in binary64 or using the implementation's decoder.
+    const auto enclosure = [](const j1::HistoryResidual& row, const P1Enclosure& e) {
+        Q unit = 1;
+        for (int i = 0; i < e.exponent; ++i)
+            unit *= 2;
+        for (int i = 0; i > e.exponent; --i)
+            unit /= 2;
+        REQUIRE(row.center == unit * (Q(e.center.hi) + Q(e.center.lo)));
+        REQUIRE(row.radius == unit * Q(e.radius));
+    };
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        CAPTURE(i);
+        const auto& r = rows[i];
+        REQUIRE_FALSE(product.component_error.at(r.output).has_value());
+        if (i < 216) {
+            REQUIRE(r.equation == Kind::BalanceN);
+            REQUIRE(r.output == i);
+            const auto col = free[i / 3];
+            REQUIRE(r.center == balance.original[col][i % 3] - balance.support[col][i % 3]);
+            REQUIRE(r.radius == a.derivative_width[i / 3][i % 3]);
+            score(r, c.force_tolerance);
+        } else if (i < 432) {
+            REQUIRE(r.output == i);
+            REQUIRE(r.equation == Kind::KinematicSpeed);
+            REQUIRE(r.center == 0);
+            REQUIRE(r.radius == 0);
+        } else if (i == 432) {
+            REQUIRE(r.output == 864);
+            REQUIRE(r.equation == Kind::NormalSpeed);
+            enclosure(r, a.flow.rows.front().equation.residual);
+            REQUIRE(abs(r.center) + r.radius <= Q(1e-11) * Q(c.endpoint.tangent_residual_scale));
+        } else {
+            const auto point = (i - 433) / 3, axis = (i - 433) % 3;
+            REQUIRE(r.output == 866 + 6 * point + axis);
+            REQUIRE(r.equation == (point < 2 ? Kind::Bdf2Speed : Kind::BirthDistance));
+            enclosure(r, a.flow.transport[point].residual[axis]);
+            score(r, point < 2 ? g.history_tolerance : g.birth_tolerance);
+        }
+    }
+    REQUIRE(scaled == step.maximum_scaled);
+    REQUIRE_FALSE(product.require_complete());
+    const auto reject = [](const auto& result, Code code) {
+        REQUIRE_FALSE(result);
+        REQUIRE(result.error().code == code);
+    };
+    for (const auto limit : {&PgTraceLimits::rows, &PgTraceLimits::integer_bits,
+                             &PgTraceLimits::actions, &PgTraceLimits::bytes}) {
+        auto small = row_cap;
+        small.*limit = limit == &PgTraceLimits::rows ? 444 : 1;
+        reject(j1::history_residuals(model, step, small), Code::ResourceExceeded);
+    }
+    std::stop_source cancel;
+    cancel.request_stop();
+    reject(j1::history_residuals(model, step, row_cap, cancel.get_token()), Code::Cancelled);
+    auto altered = step;
+    auto& equation = altered.action.flow.rows.front().equation;
+    ++equation.face.value;
+    reject(j1::history_residuals(model, altered, row_cap), Code::StaleGeneration);
+    --equation.face.value;
+    auto& transport = altered.action.flow.transport;
+    std::swap(transport[0], transport[1]);
+    reject(j1::history_residuals(model, altered, row_cap), Code::StaleGeneration);
+    std::swap(transport[0], transport[1]);
+    equation.residual = {{1., 0x1p-80}, 0x1p-88, -12};
+    const auto mutated = take(j1::history_residuals(model, altered, row_cap));
+    enclosure(mutated[432], equation.residual);
+    equation.residual.radius = -1;
+    reject(j1::history_residuals(model, altered, row_cap), Code::PrecisionUnresolved);
+}
 TEST_CASE("A loaded free age equilibrium holds its closed material window for one J1 step",
           "[J1-D04][J1-D05][UW-D04]") {
     loaded_window([](auto& t, const auto& model, const auto& parent, const auto& x, const auto& c,
@@ -545,6 +632,7 @@ TEST_CASE("A loaded free age equilibrium holds its closed material window for on
         const auto& product = mapped.physical;
         REQUIRE(product.values.size() == 892);
         check_history_bounds(product, t.r.size());
+        check_history_equations(product, model, c);
         REQUIRE(mapped.input_gap == 0);
         REQUIRE(mapped.output_gap <= width);
         REQUIRE(mapped.values.size() == input.size());
@@ -762,6 +850,7 @@ TEST_CASE("Fixed age retires a complete strip and shifts material history by bir
     active.back() = {0x1p-20, 0x1p-87};
     const auto advanced = take(product(active));
     check_history_bounds(advanced, t.r.size());
+    check_history_equations(advanced, t.model, c);
     CAPTURE(advanced.step.parent_mapping_error.metres);
     REQUIRE(advanced.step.parent_mapping_error.metres > 0);
     const auto exact = [](W word) -> Q { return Q(word.hi) + Q(word.lo); };
