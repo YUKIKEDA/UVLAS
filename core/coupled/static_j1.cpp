@@ -264,7 +264,8 @@ numeric::Result<FreeAction> linearize_free(const structure::shell::PlateTrial& t
 numeric::Result<State> detail::projected_trial(const shell::PlateTrial& trial, PgChartInput free,
                                                const shell::PlateStiffness& full, PgTraceId id,
                                                const Conditions& a, const NewtonLimits& budget,
-                                               const std::stop_token& stop) noexcept try {
+                                               const std::stop_token& stop, WakeTrial wake) noexcept
+    try {
     const auto& limits = budget.tangent.value;
     Work work{limits.actions, stop};
     State out{};
@@ -281,7 +282,15 @@ numeric::Result<State> detail::projected_trial(const shell::PlateTrial& trial, P
     // Newton action. No differencing or binary64 load projection.
     const PgValues zero(out.position.size());
     Variations v{zero, {}, {}, {}};
-    auto prepared = discretize(trial.patch, out.position, a, limits, work, &v);
+    std::vector<AgePoint> fixed_wake;
+    if (wake) {
+        if (wake->size() > limits.bytes / sizeof(AgePoint))
+            throw Failure(Code::ResourceExceeded, "j1.wake");
+        fixed_wake.reserve(wake->size());
+        for (const auto& x : *wake)
+            fixed_wake.push_back({x.id, {}});
+    }
+    auto prepared = discretize(trial.patch, out.position, a, limits, work, &v, wake, fixed_wake);
     out.conversion = prepared.error;
     const aero::detail::WingInput input{
         prepared.contact, prepared.kinematics, prepared.stations, {}, a.wind,
@@ -333,18 +342,20 @@ numeric::Result<State> detail::projected_trial(const shell::PlateTrial& trial, P
 } catch (...) {
     return std::unexpected(Failure(Code::PrecisionUnresolved, "j1.project.arithmetic"));
 }
-numeric::Result<Balance> detail::aerodynamic_action(const structure::shell::PlateTrial& trial,
-                                                    const structure::PgValues& position,
-                                                    structure::PgChartInput increment,
-                                                    const Conditions& a,
-                                                    const TangentLimits& budget,
-                                                    const std::stop_token& stop) noexcept try {
+numeric::Result<Balance>
+detail::aerodynamic_action(const structure::shell::PlateTrial& trial,
+                           const structure::PgValues& position, structure::PgChartInput increment,
+                           const Conditions& a, const TangentLimits& budget,
+                           const std::stop_token& stop, WakeTrial wake,
+                           std::span<const AgePoint> change, AgeBalance* age) noexcept try {
     Work work{budget.value.actions, stop};
     auto dq = take(trial.chart.tangent(increment, budget.value.plate.chart, stop));
     Variations v{dq, {}, {}, {}};
     transfer::Widths conversion{};
     auto response = wing_derivative(trial, position, a, budget, work, v,
-                                    aero::detail::EliminateCirculation{}, conversion);
+                                    aero::detail::EliminateCirculation{}, conversion, wake, change);
+    if (age)
+        *age = take(detail::age_action(response.value, a, budget, v.points, response.rows, stop));
     Balance out{};
     reduce(out, PgValues(dq.size()), response.generalized, trial.chart, budget.value.plate.chart,
            work);

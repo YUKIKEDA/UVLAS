@@ -426,4 +426,55 @@ TEST_CASE("Free wake action moves sources, probes, plate and shed circulation to
     change.pop_back();
     REQUIRE_FALSE(action());
 }
+TEST_CASE("Monolithic steady solve updates the plate and all free ages", "[J1-D02][J1-D04]") {
+    const auto p = make_plate(Q(1, 8));
+    auto trial = p.trial();
+    trial.material.young = 10000000;
+    const auto seed = p.free(p.reference);
+    const PgChartInput input{p.chart.data().id, seed};
+    auto a = conditions(0);
+    a.intervals = 2;
+    auto cfg = settings();
+    const auto base = take(j1::evaluate(trial, input, a, limits));
+    const auto points = base.wing.mapping->topology().input().points;
+    std::vector<j1::AgePoint> wake;
+    for (std::size_t i = 6; i < points.size(); ++i)
+        wake.push_back({{i}, points[i].current});
+    const Q velocity_limit(8, 10000000000LL);
+    const j1::TransportCriteria scales{{8, 8, 8}, {velocity_limit, velocity_limit, velocity_limit}};
+    auto loose = scales;
+    loose.tolerance[2] *= 2;
+    REQUIRE_FALSE(j1::solve_free(trial, input, a, wake, loose, cfg));
+    auto run = [&] { return j1::solve_free(trial, input, a, wake, scales, cfg); };
+    REQUIRE_FALSE(j1::solve_free(trial, input, a, wake, {}, cfg));
+    const auto flat = take(run());
+    REQUIRE(flat.branch.history.size() == 1);
+    std::stop_source cancel;
+    cancel.request_stop();
+    const auto stopped = j1::solve_free(trial, input, a, wake, scales, cfg, cancel.get_token());
+    REQUIRE_FALSE(stopped);
+    REQUIRE(stopped.error().code == uvlas::numeric::Code::Cancelled);
+    for (int angle : {1, -1}) {
+        a.wind = conditions(angle).wind;
+        const auto loaded = take(run());
+        REQUIRE(loaded.branch.history.size() > 1);
+        REQUIRE(loaded.branch.free != seed);
+        REQUIRE(loaded.wake[1].current[2].hi != 0);
+        REQUIRE(loaded.wake[4].current[2].hi != 0);
+        REQUIRE(wake[4].current[2].hi == 0);
+        REQUIRE(loaded.branch.history.back().fraction == 1);
+        REQUIRE(loaded.branch.history.back().change <= cfg.correction_relative);
+        const auto actual = take(
+            j1::evaluate_free(trial, {input.id, loaded.branch.free}, a, loaded.wake, cfg.tangent));
+        REQUIRE(actual.age.residual == loaded.transport.residual);
+        for (std::size_t i = 0; i < actual.age.residual.size(); ++i)
+            for (unsigned k = 0; k < 3; ++k)
+                REQUIRE(abs(actual.age.residual[i][k]) + actual.age.width[i][k] <=
+                        scales.tolerance[k]);
+        for (const auto& row : actual.value.dual.free_force)
+            for (const auto& r : row)
+                REQUIRE(abs(r) < Q(1, 1000000000));
+    }
+    REQUIRE(seed == p.free(p.reference));
+}
 } // namespace
