@@ -1,0 +1,94 @@
+[
+  {
+    "id": "G5-spar-curved-rd-geometry.py",
+    "sha256": "d3608cac434979e3faf6c12dae8ba19ab96221ef158eb3b3575ef71011156351"
+  },
+  {
+    "id": "G5-spar-curved-rd-motion.py",
+    "sha256": "0bb51f167b91ece9a18c607744f3021fd482b3ff789fc01b5c5f29c3dff303cd"
+  },
+  {
+    "id": "G5-spar-curved-rd-mechanics.py",
+    "sha256": "80d0fb62ff26db347b3f269cdf167f2b7e1e1df8a81f36278979db1bf93990c4"
+  },
+  {
+    "id": "G5-spar-global-rd-variational.py",
+    "sha256": "7a753766c6141ce0919860cef60fcdbcbe399e2687d26c54fd4064f851065281"
+  },
+  {
+    "id": "G5-spar-global-rd-width.py",
+    "sha256": "f27b0cf94ad7d42ad65c6d13d8bb3a4fe9255448bf362cf4f8367da1c486468d"
+  },
+  {
+    "id": "G5-spar-global-rd-span.py",
+    "sha256": "13290e75eb305e7cd47bfccf3a7334ca8d09d77198fd3d227a4609c3e6b28752"
+  },
+  {
+    "id": "G5-spar-bay-rd-solve.py",
+    "sha256": "870969eef126ac0d89d27aeafe84ef7522642793ca7daad691f41d41007495d5"
+  },
+  {
+    "id": "G5-spar-bay-rd-jets.py",
+    "sha256": "2b23afb351d303603718c23bf65231d9193ab6be32b4c0d33779a91d9dce1dea"
+  },
+  {
+    "id": "G5-spar-bay-rd-elastic.py",
+    "sha256": "33f6a5c68674fdd6991b75c4b98eb1b2cc06e93fa2997b327b459e5929fc33b8"
+  },
+  {
+    "id": "G5-spar-bay-rd-reference.json",
+    "sha256": "45a9bf9c19dd8bb626a80bf69d7060e70d04d7873c3fc29d9cab0737af13d3e8"
+  },
+  {
+    "id": "G5-spar-bay-rd-result.json",
+    "sha256": "5f02712ed950154871660ef59d5c2db13db4f7e6a700be7340c4d3954c17f5c1"
+  },
+  {
+    "id": "G5-spar-bond-width-rd-trial.py",
+    "sha256": "d44ebe5a587425c534b7c3025e7b38b2750a8d99c28fc4c61ea6034fadbab3ed"
+  },
+  {
+    "id": "G5-spar-bond-width-rd-result.json",
+    "sha256": "7e71b25ed0b114898252feb5629826a8774fe17f6e7d19475e484dd306b10289"
+  },
+  {
+    "id": "G5-spar-overlap-rd-bounds.json",
+    "sha256": "6a3d159e632c24607045906e3a091eac9d91fb75e1d44bd0687b53183ab0f746"
+  },
+  {
+    "id": "G5-spar-reference-rd-compare.py",
+    "sha256": "d86dc5fdb5deffeab8dfe2133ef6b747c0ff66fd95cc4dc127060bb01cb9d301"
+  },
+  {
+    "id": "G5-spar-inplane-rd-audit.json",
+    "sha256": "a24c98937f1863f5c1517846e50ef8afeb7c8167d712dcdaf7faf66066a5d9a1"
+  },
+  {
+    "id": "G5-spar-inplane-rd-audit.py",
+    "sha256": "2f6584ea050a60c2daf6abe372ebdca6c1dd2779746095a8c35d78f3febf638e"
+  },
+  {
+    "id": "G5-spar-inplane-rd-protocol.md",
+    "sha256": "65c827018af50aa19efd9e4fc9924284c32aacc2f55ab70afba6756745060417"
+  },
+  {
+    "id": "G5-spar-inplane-rd-result.json",
+    "sha256": "303de5dad54630a23aa4a1fff83fd00181c5064bb28added347626a4035a44fd"
+  },
+  {
+    "id": "G5-spar-inplane-rd-split.py",
+    "sha256": "c82f88cfb054dacdb02e6d5426888200914d454735abd8344fccf715ab0fc1a0"
+  },
+  {
+    "id": "G5-spar-inplane-rd-storage.json",
+    "sha256": "e5a69071cc7b3d2abbc0ec818c41dbb8bde429967d2103850a5bf6b8fc4b0428"
+  },
+  {
+    "id": "G5-spar-inplane-rd-storage.py",
+    "sha256": "60833b128292988bcba511978dc2383809c0dfafe5d1c77f061a98f82123c0f8"
+  },
+  {
+    "id": "G5-spar-inplane-rd-study.py",
+    "sha256": "0ea98f51b48447bf1063260fe04cd65b8c8a0b62ffc1c3abbb1832369895a800"
+  }
+]

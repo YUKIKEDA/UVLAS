@@ -1,0 +1,14 @@
+{
+  "auxiliary": 37584,
+  "wing": [
+    49167,
+    50892
+  ],
+  "one_dense_gib": [
+    18.010988004505634,
+    19.296971440315247
+  ],
+  "auxiliary_pairs_upper": 13980960,
+  "auxiliary_values_upper_mib": 106.666259765625,
+  "auxiliary_patches": 192
+}
