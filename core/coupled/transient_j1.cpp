@@ -1,7 +1,9 @@
 #include "coupled/transient_j1.hpp"
 
 #include "coupled/force_assembly.hpp"
+#include "coupled/inherited_flow.hpp"
 #include "coupled/material_parent.hpp"
+#include "coupled/steady_parent.hpp"
 #include "coupled/transient_history_detail.hpp"
 #include "structure/pg_chart_detail.hpp"
 
@@ -146,6 +148,120 @@ initial::material_parent(const TransientModel& model, flow::WakeGrowth::Owner wa
                                          state.auxiliary, rates, work);
         FrameBuilder::verify_model(model, *parent);
         return parent;
+    });
+}
+numeric::Result<Owner> steady_free_parent(const TransientModel& model, const FreeEquilibrium& eq,
+                                          const NewtonLimits& options,
+                                          const TransientLimits& limits,
+                                          const std::stop_token& stop,
+                                          numeric::ExecutionBudget* execution) noexcept {
+    const auto& steady = options.tangent.value;
+    return attempt([&] {
+        Work work{limits.plate.integration, stop};
+        work.charge();
+        check_model(model, limits, work);
+        if (execution)
+            (void)take(execution->inspect(stop));
+        const auto& a = eq.branch.conditions;
+        const auto& trial = model.plate.trial;
+        const auto& grid = model.grid;
+        const auto& growth = model.growth;
+        if (growth.transport != flow::Transport::Free)
+            throw Code::InvalidInput;
+        if (!same(grid.key, a.key) || grid.chordwise != a.chordwise ||
+            grid.spanwise != a.spanwise || model.air_density != a.density ||
+            model.plate.step != a.step || exact(growth.radius) != exact(a.core_radius))
+            throw Code::StaleGeneration;
+        if (eq.wake.size() > limits.flow.growth.material_points)
+            throw Code::ResourceExceeded;
+        const auto inc = std::array{take(initial_increment(
+            trial.patch, PgPolynomialField{}, PgPolynomialField{}, steady.plate.chart, stop))};
+        const auto seed =
+            take(inherit_free_material(trial, eq, grid.key.trial, inc, {}, steady, stop));
+        const auto& state = seed.state;
+        for (unsigned i = 0; i < 2; ++i) {
+            storage<PgTriple>(work, state.free_position.size(), 3);
+            storage<PgTriple>(work, state.velocity.size(), 3);
+        }
+        const auto wing = take(
+            moving_wing(trial.patch, grid, {grid.key, state.position, state.velocity, {1}},
+                        {grid.key, state.velocity, state.velocity, {1}}, limits.mapping, stop));
+        const auto attached = wing.value.contact->topology().attached();
+        const auto width = attached.size();
+        if (width != static_cast<std::uint64_t>(a.spanwise) + 1 ||
+            eq.wake.size() != width * a.intervals)
+            throw Code::StaleGeneration;
+        storage<flow::BoundStrength>(work, seed.flow.rows.size());
+        std::vector<flow::BoundStrength> gamma;
+        gamma.reserve(seed.flow.rows.size());
+        for (const auto& row : seed.flow.rows) {
+            work.charge();
+            gamma.push_back({row.station.face, {row.circulation, 0}});
+        }
+        storage<flow::MaterialPosition>(work, eq.wake.size());
+        std::vector<flow::MaterialPosition> positions;
+        positions.reserve(eq.wake.size());
+        for (std::size_t epoch = 0; epoch < a.intervals; ++epoch)
+            for (std::size_t j = 0; j < width; ++j) {
+                work.charge();
+                const auto& p = eq.wake[(a.intervals - 1 - epoch) * width + j];
+                positions.push_back({{attached[j].point, {epoch}}, p.current});
+            }
+        // Static closure and endpoint condensation sum the same columns
+        // in different orders. Repeat the original endpoint solve on the
+        // unchanged geometry until the stored strengths recur exactly.
+        storage<flow::MaterialPosition>(work, positions.size());
+        auto next = positions;
+        for (auto& p : next)
+            ++p.id.epoch.value;
+        flow::WakeGrowth::Owner wake;
+        for (unsigned step = 0;; ++step) {
+            if (execution)
+                (void)take(execution->inspect(stop));
+            wake = take(flow::WakeGrowth::steady_free(
+                growth, {wing.value.contact, gamma, a.wind, {0}, growth.id, growth.input_revision},
+                {a.intervals}, positions, limits.flow.growth, stop));
+            if (!wake->transport_converged())
+                throw Failure(Code::NonlinearUnconverged, "j1.steady.transport");
+            const auto action = take(flow::solve_unsteady({wake,
+                                                           wing.value.contact,
+                                                           wing.value.kinematics,
+                                                           wing.value.stations,
+                                                           next,
+                                                           {},
+                                                           {wake->epoch().value + 1},
+                                                           growth.id,
+                                                           growth.input_revision,
+                                                           a.wind,
+                                                           a.origin,
+                                                           model.air_density,
+                                                           flow::FixedAge{a.intervals}},
+                                                          limits.flow, stop));
+            const auto updated = action.candidate->circulation();
+            if (std::ranges::equal(gamma, updated, [&](const auto& x, const auto& y) {
+                    work.charge();
+                    return x.face == y.face && exact(x.gamma) == exact(y.gamma);
+                }))
+                break;
+            if (step >= options.iterations)
+                throw Failure(Code::NonlinearUnconverged, "j1.steady.circulation");
+            if (execution) {
+                const auto started = execution->begin_iteration(stop);
+                if (!started)
+                    throw started.error();
+            }
+            gamma.assign(updated.begin(), updated.end());
+        }
+        const Rational time = a.intervals * a.step;
+        work.check(time);
+        PlateHistory current{state.chart, time, state.free_position, state.velocity,
+                             PlateOrigin::Physical};
+        PlateHistory earlier = current;
+        earlier.time -= a.step;
+        if (execution)
+            (void)take(execution->inspect(stop));
+        return FrameBuilder::make(model, grid.key, std::move(wake), std::move(current),
+                                  std::move(earlier), {}, work);
     });
 }
 numeric::Result<Owner> start_transient(const TransientModel& model, InitialFrame initial,

@@ -90,6 +90,12 @@ public:
     [[nodiscard]] static numeric::Result<Owner>
     start_free(GrowthModel, BoundFrame, std::uint64_t intervals, std::span<const MaterialPosition>,
                GrowthLimits, std::stop_token = {}) noexcept;
+    // Synthetic, stationary BDF2 history for the fixed-window operator only.
+    // The input frame is at epoch zero. The parent uses epochs 0..R by age.
+    [[nodiscard]] static numeric::Result<Owner> steady_free(GrowthModel, BoundFrame, FixedAge,
+                                                            std::span<const MaterialPosition>,
+                                                            GrowthLimits,
+                                                            std::stop_token = {}) noexcept;
     [[nodiscard]] numeric::Result<Owner> trial(BoundFrame, std::span<const MaterialPosition>,
                                                GrowthLimits, std::stop_token = {},
                                                std::optional<FixedAge> window = {}) const noexcept;
@@ -162,11 +168,10 @@ private:
         const std::vector<BoundStrength>& gamma_;
         bool converged_;
     };
-    static numeric::Result<Owner> evaluate(const Prior*, GrowthModel, BoundFrame,
-                                           std::span<const MaterialPosition>, GrowthLimits,
-                                           std::stop_token, std::optional<PrescribedSheet> = {},
-                                           std::optional<FixedAge> = {},
-                                           std::uint64_t free_intervals = 0) noexcept;
+    static numeric::Result<Owner>
+    evaluate(const Prior*, GrowthModel, BoundFrame, std::span<const MaterialPosition>, GrowthLimits,
+             std::stop_token, std::optional<PrescribedSheet> = {}, std::optional<FixedAge> = {},
+             std::uint64_t free_intervals = 0, bool steady = false) noexcept;
     GrowthModel model_{};
     ReleaseEpoch epoch_{}, material_epoch_{};
     std::optional<PrescribedSheet> sheet_;
@@ -183,6 +188,6 @@ private:
     std::vector<BoundStrength> gamma_, prior_;
     P1Usage usage_{};
     bool converged_{true};
-    bool shifted_{};
+    bool shifted_{}, steady_{};
 };
 } // namespace uvlas::aero::detail

@@ -153,10 +153,18 @@ WakeGrowth::start_free(GrowthModel model, BoundFrame frame, std::uint64_t interv
     return evaluate(nullptr, model, frame, positions, limits, stop, {}, {}, intervals);
 }
 numeric::Result<WakeGrowth::Owner>
+WakeGrowth::steady_free(GrowthModel model, BoundFrame frame, FixedAge window,
+                        std::span<const MaterialPosition> positions, GrowthLimits limits,
+                        std::stop_token stop) noexcept {
+    if (!window.intervals)
+        return std::unexpected(numeric::Failure(Code::InvalidInput, "wake.steady.intervals"));
+    return evaluate(nullptr, model, frame, positions, limits, stop, {}, {}, window.intervals, true);
+}
+numeric::Result<WakeGrowth::Owner>
 WakeGrowth::trial(BoundFrame frame, std::span<const MaterialPosition> positions,
                   GrowthLimits limits, std::stop_token stop,
                   std::optional<FixedAge> window) const noexcept {
-    if (shifted_)
+    if (shifted_ || (steady_ && !window))
         return std::unexpected(numeric::Failure(Code::InvalidInput, "wake.shifted_parent"));
     const Prior prior{epoch_, bound_, front_, rows_, bands_, gamma_, converged_};
     return evaluate(&prior, model_, frame, positions, limits, stop, sheet_, window,
@@ -166,7 +174,8 @@ numeric::Result<WakeGrowth::Owner>
 WakeGrowth::evaluate(const Prior* parent, GrowthModel model, BoundFrame frame,
                      std::span<const MaterialPosition> positions, GrowthLimits limits,
                      std::stop_token stop, std::optional<PrescribedSheet> sheet,
-                     std::optional<FixedAge> window, std::uint64_t free_intervals) noexcept try {
+                     std::optional<FixedAge> window, std::uint64_t free_intervals,
+                     bool steady) noexcept try {
     p1::check(stop);
     require(frame.bound && scalar(model.step).low.m > 0 && scalar(model.radius).low.m > 0 &&
             (model.transport == Transport::Free || model.transport == Transport::Prescribed));
@@ -368,6 +377,31 @@ WakeGrowth::evaluate(const Prior* parent, GrowthModel model, BoundFrame frame,
         for (Ord i = 0; i < n; ++i)
             out.birth_velocities_.push_back(sheet ? out.front_[i].velocity
                                                   : parent->front_[i].velocity);
+    }
+    if (steady) {
+        // No physical time integration took place. At age r the same particle
+        // was at age r-1 one step ago, and age r-2 two steps ago. The birth
+        // row uses the actual fluid velocity at the prior TE.
+        out.steady_ = true;
+        out.epoch_ = out.material_epoch_;
+        out.free_intervals_ = 0;
+        out.prior_ = out.gamma_;
+        out.birth_velocities_.reserve(n);
+        for (const auto& node : out.front_)
+            out.birth_velocities_.push_back(node.velocity);
+        for (Ord i = 0; i < count; ++i) {
+            p1::check(stop);
+            auto& row = out.rows_[i];
+            const auto& te = out.front_[i % n].position;
+            if (i >= count - n) {
+                row.parent = te;
+                row.stencil = Stencil::Birth;
+            } else {
+                row.parent = out.rows_[i + n].position;
+                row.previous = i + n >= count - n ? te : out.rows_[i + 2 * n].position;
+                row.stencil = Stencil::Bdf2;
+            }
+        }
     }
     const auto h = scalar(model.step);
     for (Ord i = 0; i < out.rows_.size(); ++i) {

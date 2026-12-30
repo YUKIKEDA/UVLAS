@@ -225,7 +225,7 @@ std::vector<BoundStrength> columns(Reader& in, const Topology& top, bool present
 
 struct WakeHistoryCodec {
     static void encode(Writer& out, const WakeGrowth& s, numeric::Generation generation) {
-        check(!s.shifted_, incompatible);
+        check(!s.shifted_ && !s.steady_, incompatible);
         const auto& model = s.model_;
         out.word(s.free_intervals_ ? free_magic : s.sheet_ ? sheet_magic : magic);
         out.word(generation.value);

@@ -1,6 +1,7 @@
 #include "aero/wake_history.hpp"
 #include "coupled/advance_j1.hpp"
 #include "coupled/initial_j1.hpp"
+#include "coupled/steady_parent.hpp"
 #include "coupled/test_recovery_trial.hpp"
 
 #include <catch2/generators/catch_generators.hpp>
@@ -222,6 +223,122 @@ TEST_CASE("A step tangent refuses stale or incomplete parents and unbalanced end
     d = s.zero(parent);
     prediction.positions.front().position[1].hi -= .125;
     reject(Code::NonlinearUnconverged);
+}
+TEST_CASE("A loaded free age equilibrium holds its closed material window for one J1 step",
+          "[J1-D04][J1-D05][UW-D04]") {
+    TestStep s(flow::Transport::Free);
+    auto& t = s.t;
+    auto& model = t.model;
+    auto& c = s.controls.solve;
+    auto& e = c.endpoint;
+    model.plate.trial.material.young = 10000000;
+    model.growth.radius = {.75, 0};
+    t.wind = xyz(0, -2, .025);
+    const j1::NewtonLimits cfg{{limits, e.flow.growth.scatter, 20, 1e-12},
+                               {64ULL << 20},
+                               {10000, 1000000, 6000000000ULL, 2000000000, 16384},
+                               {36, 9},
+                               {37, 10},
+                               cap,
+                               10,
+                               1,
+                               1e-10,
+                               1e-11,
+                               1e-10};
+    const j1::Conditions a{model.grid.key,      1,    1, model.plate.step, {0, -2, 0}, t.wind, {},
+                           model.growth.radius, 1.25, 2};
+    const auto& trial = model.plate.trial;
+    const PgChartInput seed{t.id, t.r};
+    const auto flat = take(j1::evaluate(trial, seed, a, limits));
+    const auto points = flat.wing.geometry->topology().input().points;
+    REQUIRE(points.size() == 8);
+    std::vector<j1::AgePoint> tail;
+    for (const auto& p : points.last(4))
+        tail.push_back({p.id, p.current});
+    const Q tol(1, 1000000000000LL);
+    const auto eq = take(j1::solve_free(trial, seed, a, tail, {{2, 2, 2}, {tol, tol, tol}}, cfg));
+    const auto gamma = eq.branch.solution.wing.rows.front().circulation;
+    REQUIRE(std::abs(gamma) > 1e-4);
+    REQUIRE(std::abs(center(eq.branch.solution.wing.force[2])) > 1e-4);
+    model.grid.key.trial = eq.branch.conditions.key.trial + 1;
+    e.plate.chart.integer_bits = 131072;
+    e.plate.integration.integer_bits = 131072;
+    e.plate.integration.bytes = 24ULL << 30;
+    e.projection = e.plate.integration;
+    e.flow.growth.material_points = 4;
+    auto make = [&](std::stop_token stop = {}) {
+        return j1::steady_free_parent(model, eq, cfg, e, stop);
+    };
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    REQUIRE_FALSE(make(cancelled.get_token()));
+    --e.flow.growth.material_points;
+    REQUIRE_FALSE(make());
+    ++e.flow.growth.material_points;
+    model.growth.transport = flow::Transport::Prescribed;
+    REQUIRE_FALSE(make());
+    model.growth.transport = flow::Transport::Free;
+    const auto parent = take(make());
+    const auto& w = *parent->wake();
+    REQUIRE(w.transport_converged());
+    REQUIRE(w.epoch().value == 2);
+    REQUIRE(w.rows().size() == 4);
+    REQUIRE(w.rows()[0].stencil == flow::Stencil::Bdf2);
+    REQUIRE(w.rows()[2].stencil == flow::Stencil::Birth);
+    REQUIRE(w.rows()[0].previous);
+    REQUIRE(w.rows()[0].parent[1].hi == eq.wake[0].current[1].hi);
+    REQUIRE((*w.rows()[0].previous)[1].hi == w.front()[0].position[1].hi);
+    const auto fixed = w.circulation().front().gamma.hi;
+    REQUIRE(std::abs(fixed - gamma) < 1e-12);
+    REQUIRE(w.prior_circulation().front().gamma.hi == fixed);
+    const auto saved = flow::save_wake_history(w, {1}, {1ULL << 20, e.flow.growth});
+    REQUIRE_FALSE(saved);
+    REQUIRE(saved.error().code == Code::CheckpointIncompatible);
+    REQUIRE_FALSE(w.trial({}, {}, e.flow.growth));
+    auto d = s.zero(parent);
+    d.current.time = parent->current().time;
+    d.earlier.time = parent->earlier().time;
+    d.earlier.origin = PlateOrigin::Physical;
+    d.prior = d.circulation;
+    d.initial.clear();
+    std::vector<flow::MaterialPosition> positions;
+    for (const auto& row : w.rows()) {
+        d.material.push_back({row.id, {}, {}});
+        auto id = row.id;
+        ++id.epoch.value;
+        positions.push_back({id, row.position});
+    }
+    for (const auto& b : w.bands())
+        if (b.epoch != w.material_epoch())
+            d.released.push_back({b.trailing, b.epoch, {}});
+    auto key = parent->grid().key;
+    ++key.trial;
+    j1::TransientInput x{parent,
+                         key,
+                         parent->current().time + model.plate.step,
+                         {{t.id, eq.branch.free}, {t.id, t.u}, {t.id, t.zero}},
+                         positions,
+                         t.wind,
+                         {}};
+    // Perturb the previous position of the surviving material point.
+    // At the new tail BDF2 contributes -1/3 times this increment plus
+    // the response of the full induced velocity and structural solve.
+    d.material[2].previous[0].hi = 0x1p-9;
+    const auto result = take(j1::apply_fixed_age_linearization(model, x, d, {2}, c));
+    REQUIRE(result.products > 0);
+    REQUIRE(result.maximum_scaled <= Q(c.linear_fraction));
+    const auto x_next = total(result.next.material[0].position[0]);
+    const auto vx = center(result.action.flow.transport[0].velocity[0]);
+    REQUIRE(x_next < 0);
+    REQUIRE(std::abs((3 * x_next + 0x1p-9) / (2 * a.step.convert_to<double>()) - vx) <=
+            e.flow.growth.history_tolerance * c.linear_fraction);
+    REQUIRE(total(result.next.material[0].previous[0]) == 0);
+    REQUIRE(result.next.owner == parent);
+    REQUIRE(result.action.candidate->wake()->transport_converged());
+    REQUIRE(result.action.candidate->wake()->circulation().front().gamma.hi == fixed);
+    REQUIRE(result.action.candidate->current().position == eq.branch.free);
+    REQUIRE(result.action.candidate->wake()->bands().front().epoch.value == 1);
+    REQUIRE(result.action.candidate->wake()->rows().size() == 4);
 }
 TEST_CASE("Fixed age retires a complete strip and shifts material history by birth ID",
           "[J1-D04][J1-D05][UW-D04]") {
