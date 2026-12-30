@@ -1,5 +1,7 @@
 #include "structure/pg_dictionary.hpp"
 
+#include "structure/pg_dictionary_plan.hpp"
+
 #include <algorithm>
 #include <new>
 #include <utility>
@@ -13,11 +15,11 @@ using numeric::Failure;
 
 struct Layout {
     unsigned n, side, r, d, c, base, capacity;
+    std::uint64_t bytes;
 };
 
-Layout plan(const PgGraph& graph, PgLimits limits) {
-    const auto n = graph.n;
-    if ((n != 1 && n != 2 && n != 4) || graph.height.size() > 15)
+Layout plan(unsigned n, std::size_t height_terms, PgLimits limits) {
+    if ((n != 1 && n != 2 && n != 4) || height_terms > 15)
         throw Code::InvalidInput;
     const unsigned r = (n + 2) * (n + 2) + 1, d = (2 * n + 1) * (2 * n + 1) + 3,
                    c = (n + 1) * (n + 1);
@@ -28,7 +30,7 @@ Layout plan(const PgGraph& graph, PgLimits limits) {
     // in v, multiplied by the two coefficients of 1-s in local coordinates.
     const std::uint64_t cells = 4ULL * n * n;
     const auto raw = 28 + 15 * r + 66 * d + 6 * c + 96 * n * (91 + 231);
-    const auto terms = cells * (raw + 26 * extra_r + 42 * extra_p) + graph.height.size();
+    const auto terms = cells * (raw + 26 * extra_r + 42 * extra_p) + height_terms;
     const auto weights = 33ULL * capacity + 2ULL * base + std::uint64_t{c} * c;
     const auto bytes =
         sizeof(PgDictionaryData) + cells * (sizeof(PgCell) + sizeof(PgColumn) * (base + capacity)) +
@@ -36,7 +38,7 @@ Layout plan(const PgGraph& graph, PgLimits limits) {
     if (limits.degree < 21 || limits.columns < capacity || limits.terms < terms ||
         limits.payload_bytes < bytes)
         throw Code::ResourceExceeded;
-    return {n, 2 * n, r, d, c, base, capacity};
+    return {n, 2 * n, r, d, c, base, capacity, bytes};
 }
 
 void poll(const std::stop_token& stop) {
@@ -170,10 +172,18 @@ void required(PgDictionaryData& data, Layout layout) {
 }
 } // namespace
 
+numeric::Result<PgDictionaryPlan> plan_dictionary(unsigned n, std::size_t height_terms,
+                                                  PgLimits limits) noexcept try {
+    const auto layout = plan(n, height_terms, limits);
+    return PgDictionaryPlan{layout.capacity, layout.bytes};
+} catch (Code c) {
+    return std::unexpected(Failure(c, "pg.dictionary"));
+}
+
 numeric::Result<PgDictionary> PgDictionary::make(const PgGraph& graph, PgLimits limits,
                                                  const std::stop_token& stop) noexcept try {
     poll(stop);
-    const auto layout = plan(graph, limits);
+    const auto layout = plan(graph.n, graph.height.size(), limits);
     PgDictionary result;
     auto& data = result.data_;
     data.original_columns = layout.base;

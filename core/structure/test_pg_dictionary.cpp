@@ -1,4 +1,5 @@
 #include "structure/pg_dictionary.hpp"
+#include "structure/pg_dictionary_plan.hpp"
 #include "structure/test_pg_oracle.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -149,6 +150,10 @@ TEST_CASE("All original traces and mandatory PG fields reconstructed exactly",
             budget);
         REQUIRE(dictionary);
         const auto& data = dictionary->data();
+        const auto plan = plan_dictionary(n, 3, budget);
+        REQUIRE(plan);
+        CHECK(plan->columns == (n == 1 ? 228U : n == 2 ? 451U : 933U));
+        CHECK(data.cells.front().columns.size() <= plan->columns);
         REQUIRE(data.cells.size() == 4 * n * n);
         REQUIRE(data.original_columns == (n == 1 ? 122U : n == 2 ? 246U : 530U));
         verify_extensions(data);
@@ -175,6 +180,14 @@ TEST_CASE("PG dictionary rejects short budgets and cancellation without publicat
                            4 * (sizeof(PgCell) + 350 * sizeof(PgColumn)) + 122 * sizeof(PgMap) +
                            7784 * sizeof(PgWeight) + sizeof(Poly::value_type) * terms;
     constexpr PgLimits limits{21, 228, terms, 10368, bytes};
+    const auto plan = plan_dictionary(1, 0, limits);
+    REQUIRE(plan);
+    CHECK(plan->payload_bytes == bytes);
+    auto short_budget = limits;
+    --short_budget.payload_bytes;
+    const auto failed_plan = plan_dictionary(1, 0, short_budget);
+    REQUIRE_FALSE(failed_plan);
+    CHECK(failed_plan.error().code == Code::ResourceExceeded);
     const auto dictionary = PgDictionary::make(graph, limits);
     REQUIRE(dictionary);
     for (const auto member : {&PgLimits::degree, &PgLimits::columns, &PgLimits::terms,

@@ -134,6 +134,27 @@ class StaticRun(unittest.TestCase):
         self.assertFalse((folder / "observations.csv").exists())
         self.assertEqual(list((model.parent / "history").iterdir()), [])
 
+    def test_transient_memory_before_plate(self):
+        for n, memory in ((1, 16 << 20), (1, 24 * 1370**2 - 1), (2, 128 << 20)):
+            with self.subTest(n=n, memory=memory):
+                model = self.install("start-zero", f"memory-{n}-{memory}")
+                doc = json.loads(model.read_bytes())
+                doc["model"]["geometry"][0]["n"] = n
+                doc["resources"]["maximum_memory_bytes"] = memory
+                raw = json.dumps(doc, separators=(",", ":")).encode()
+                model.write_bytes(raw)
+                request = json.loads(self.si.read_bytes())
+                request.update(
+                    source_byte_count=len(raw), source_sha256=hashlib.sha256(raw).hexdigest()
+                )
+                self.si.write_text(json.dumps(request), encoding="utf-8")
+                self.command(model, "0.25", 5, 2)
+                folder = model.parent / "results"
+                status = json.loads((folder / "status.json").read_bytes())
+                self.assertEqual(status["operation"], "interval.memory")
+                self.assertIsNone(status["last_accepted"])
+                self.assertFalse((folder / "observations.csv").exists())
+
     def test_first_checkpoint_with_custom_memory(self):
         model = self.install("start-zero", "first")
         doc = json.loads(model.read_bytes())

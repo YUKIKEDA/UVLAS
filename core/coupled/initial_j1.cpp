@@ -5,6 +5,7 @@
 #include "coupled/fixed_start.hpp"
 #include "coupled/force_assembly.hpp"
 #include "coupled/initial_mass.hpp"
+#include "coupled/initial_storage.hpp"
 #include "coupled/material_parent.hpp"
 #include "coupled/material_start.hpp"
 #include "coupled/pg_grid.hpp"
@@ -477,8 +478,7 @@ Output initialize(const TransientModel& model, const InitialForcing& input,
     const auto size = 3 * (n + chart.data().pivots.size());
     if (limits.linear.max_unknowns <= 0 || std::cmp_greater(m, limits.linear.max_unknowns) ||
         size > static_cast<std::uint64_t>(limits.linear.max_unknowns) - m ||
-        m > config.flow.max_panels ||
-        m + size > limits.work.bytes / sizeof(double) / (m + size) / 3)
+        m > config.flow.max_panels || !fits_initial_system(m + size, limits.work.bytes))
         throw Code::ResourceExceeded;
     storage<double>(work, 3 * (size + m) * (size + m));
     storage<PgTriple>(work, 5 * n, 3);

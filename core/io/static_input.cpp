@@ -1,9 +1,13 @@
+#include "coupled/initial_storage.hpp"
+#include "io/external_detail.hpp"
 #include "io/input_quotas.hpp"
 #include "io/reference_native.hpp"
 #include "io/schema_detail.hpp"
 #include "io/static_files.hpp"
+#include "structure/pg_dictionary_plan.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <type_traits>
 #include <utility>
 
@@ -14,6 +18,40 @@ T require(numeric::Result<T> value) {
     if (!value)
         throw value.error();
     return std::move(*value);
+}
+void admit_interval(const FieldCatalog& catalog, const PlatePreparationLimits& limits) {
+    using namespace external_detail;
+    // Shape alone is enough. Do not materialize SI quantities just to reject
+    // an unaffordable grid. The plate reader still validates all physical fields.
+    const auto root = ExternalAccess::root(catalog);
+    const auto model = field(root, "model");
+    const auto geometry = array(model, "geometry");
+    const auto surfaces = array(model, "aero_surfaces");
+    supported(geometry.size() == 1 && surfaces.size() == 1);
+    const auto pg = at(geometry, 0);
+    supported(tag(pg) == "pg" && array(pg, "coefficients").size() == 0);
+    const auto n = integer(field(pg, "n"));
+    check(std::in_range<unsigned>(n));
+    const auto axis = [&](Text name) {
+        const auto count = array(at(surfaces, 0), name, 2).size() - 1;
+        check(std::in_range<std::uint32_t>(count));
+        return static_cast<std::uint64_t>(count);
+    };
+    const auto panels = axis("chord") * axis("span");
+    const auto resources = field(root, "resources");
+    const auto budget = integer(field(resources, "maximum_memory_bytes"));
+    check(budget >= 0);
+    const auto bytes = static_cast<std::uint64_t>(budget);
+    const auto plan =
+        require(structure::plan_dictionary(static_cast<unsigned>(n), 0, limits.dictionary));
+    // Distinct phases. Before elimination, rank <= dictionary capacity (<= 933)
+    // and the independent constraint count cannot exceed rank.
+    const auto pivots = std::min(plan.columns, limits.chart.pivots);
+    const auto structural = 3 * (plan.columns + pivots);
+    if (plan.payload_bytes > bytes ||
+        panels > std::numeric_limits<std::uint64_t>::max() - structural ||
+        !coupled::j1::fits_initial_system(structural + panels, bytes))
+        throw numeric::Failure{numeric::Code::ResourceExceeded, "interval.memory"};
 }
 } // namespace
 StaticInput::StaticInput(FieldCatalog&& catalog, PreparedStaticPlate&& plate,
@@ -74,6 +112,10 @@ public:
         }();
         if (!std::is_same_v<Parent, CheckedCase> && !catalog.files().empty())
             return std::unexpected(numeric::Failure{numeric::Code::Unsupported, "static.external"});
+        if (interval) {
+            poll();
+            admit_interval(catalog, limits.preparation);
+        }
         auto request = read(limits.si_id, Envelope::SiRequirements, si_limits);
         poll();
         const auto validated = std::chrono::steady_clock::now();
