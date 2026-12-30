@@ -98,6 +98,72 @@ class Prepare(unittest.TestCase):
                 self.assertEqual(self.model.read_bytes(), (inputs / f"{label}.json").read_bytes())
                 self.assertEqual(self.si.read_bytes(), (inputs / f"{label}.si").read_bytes())
 
+    def test_flutter_search_has_no_execution_claim(self):
+        template = (inputs.parent / "schema-inputs" / "coupled_flutter.json").read_bytes()
+        for keys, value, issue in (
+            ("", None, "solver"),
+            ("analysis.step", 0, "step"),
+            ("analysis.intervals", [{"lower": 1, "upper": 1}], "interval"),
+            ("analysis.intervals", [{"lower": 2, "upper": 1}], "interval"),
+            ("analysis.intervals", [{"lower": -1, "upper": 1}], "search"),
+            ("analysis.search.speed_absolute", -1, "search"),
+            ("analysis.search.speed_relative", -1, "search"),
+            ("analysis.search.growth_budget", -1, "search"),
+            ("analysis.search.mode_association.mac_minimum", 1.1, "mac"),
+            ("analysis.search.mode_association.mac_minimum", -1, "search"),
+            ("analysis.search.mode_association.subspace_angle_maximum", -1, "search"),
+            ("analysis.search.mode_association.eigenvalue_absolute", -1, "search"),
+            ("analysis.search.mode_association.eigenvalue_relative", -1, "search"),
+            ("analysis.search.coverage.require_physical", False, "coverage"),
+            ("numerics.eigen.requirements.physical_coverage", False, "coverage"),
+            ("numerics.eigen", {"kind": "none"}, "eigen"),
+            ("analysis.branches.0.continuation.minimum_increment", 0, "continuation"),
+            ("analysis.branches.0.continuation.initial_increment", 2, "continuation"),
+            ("analysis.branches.0.continuation.minimum_increment", 2, "continuation"),
+            ("analysis.branches.0.continuation.arclength.speed_scale", 0, "continuation"),
+        ):
+            with self.subTest(field=keys, value=value):
+                case = json.loads(template)
+                if keys:
+                    target = case
+                    *parents, leaf = keys.split(".")
+                    for name in parents:
+                        target = target[int(name) if name.isdecimal() else name]
+                    target[leaf] = value
+                self.model.write_bytes(json.dumps(case).encode())
+                catalog = json.loads(subprocess.check_output([cli, "si-catalog", self.model]))
+                catalog["schema"] = "uvlas.si-requirements/1"
+                for row in catalog["quantities"]:
+                    row.update(si_scale="1", absolute="1e-24", relative="1e-24")
+                self.si.write_bytes(json.dumps(catalog).encode())
+                expected = "flutter." + issue
+                for command in ("prepare", "run"):
+                    answer = subprocess.run(
+                        [cli, command, self.model, "--si-requirements", self.si],
+                        cwd=self.root,
+                        capture_output=True,
+                        check=False,
+                        timeout=300,
+                    )
+                    self.assertEqual(answer.returncode, 2, answer)
+                    self.assertEqual(answer.stdout, b"")
+                    self.assertEqual(answer.stderr.decode().strip(), f"{command}: {expected}")
+                    if binding:
+                        failure = getattr(uvlas, command)(
+                            self.model, si_requirements=self.si
+                        ).failure
+                        code = uvlas.FailureCode
+                        self.assertEqual(
+                            failure.code, code.InvalidInput if keys else code.Unsupported
+                        )
+                        self.assertEqual(failure.operation, expected)
+
+    def test_flutter_search_rejects_stale_si(self):
+        self.model.write_bytes(
+            (inputs.parent / "schema-inputs" / "coupled_flutter.json").read_bytes()
+        )
+        self.verify(2)
+
     def test_structural_traction_uses_checked_files_and_fresh_si(self):
         fixtures = Path(__file__).resolve().parents[2] / "tests/io/fixtures/r05-dead-traction-v1"
         requirements = inputs.parent / "schema-inputs"
