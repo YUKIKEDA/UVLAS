@@ -1,4 +1,5 @@
 #pragma once
+#include "coupled/endpoint_radii.hpp"
 #include "coupled/force_assembly.hpp"
 #include "coupled/history_vector.hpp"
 #include "coupled/pg_grid.hpp"
@@ -128,8 +129,9 @@ OriginalColumn original_column(const auto& t, const j1::TransientInput& x,
     const auto v = take(chart.tangent(x.structure.velocity, e.plate.chart));
     const auto dq = take(chart.tangent({t.id, dr}, e.plate.chart));
     const auto dv = take(chart.tangent({t.id, du}, e.plate.chart));
-    const auto motion = take(
-        j1::moving_wing(trial.patch, grid, {x.key, q, v, {1}}, {x.key, dq, dv, {1}}, e.mapping));
+    const auto measured = take(j1::mapping::measured_wing(trial.patch, grid, {x.key, q, v, {1}},
+                                                          {x.key, dq, dv, {1}}, e.mapping));
+    const auto& motion = measured.motion;
     const auto& m = motion.value;
     const auto& parent = *x.parent;
     std::vector<flow::MaterialPosition> d;
@@ -170,6 +172,17 @@ OriginalColumn original_column(const auto& t, const j1::TransientInput& x,
                                                     model.air_density,
                                                     flow::FixedAge{2}},
                                                    direction, e.flow, e.tangent_residual_scale));
+    std::vector<Position> material_delta;
+    for (const auto& p : d)
+        material_delta.push_back(p.position);
+    const auto extra = take(j1::mapping::endpoint_radii(model, x, e, measured, air, material_delta,
+                                                        nullptr, {2, 131072, 1000000}));
+    REQUIRE(extra.transport.size() == material_delta.size());
+    REQUIRE(extra.vertex_force.size() == measured.points.size());
+    REQUIRE(extra.normal_speed.size() == panels);
+    if (column >= 216)
+        for (const auto& radius : extra.normal_speed)
+            REQUIRE(radius > 0);
     const auto loads = take(j1::plate_forces(motion, air, e.mapping.actions));
     const std::stop_token stop;
     chart_detail::Work work{e.plate.integration, stop};
@@ -324,9 +337,60 @@ void export_mapping(const auto& t, const j1::TransientInput& x, const j1::Transi
     const auto q = take(chart.position(x.structure.position, e.plate.chart));
     const auto v = take(chart.tangent(x.structure.velocity, e.plate.chart));
     REQUIRE(v == t.zero);
-    const auto motion = take(j1::moving_wing(trial.patch, grid, {x.key, q, v, {1}},
-                                             {x.key, dq, state.velocity, {1}}, e.mapping));
-    for (const auto& site : sample_gaps(mesh, motion, dq, state.velocity, true)) {
+    const auto measured = take(j1::mapping::measured_wing(
+        trial.patch, grid, {x.key, q, v, {1}}, {x.key, dq, state.velocity, {1}}, e.mapping));
+    const auto& motion = measured.motion;
+    // This probe perturbs only the earlier position of the first
+    // survivor. The parent velocity derivative must vanish exactly.
+    j1::StepVariation input{};
+    input.owner = x.parent;
+    input.current = {t.id, x.parent->current().time, t.u, t.zero, x.parent->current().origin};
+    REQUIRE(next.earlier.position == input.current.position);
+    REQUIRE(next.earlier.velocity == input.current.velocity);
+    input.earlier = {t.id, x.parent->earlier().time, t.u, t.zero, x.parent->earlier().origin};
+    const auto& parent = *x.parent->wake();
+    for (const auto& g : parent.circulation())
+        input.circulation.push_back({g.face, {}});
+    for (const auto& g : parent.prior_circulation())
+        input.prior.push_back({g.face, {}});
+    for (const auto& row : parent.rows())
+        input.material.push_back({row.id, {}, {}});
+    input.material.at(panels + 1).previous[0].hi = 0x1p-9;
+    for (const auto& b : parent.bands())
+        if (b.epoch != parent.material_epoch())
+            input.released.push_back({b.trailing, b.epoch, {}});
+    std::vector<Position> material;
+    for (const auto& row : next.material)
+        material.push_back(row.position);
+    auto evaluate = [&](const j1::StepVariation* past) {
+        return take(j1::mapping::endpoint_radii(t.model, x, e, measured, step.action.flow, material,
+                                                past, {2, 131072, 1000000}));
+    };
+    const auto fixed = evaluate(nullptr), both = evaluate(&input);
+    REQUIRE(fixed.vertex_force == both.vertex_force);
+    REQUIRE(fixed.normal_speed == both.normal_speed);
+    REQUIRE(fixed.transport == both.transport);
+    for (const auto& r : both.transport)
+        REQUIRE(r > 0);
+    const auto base = sample_gaps(mesh, motion, q, v, false);
+    const auto delta = sample_gaps(mesh, motion, dq, state.velocity, true);
+    auto check = [](const j1::mapping::Field& field, const PgTriple& value,
+                    const PgTriple& direction) {
+        REQUIRE(field.gap == abs(value[0]) + abs(value[1]) + abs(value[2]));
+        REQUIRE(field.direction_gap == abs(direction[0]) + abs(direction[1]) + abs(direction[2]));
+    };
+    for (std::size_t i = 0; i < delta.size(); ++i) {
+        const auto& site = delta[i];
+        if (i < vertices) {
+            check(measured.points.at(i), base[i].location, site.location);
+            check(measured.surface_velocity.at(i), base[i].speed, site.speed);
+        } else {
+            const auto& s = measured.stations.at(i - vertices);
+            check(s.position, base[i].location, site.location);
+            check(s.velocity, base[i].speed, site.speed);
+            check(s.chord, base[i].chord, site.chord);
+            check(s.span, base[i].span, site.span);
+        }
         std::cout << "map gap";
         for (const auto& field : {site.location, site.speed, site.chord, site.span})
             for (const auto& z : field)
