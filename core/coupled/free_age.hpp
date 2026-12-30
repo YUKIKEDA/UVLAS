@@ -12,6 +12,9 @@ struct AgePoint {
     aero::PointId id;
     aero::Position current;
 };
+[[nodiscard]] numeric::Result<std::vector<AgePoint>>
+seed_free(const structure::shell::PlateTrial&, structure::PgChartInput, const Conditions&,
+          const Limits&, const std::stop_token& stop = {}) noexcept;
 struct FreeCandidate {
     Candidate value;
     AgeBalance age;

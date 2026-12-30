@@ -398,7 +398,8 @@ void loaded_window(F run) {
     for (const auto& p : points.last(4))
         tail.push_back({p.id, p.current});
     const Q tol(1, 1000000000000LL);
-    const auto eq = take(j1::solve_free(trial, seed, a, tail, {{2, 2, 2}, {tol, tol, tol}}, cfg));
+    const auto eq =
+        take(j1::solve_free(trial, seed, a, tail, {{2, 2, 2}, {tol, tol, tol}, {1, 1, 1}}, cfg));
     const auto gamma = eq.branch.solution.wing.rows.front().circulation;
     REQUIRE(std::abs(gamma) > 1e-4);
     REQUIRE(std::abs(center(eq.branch.solution.wing.force[2])) > 1e-4);

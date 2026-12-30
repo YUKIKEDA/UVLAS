@@ -51,14 +51,8 @@ struct Transport {
         return std::span<const AgePoint>(points);
     }
 };
-Q transport_limit(const TransportCriteria& speed, std::size_t i) {
-    return speed.tolerance[i % 3];
-}
 bool steady(const Transport& t, const TransportCriteria& scale) {
-    for (std::size_t i = 0; i < 3 * t.points.size(); ++i)
-        if (abs(entry(t.age.residual, i)) + entry(t.age.width, i) > transport_limit(scale, i))
-            return false;
-    return true;
+    return t.points.size() == t.age.residual.size() && detail::transport_balanced(t.age, scale);
 }
 class Linear final : public numeric::KrylovOperator {
     const PlateTrial& trial;
@@ -129,7 +123,7 @@ class Linear final : public numeric::KrylovOperator {
             if (residual) {
                 value = -entry(wake.age.residual, i) - value;
                 if (entry(wake.age.width, i) + entry(delta.width, i) >
-                    transport_limit(speeds, i) / 100)
+                    detail::transport_search_limit(speeds, i % 3, limits) / 100)
                     throw Failure(Code::PrecisionUnresolved, "j1.transport.width");
             }
             y[system.order + i] = as_double(value);
@@ -283,16 +277,19 @@ numeric::Result<EquilibriumState> solve_impl(Transport& wake, const TransportCri
         Linear op(trial, out.solution, flow, options, std::move(matrix), execution, wake, speeds);
         auto scales = detail::scales(out.solution, options);
         for (std::size_t i = 0; i < 3 * wake.points.size(); ++i) {
-            const Q bound = transport_limit(speeds, i);
+            const Q bound = detail::transport_search_limit(speeds, i % 3, options);
             const Q scale = bound / Q(options.force_relative);
             double m = as_double(scale);
             if (Q(m) > scale)
                 m = std::nextafter(m, 0.);
+            if (m <= 0)
+                throw Failure(Code::PrecisionUnresolved, "j1.transport.search");
             scales.push_back(m);
         }
         const auto step =
             take(numeric::gmres(op, scales, options.force_relative / 20, options.krylov, stop));
-        const auto change = detail::correction(step, options);
+        const auto change =
+            detail::correction(step, options, 3 * out.free.size(), speeds.wake_position);
         const double correction = as_double(change);
         const double initial_merit = op.merit(out.solution, wake, stop);
         double fraction = 1;
@@ -373,7 +370,7 @@ solve_free(const PlateTrial& trial, PgChartInput seed, const Conditions& flow,
     if (points.empty())
         throw Failure(Code::InvalidInput, "j1.transport.empty");
     for (unsigned k = 0; k < 3; ++k)
-        if (scale.scale[k] <= 0 || scale.tolerance[k] <= 0 ||
+        if (scale.scale[k] <= 0 || scale.wake_position[k] <= 0 || scale.tolerance[k] < 0 ||
             scale.tolerance[k] * 10000000000LL > scale.scale[k])
             throw Failure(Code::InvalidInput, "j1.transport.scale");
     if (points.size() > options.tangent.value.bytes / sizeof(AgePoint))

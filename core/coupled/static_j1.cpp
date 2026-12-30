@@ -190,6 +190,32 @@ numeric::Result<Candidate> evaluate(const structure::shell::PlateTrial& trial,
                                     const Limits& limits, const std::stop_token& stop) noexcept {
     return evaluate_impl({}, trial, position, a, limits, stop);
 }
+numeric::Result<std::vector<AgePoint>> seed_free(const structure::shell::PlateTrial& trial,
+                                                 structure::PgChartInput seed, const Conditions& a,
+                                                 const Limits& limits,
+                                                 const std::stop_token& stop) noexcept try {
+    Work work{limits.actions, stop};
+    work.tick();
+    const auto position = take(trial.chart.position(seed, limits.plate.chart, stop));
+    const auto prepared = discretize(trial.patch, position, a, limits, work);
+    const auto all = prepared.contact->topology().input().points;
+    const auto size = std::uint64_t(a.intervals) * (std::uint64_t(a.spanwise) + 1);
+    if (size > all.size() || size > limits.bytes / sizeof(AgePoint))
+        throw Failure(Code::ResourceExceeded, "j1.seed");
+    std::vector<AgePoint> out;
+    out.reserve(size);
+    for (const auto& p : all.last(size)) {
+        work.tick();
+        out.push_back({p.id, p.current});
+    }
+    return out;
+} catch (const Failure& f) {
+    return std::unexpected(f);
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "j1.seed"));
+} catch (...) {
+    return std::unexpected(Failure(Code::PrecisionUnresolved, "j1.seed"));
+}
 numeric::Result<FreeCandidate> evaluate_free(const structure::shell::PlateTrial& trial,
                                              structure::PgChartInput position, const Conditions& a,
                                              std::span<const AgePoint> wake,

@@ -198,8 +198,15 @@ def make(output, label):
             independent_surface_degree=37,
             independent_thickness_points=10,
         )
-        if label not in ("solve-zero", "solve-start-zero", "solve-start-steps", "solve-start-rows"):
-            sign = 1 if label in ("solve-plus", "solve-start") else -1
+        if not label.endswith("-free-zero") and label not in (
+            "solve-zero",
+            "solve-start-zero",
+            "solve-start-steps",
+            "solve-start-rows",
+        ):
+            sign = (
+                1 if label.endswith("-free-plus") or label in ("solve-plus", "solve-start") else -1
+            )
             flow["uniform"]["value"] = [0, -7.99878156125113, sign * 0.1396192514982681]
     if label.startswith("observe"):
         flow["uniform"]["value"] = [0, -7.99878156125113, 0.1396192514982681]
@@ -289,7 +296,7 @@ def make(output, label):
         surface["span"][1] = 0.6
     if label == "coverage":
         piece["span_cells"] = [0, 1]
-    if label == "free":
+    if label == "free" or "-free-" in label:
         wake["convection"] = {"kind": "free"}
     if label == "unsteady":
         flow["events"] = [0]
@@ -343,6 +350,10 @@ for name in [
     "solve-zero",
     "solve-start",
     "solve-start-zero",
+    "solve-free-zero",
+    "solve-free-plus",
+    "solve-start-free-zero",
+    "solve-start-free-plus",
     "solve-start-steps",
     "solve-start-rows",
     "solve-start-physical",

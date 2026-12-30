@@ -167,8 +167,8 @@ class Observe {
                 points.front().map_version == expected.key.generation);
         const auto flow =
             take(plate_.input().conditions(expected.key, expected.step, expected.intervals));
-        // Check every prescribed row against
-        // the declared step and transport, independent of trial deformation.
+        // Check the reference grid for either policy. The free solution
+        // is not required to coincide with the initial wind translation.
         const U n = static_cast<U>(d_.spanwise) + 1;
         const U m = static_cast<U>(d_.chordwise) + 1 + flow.intervals;
         current(points.size() / n == m && points.size() % n == 0);
@@ -423,13 +423,21 @@ StaticObservations transient(const PrescribedInput& source, Fields fields,
     const auto& parent = *fields.parent;
     const auto& wake = *parent.wake();
     const auto& policy = wake.prescribed_sheet();
-    current(policy && policy->intervals <= std::numeric_limits<unsigned>::max());
+    const bool free = plate.input().data().free_transport;
+    current(free ? (!policy && wake.model().transport == aero::detail::Transport::Free)
+                 : (policy && wake.model().transport == aero::detail::Transport::Prescribed));
+    const auto intervals = free ? wake.free_intervals() : policy->intervals;
+    current(intervals && intervals <= std::numeric_limits<unsigned>::max() &&
+            wake.material_epoch().value >= wake.epoch().value &&
+            wake.material_epoch().value - wake.epoch().value == intervals);
     const auto& dt = source.interval().step;
     const auto expected =
-        take(plate.input().conditions(fields.key, dt, static_cast<unsigned>(policy->intervals)));
+        take(plate.input().conditions(fields.key, dt, static_cast<unsigned>(intervals)));
     current(density == expected.density);
     for (unsigned k = 0; k < 3; ++k) {
         current(unpack(wind[k]) == unpack(expected.wind[k]));
+        if (free)
+            continue;
         const auto& x = expected.transport[k];
         const auto hi = x.convert_to<double>();
         current(std::isfinite(hi) && hi == policy->velocity[k].hi &&

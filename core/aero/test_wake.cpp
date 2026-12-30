@@ -81,8 +81,39 @@ TEST_CASE("Inherited signed strengths stay attached to their material rows",
         REQUIRE(band.mu.hi == (wing ? -1. : 1.) * strength(i / 4, wing, edge % 2));
     }
     REQUIRE(save_block(*first) == bytes);
+    auto strict = budget;
+    strict.transport = TransportAllowance{{0, 0, 0}, {1, 1, 1}};
+    REQUIRE(value(restored->trial(b.input(), proposal1, strict))->transport_converged());
+    for (auto i : {std::size_t{0}, old.size()}) {
+        auto changed = proposal1;
+        changed[i].position[1].lo = 0x1p-48;
+        REQUIRE(value(restored->trial(b.input(), changed, budget))->transport_converged());
+        REQUIRE_FALSE(value(restored->trial(b.input(), changed, strict))->transport_converged());
+        strict.transport->trapezoid[1] = 0x1p-48;
+        REQUIRE(value(restored->trial(b.input(), changed, strict))->transport_converged());
+        strict.transport->trapezoid[1] = 0;
+    }
     proposal1[0].position[0].hi += .125;
     REQUIRE_FALSE(value(restored->trial(b.input(), proposal1, budget))->transport_converged());
+}
+TEST_CASE("Mature material uses the selected velocity axis with an independent host ceiling",
+          "[aero][UW-D03][UW-D04][J1-D03]") {
+    Frame a(0, true), b(1, true), c(2, true);
+    auto zero = value(WakeGrowth::start(model(), a.input(), budget));
+    auto first = value(zero->trial(b.input(), proposal(1), budget));
+    auto changed = proposal(2);
+    REQUIRE(changed.back().id.epoch.value == 0);
+    changed.back().position[2].lo = 0x1p-48;
+    auto cfg = budget;
+    cfg.transport = TransportAllowance{{0, 0, 0}, {1, 1, 0}};
+    REQUIRE_FALSE(value(first->trial(c.input(), changed, cfg))->transport_converged());
+    // At h = 1 the BDF2 coefficient of the endpoint is 3/2.
+    cfg.transport->bdf2[2] = 3 * 0x1p-49;
+    REQUIRE(value(first->trial(c.input(), changed, cfg))->transport_converged());
+    cfg.history_tolerance = 0x1p-48;
+    REQUIRE_FALSE(value(first->trial(c.input(), changed, cfg))->transport_converged());
+    cfg.transport->bdf2[0] = -1;
+    REQUIRE_FALSE(first->trial(c.input(), changed, cfg));
 }
 TEST_CASE("Restored wake continues the birth and BDF2 stencils without its original owner",
           "[aero][IO4-06][UW-D03][UW-D04][J1-D08]") {
