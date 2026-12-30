@@ -1,5 +1,6 @@
 #include "app/catalog.hpp"
 #include "coupled/advance_j1.hpp"
+#include "io/case_history.hpp"
 #include "io/prepare_static_plate.hpp"
 #include "io/prescribed_checkpoint.hpp"
 #include "io/static_execution.hpp"
@@ -687,6 +688,106 @@ j1::InitialLimits prescribed_limits(const StaticRunLimits& cfg) {
         {1, 1, 1, 1, 1, 1},
         exact};
     return initial;
+}
+TEST_CASE("Case history rejects a different transport or insufficient budget before equilibrium",
+          "[CS-02][J1-D04][N4-08]") {
+    auto cfg = run_limits();
+    cfg.wake_intervals = 2;
+    j1::TransientControls controls{
+        prescribed_limits(cfg).transient, {1ULL << 26, 90, 100}, 1e-12, .25, 8, 10};
+    const auto rejected = [&](const std::string& label, Code expected, std::stop_token stop = {}) {
+        auto x = prescribed_case(label);
+        REQUIRE(x);
+        auto result = CaseHistory::prepare(std::move(*x), {3, 4, 1, 5, 6}, cfg, controls, stop);
+        REQUIRE_FALSE(result);
+        REQUIRE(result.error().code == expected);
+    };
+    rejected("solve-start-zero", Code::Unsupported);
+    std::stop_source cancel;
+    cancel.request_stop();
+    const std::string label = "solve-start-free-plus";
+    rejected(label, Code::Cancelled, cancel.get_token());
+    cfg.host_nanoseconds = 1;
+    rejected(label, Code::ResourceExceeded);
+    cfg.host_nanoseconds.reset();
+    cfg.wake_intervals = 0;
+    rejected(label, Code::InvalidInput);
+    cfg.wake_intervals = 2;
+    controls.endpoint.flow.growth.material_points = 5;
+    rejected(label, Code::ResourceExceeded);
+    controls.endpoint.flow.growth.material_points = 6;
+    controls.endpoint.plate.integration.bytes = 1;
+    rejected(label, Code::ResourceExceeded);
+}
+TEST_CASE("Case equilibrium drives the complete fixed-age history action",
+          "[CS-02][J1-D04][J1-D05][UW-D04]") {
+    auto cfg = run_limits();
+    cfg.wake_intervals = 2;
+    const auto initial = prescribed_limits(cfg);
+    j1::TransientControls controls{initial.transient, {1ULL << 26, 90, 100}, 1e-12, .25, 8, 10};
+    controls.endpoint.projection = initial.work;
+    controls.endpoint.projection->bytes = 24ULL << 30;
+    controls.endpoint.plate.integration.bytes = 24ULL << 30;
+    controls.endpoint.value.reduced = controls.endpoint.derivative.reduced =
+        Rational(controls.force_tolerance) * Rational(controls.linear_fraction) / 8;
+    const uvlas::coupled::transfer::Key key{3, 4, 1, 5, 6};
+    auto input = prescribed_case("solve-start-free-plus");
+    REQUIRE(input);
+    const auto count = input->equilibrium().plate().seed().values.size();
+    const auto material = 12 * count + 4;
+    const auto history = CaseHistory::prepare(std::move(*input), key, cfg, controls);
+    if (!history)
+        FAIL(history.error().operation.data()
+             << " code " << static_cast<int>(history.error().code));
+    auto& op = **history;
+    std::vector<uvlas::numeric::WordPair> direction(material + 6 * 6 + 4);
+    REQUIRE(op.order() == direction.size());
+    direction[material + 3 * 6 + 3].hi = 0x1p-9;
+    const auto width = Rational(1, boost::multiprecision::cpp_int(1) << 80);
+    const auto before = op.execution();
+    REQUIRE(before);
+    REQUIRE(before->spent.iterations > 0);
+    std::stop_source cancel;
+    cancel.request_stop();
+    const auto stopped = op.apply(direction, width, cancel.get_token());
+    REQUIRE_FALSE(stopped);
+    REQUIRE(stopped.error().code == Code::Cancelled);
+    const auto small = op.apply(std::span{direction}.first(direction.size() - 1), width);
+    REQUIRE_FALSE(small);
+    REQUIRE(small.error().code == Code::InvalidInput);
+    const auto product = op.apply(direction, width);
+    if (!product)
+        FAIL(product.error().operation.data()
+             << " code " << static_cast<int>(product.error().code));
+    REQUIRE(product->values.size() == op.order());
+    REQUIRE(product->conversion <= width);
+    const auto& result = product->step;
+    REQUIRE(result.products > 0);
+    REQUIRE(result.maximum_scaled <= Rational(controls.linear_fraction));
+    REQUIRE(result.next.owner->wake()->rows().size() == 6);
+    REQUIRE(result.next.owner->wake()->transport_converged());
+    REQUIRE(result.next.owner->current().time == Rational(1, 2));
+    REQUIRE(result.action.candidate->current().time == Rational(3, 4));
+    REQUIRE(std::abs(result.next.owner->wake()->circulation().front().gamma.hi) > 1e-4);
+    REQUIRE(product->values[material].hi < 0);
+    const auto& velocity = result.action.flow.transport.front().velocity[0];
+    const auto dv = std::ldexp(velocity.center.hi + velocity.center.lo, velocity.exponent);
+    REQUIRE(std::abs(dv) > 1e-12);
+    const auto dx = product->values[material].hi + product->values[material].lo;
+    REQUIRE(std::abs((3 * dx + 0x1p-9) / .5 - dv) <= controls.linear_fraction * 1e-12);
+    direction[material + 3 * 6 + 3].hi = -0x1p-9;
+    const auto opposite = op.apply(direction, width);
+    REQUIRE(opposite);
+    REQUIRE(opposite->step.next.owner == result.next.owner);
+    REQUIRE(opposite->values.size() == op.order());
+    for (std::size_t i = 0; i < op.order(); ++i) {
+        REQUIRE(opposite->values[i].hi == -product->values[i].hi);
+        REQUIRE(opposite->values[i].lo == -product->values[i].lo);
+    }
+    const auto after = op.execution();
+    REQUIRE(after);
+    REQUIRE(after->spent.iterations == before->spent.iterations);
+    REQUIRE(after->spent.nanoseconds >= before->spent.nanoseconds);
 }
 TEST_CASE("Loaded interval advances the inherited sheet under nonzero incidence",
           "[.loaded-interval][CS-02][UW-D03][J1-D03]") {

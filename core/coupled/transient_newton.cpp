@@ -556,8 +556,9 @@ apply_linearization(const TransientModel& m, const TransientInput& x, const Step
         work.check(m.plate.step);
         work.check(x.time);
         const auto& g = c.endpoint.flow.growth;
-        for (double t :
-             {c.force_tolerance, c.linear_fraction, g.birth_tolerance, g.history_tolerance})
+        if (!std::isfinite(c.force_tolerance) || c.force_tolerance < 0)
+            throw Code::InvalidInput;
+        for (double t : {c.linear_fraction, g.birth_tolerance, g.history_tolerance})
             if (!std::isfinite(t) || t <= 0)
                 throw Code::InvalidInput;
         if (m.plate.step <= 0 || c.linear_fraction >= 1 ||
@@ -618,7 +619,9 @@ apply_linearization(const TransientModel& m, const TransientInput& x, const Step
         // Evaluating the source verifies all saved structural inputs before
         // consulting the factor. Only the history variation changes.
         const auto source = problem.evaluate(y, local, {}, {}, &history);
-        if (!source.candidate->wake()->transport_converged() || collect(source, c, false).merit > 1)
+        const auto original = collect(source, c, false);
+        if (!source.candidate->wake()->transport_converged() || !original.zero_balanced ||
+            original.merit > 1)
             throw Failure(Code::NonlinearUnconverged, "j1.step.base");
         if (window)
             verify_fixed_point(source, work);
@@ -632,7 +635,7 @@ apply_linearization(const TransientModel& m, const TransientInput& x, const Step
             take(numeric::gmres(op, rhs.scales, c.linear_fraction / 2, c.linear, stop));
         auto action = problem.evaluate(y, local, solution.value, solution.low, &history);
         const auto residual = collect(action, c, true);
-        if (residual.merit > Q(c.linear_fraction) ||
+        if (!residual.zero_balanced || residual.merit > Q(c.linear_fraction) ||
             std::ranges::any_of(action.structure.derivative.kinematic,
                                 [](const auto& row) { return row != PgTriple{}; }))
             throw Failure(Code::LinearUnconverged, "j1.step.original");
