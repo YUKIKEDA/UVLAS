@@ -1,6 +1,7 @@
 #include "coupled/static_criteria.hpp"
 #include "coupled/test_j1_plate.hpp"
 #include "io/static_policy.hpp"
+#include "io/transport_policy.hpp"
 
 namespace {
 using uvlas::io::apply_static_policy;
@@ -37,6 +38,35 @@ StaticNumerics policy() {
     x.scales.shell_position = {1, 2, 3};
     x.scales.aero.emplace().aero_residual = 1;
     return x;
+}
+TEST_CASE("Transport uses the exact step for both trapezoids and velocity for BDF2",
+          "[CS-03][N4-05][UW-D03][J1-D03]") {
+    using uvlas::io::material_transport;
+    auto x = policy();
+    x.scales.aero->transport_residual = {3, 5, 7};
+    x.scales.aero->wake_position = {11, 13, 17};
+    const Q h(1, 3);
+    const auto gates = take(material_transport(x, h));
+    for (unsigned k = 0; k < 3; ++k) {
+        const Q speed = x.absolute * (3 + 2 * k);
+        auto downward = [](double d, const Q& exact) {
+            REQUIRE(Q(d) <= exact);
+            REQUIRE(Q(std::nextafter(d, 1.)) > exact);
+        };
+        downward(gates.trapezoid[k], speed * h);
+        downward(gates.bdf2[k], speed);
+    }
+    REQUIRE_FALSE(material_transport(x, 0));
+    x.absolute = 0;
+    const auto zero = take(material_transport(x, h));
+    for (unsigned k = 0; k < 3; ++k) {
+        REQUIRE(zero.trapezoid[k] == 0);
+        REQUIRE(zero.bdf2[k] == 0);
+    }
+    x.absolute = Q(1, boost::multiprecision::cpp_int(1) << 1100);
+    const auto unresolved = material_transport(x, h);
+    REQUIRE_FALSE(unresolved);
+    REQUIRE(unresolved.error().code == uvlas::numeric::Code::PrecisionUnresolved);
 }
 TEST_CASE("Static policy intersects caller resources without relaxing Case budgets",
           "[CS-03][N4-05]") {
