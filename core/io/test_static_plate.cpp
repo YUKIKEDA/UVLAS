@@ -13,7 +13,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
+#include <tuple>
 
 namespace {
 using namespace uvlas::io;
@@ -585,6 +587,78 @@ void verify_bond(const PgSparMesh& mesh) {
     REQUIRE_FALSE(mesh.bands(0, -1));
     REQUIRE_FALSE(mesh.bond(0, 0, S(".00201"), mesh.segments()[0].nodes, {}));
 }
+TEST_CASE("A5 spar affine shear fits the independent PG trace everywhere",
+          "[SH-D02][SH-D03][CN-D01]") {
+    using uvlas::structure::PgField;
+    using uvlas::structure::PgRow;
+    const auto prepared = patch("patch-valid");
+    REQUIRE(prepared);
+    const auto& basis = prepared->rank.data();
+    // Recover the span coordinate from the independent columns. This is
+    // coefficient equality on every half cell, including through thickness.
+    std::map<PgRow, Rational> recovered, expected;
+    for (const auto& w : basis.coordinates.at(1))
+        for (const auto& entry : basis.basis.at(w.column))
+            recovered[basis.rows.at(entry.column)] += w.weight * entry.weight;
+    std::erase_if(recovered, [](const auto& pair) { return pair.second == 0; });
+    const auto n = 2 * basis.graph.n;
+    for (unsigned i = 0; i < n; ++i)
+        for (unsigned j = 0; j < n; ++j) {
+            expected[{PgField::R, i, j, {0, 0}}] = Rational(2 * j + 1, 2 * n);
+            expected[{PgField::R, i, j, {0, 1}}] = Rational(1, 2 * n);
+        }
+    REQUIRE(recovered == expected);
+}
+void verify_shear(const PgSparMesh& mesh) {
+    // The beam reference is planar. An extra end translation along
+    // its fixed binormal commutes with its relative rotation.
+    const S slope = S(0x1.74b49cf3902d4p-2) - S(1) / 24;
+    const S scale = S(".001") / sqrt(1 + slope * slope);
+    const Vec increment{-scale, slope * scale, 0};
+    for (unsigned row = 0; row < 16; ++row) {
+        const auto& seg = mesh.segments()[row];
+        const auto modes = rigid(seg);
+        for (unsigned k = 0; k < 6; ++k) {
+            const auto bond = mesh.bond(row, S(1) / 3, S("-.001"), seg.nodes, modes[k]);
+            REQUIRE(bond);
+            Vec expected{};
+            if (k < 3)
+                expected[k] = 1;
+            else {
+                const auto j = (k + 1) % 3, l = (k + 2) % 3;
+                expected[j] = -bond->reference.position[l];
+                expected[l] = bond->reference.position[j];
+            }
+            for (unsigned j = 0; j < 3; ++j)
+                REQUIRE(abs(bond->attached.velocity[j] - expected[j]) < S("1e-70"));
+        }
+        auto nodes = seg.nodes;
+        beam::Increment rates{};
+        for (unsigned i = 0; i < 2; ++i)
+            for (unsigned j = 0; j < 3; ++j) {
+                rates[6 * i + j] = (row + i) * increment[j];
+                nodes[i].origin[j] += rates[6 * i + j];
+            }
+        for (const S& t : std::array{S(0), S(1) / 3, S(1)})
+            for (int side = -1; side <= 1; ++side) {
+                CAPTURE(row, t, side);
+                const auto bond = mesh.bond(row, t, side * S(".002"), nodes, rates);
+                REQUIRE(bond);
+                BondKinematics skin{bond->reference.position, {}, {}};
+                for (unsigned j = 0; j < 3; ++j) {
+                    skin.velocity[j] = (row + t) * increment[j];
+                    skin.position[j] += skin.velocity[j];
+                }
+                const auto diff = bond->residual(skin, {});
+                REQUIRE(diff);
+                for (unsigned j = 0; j < 3; ++j) {
+                    REQUIRE(abs(diff->position[j]) < S("1e-42"));
+                    REQUIRE(abs(diff->velocity[j]) < S("1e-42"));
+                    REQUIRE(abs(diff->acceleration[j]) < S("1e-42"));
+                }
+            }
+    }
+}
 TEST_CASE("A5 welded spar uses explicit beam ends and material frames from the Case",
           "[CS-02][BM-D02][CN-D02][CN-D03][CN-D04]") {
     auto prepare = [](const auto& catalog, const auto& si, const auto& layout, auto cap_skin,
@@ -619,6 +693,7 @@ TEST_CASE("A5 welded spar uses explicit beam ends and material frames from the C
         REQUIRE(assembly->welds[i] == 501 + i);
     REQUIRE(abs(assembly->rectangle.shear_area_y - S(1) / 12000) < S("1e-50"));
     REQUIRE(abs(assembly->rectangle.shear_area_z - S(1) / 12000) < S("1e-50"));
+    verify_shear(assembly->mesh);
     verify_bond(assembly->mesh);
     verify_chain(&assembly->mesh, assembly->skins.skins[0].grid(S("2e-16")), S("1e-94"));
     for (auto [before, after] :
@@ -634,6 +709,70 @@ TEST_CASE("A5 welded spar uses explicit beam ends and material frames from the C
         REQUIRE_FALSE(bad);
         REQUIRE((bad.error().code == Code::InvalidInput || bad.error().code == Code::Unsupported ||
                  bad.error().code == Code::GeometryInvalid));
+    }
+}
+using TraceRow = std::tuple<bool, unsigned, unsigned>;
+using TraceColumn = std::map<TraceRow, Rational>;
+using TraceBasis = std::map<TraceRow, TraceColumn>;
+bool extend_trace(TraceBasis& pivots, TraceColumn col) {
+    while (!col.empty()) {
+        const auto [key, scale] = *col.rbegin();
+        if (scale == 0) {
+            col.erase(key);
+            continue;
+        }
+        auto it = pivots.find(key);
+        if (it == pivots.end()) {
+            for (auto& entry : col)
+                entry.second /= scale;
+            pivots.emplace(key, std::move(col));
+            return true;
+        }
+        for (const auto& [k, x] : it->second) {
+            auto& v = col[k];
+            v -= x * scale;
+            if (v == 0)
+                col.erase(k);
+        }
+    }
+    return false;
+}
+TEST_CASE("A5 spar tangent bend requires an absent cubic on an active skin cell",
+          "[.spar-trace][SH-D03][CN-D01][CN-D07]") {
+    const auto skins = combined_skins();
+    const auto grid = skins.skins[0].grid(S("2e-16"));
+    for (unsigned row = 0; row < 16; ++row) {
+        CAPTURE(row);
+        const auto& graph = grid.tiles[4 * row + 1].graph;
+        REQUIRE(graph.height.at({0, 2}) != 0);
+        const auto dict =
+            uvlas::structure::PgDictionary::make(graph, {21, 933, 10000000, 1000000, 2000000000});
+        REQUIRE(dict);
+        const auto& cell = dict->data().cells.front();
+        REQUIRE(cell.s == 0);
+        REQUIRE(cell.t == 0);
+        // On the lower face with constant nonzero thickness, absorb
+        // constant multipliers into independent P-only and C-only columns.
+        // Paired R/P columns retain the same relative scaling by scaling
+        // the whole P block. g is not a polynomial square.
+        TraceBasis pivots;
+        for (const auto& item : cell.columns) {
+            TraceColumn col;
+            REQUIRE((item.c.empty() || (item.r.empty() && item.p.empty())));
+            for (const auto& [p, x] : item.r)
+                col[{false, p.first, p.second}] += x;
+            for (const auto& [p, x] : item.p)
+                col[{true, p.first, p.second}] += x;
+            for (const auto& [p, x] : item.c)
+                col[{false, p.first, p.second}] += x;
+            extend_trace(pivots, std::move(col));
+        }
+        REQUIRE(pivots.size() == 87);
+        // t is affine in local v. Its lower powers are already present.
+        for (unsigned j = 0; j <= 2; ++j)
+            REQUIRE_FALSE(extend_trace(pivots, {{{false, 0, j}, 1}}));
+        REQUIRE(extend_trace(pivots, {{{false, 0, 3}, 1}}));
+        REQUIRE(pivots.size() == 88);
     }
 }
 } // namespace spar_test
