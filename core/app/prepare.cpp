@@ -5,6 +5,7 @@
 #include "app/static_output.hpp"
 #include "io/external_detail.hpp"
 #include "io/flutter_extraction.hpp"
+#include "io/flutter_queue.hpp"
 #include "io/flutter_search.hpp"
 #include "io/prescribed_checkpoint.hpp"
 #include "io/static_files.hpp"
@@ -356,69 +357,91 @@ numeric::Result<void> visit_flutter(const io::CheckedCase& checked, const std::f
     if (tag(field(field(analysis, "wake"), "retention")) != "closed_window")
         return std::unexpected(Failure(Code::Unsupported, "flutter.solver"));
 
-    // Preserve the complete Case order and interval multiplicity for the visitor.
-    std::vector<const io::FlutterInterval*> queue;
-    queue.reserve(search->intervals.size());
-    for (const auto& interval : search->intervals)
-        queue.push_back(&interval);
-    std::ranges::sort(queue, [](const auto* a, const auto* b) {
-        return a->lower == b->lower ? a < b : a->lower < b->lower;
-    });
-    queue.erase(std::unique(queue.begin(), queue.end(),
-                            [](const auto* a, const auto* b) { return a->lower == b->lower; }),
-                queue.end());
-
-    if (search->maximum_points / queue.size() < search->covered_branches.size())
+    auto queue = io::FlutterQueue::make(*search, {16384, 100000, 100000}, stop);
+    if (!queue)
+        return std::unexpected(queue.error());
+    // Every connected component needs at least two distinct endpoints
+    // on every branch. This lower bound is not an estimate of coverage.
+    if (queue->ranges().size() > search->maximum_points / 2)
         return std::unexpected(Failure(Code::ResourceExceeded, "flutter.maximum_points"));
-    std::vector<const io::FlutterBranch*> branches;
+    const auto components = queue->ranges().size() / search->covered_branches.size();
     for (auto id : search->covered_branches) {
-        auto branch = std::ranges::find(search->branches, id, &io::FlutterBranch::id);
-        if (branch == search->branches.end() ||
-            std::ranges::find(branches, &*branch) != branches.end())
+        const auto branch = std::ranges::find(search->branches, id, &io::FlutterBranch::id);
+        if (branch == search->branches.end() || !branch->sweep)
             return std::unexpected(Failure(Code::InvalidInput, "flutter.branch"));
-        if (branch->sweep && branch->sweep->maximum_points < queue.size())
+        if (components > branch->sweep->maximum_points / 2)
             return std::unexpected(Failure(Code::ResourceExceeded, "flutter.branch_points"));
-        branches.push_back(&*branch);
     }
-    std::uint64_t generation{};
-    for (const auto* interval : queue) {
-        for (const auto* branch : branches) {
-            auto point = io::prepare_flutter_point(checked, si, files, branch->id, interval->lower,
-                                                   stop, progress);
-            if (!point)
-                return std::unexpected(point.error());
-            const auto& data = point->plate().input().data();
-            if (!data.window || data.source.digest != search->source.digest ||
-                data.requirements.digest != search->requirements.digest)
-                return std::unexpected(Failure(Code::StaleGeneration, "flutter.source"));
-            auto clock =
-                numeric::ExecutionBudget::start(progress.start, point->numerics().execution);
-            if (!clock)
-                return std::unexpected(clock.error());
-            auto limits =
-                material_controls(&point->numerics(), search->step, data.window->intervals);
-            if (!limits)
-                return std::unexpected(limits.error());
-            const auto proof = certify(point->plate(), point->numerics(), stop);
-            if (!proof)
-                return std::unexpected(proof.error());
-            const coupled::transfer::Key key{1, ++generation, data.shell, 1, 1};
-            auto history = io::CaseHistory::prepare_flutter(std::move(*point), key, limits->cfg,
-                                                            limits->controls.solve, stop);
-            if (!history)
-                return std::unexpected(history.error());
-            const auto spent = (*history)->execution(stop);
-            if (!spent)
-                return std::unexpected(spent.error());
-            progress.iterations += spent->spent.iterations;
-            auto visit = visitor.visit(*search, *branch, *interval, interval->lower,
-                                       std::move(*history), stop);
-            if (!visit)
-                return std::unexpected(visit.error());
-            auto end = clock->inspect(stop);
-            if (!end)
-                return std::unexpected(end.error());
-        }
+    std::vector<io::CaseHistory::Parent> anchors(search->covered_branches.size());
+    for (;;) {
+        auto scheduled = queue->next(stop);
+        if (!scheduled)
+            return std::unexpected(scheduled.error());
+        if (!*scheduled)
+            break;
+        const auto& trial = **scheduled;
+        const auto branch =
+            std::ranges::find(search->branches, trial.branch, &io::FlutterBranch::id);
+        const auto pos = std::ranges::find(search->covered_branches, trial.branch);
+        const auto interval = std::ranges::find_if(search->intervals, [&](const auto& span) {
+            return span.lower <= trial.speed && trial.speed <= span.upper;
+        });
+        if (branch == search->branches.end() || pos == search->covered_branches.end() ||
+            interval == search->intervals.end())
+            return std::unexpected(Failure(Code::StaleGeneration, "flutter.trial"));
+        auto& anchor = anchors[static_cast<std::size_t>(pos - search->covered_branches.begin())];
+        if (trial.from && (!anchor || anchor->speed() != *trial.from ||
+                           anchor->equilibrium().branch.conditions.key.generation != trial.parent))
+            return std::unexpected(Failure(Code::StaleGeneration, "flutter.parent"));
+        auto point = io::prepare_flutter_point(checked, si, files, trial.branch, trial.speed, stop,
+                                               progress);
+        if (!point)
+            return std::unexpected(point.error());
+        const auto& data = point->plate().input().data();
+        if (!data.window || data.source.digest != search->source.digest ||
+            data.requirements.digest != search->requirements.digest)
+            return std::unexpected(Failure(Code::StaleGeneration, "flutter.source"));
+        auto clock = numeric::ExecutionBudget::start(progress.start, point->numerics().execution);
+        if (!clock)
+            return std::unexpected(clock.error());
+        auto limits = material_controls(&point->numerics(), search->step, data.window->intervals);
+        if (!limits)
+            return std::unexpected(limits.error());
+        const auto proof = certify(point->plate(), point->numerics(), stop);
+        if (!proof)
+            return std::unexpected(proof.error());
+        const coupled::transfer::Key key{1, trial.attempt, data.shell, 1, 1};
+        auto history =
+            trial.from ? io::CaseHistory::continue_flutter(std::move(*point), key, limits->cfg,
+                                                           limits->controls.solve, *anchor, stop)
+                       : io::CaseHistory::prepare_flutter(std::move(*point), key, limits->cfg,
+                                                          limits->controls.solve, stop);
+        if (!history)
+            return std::unexpected(history.error());
+        const auto spent = (*history)->execution(stop);
+        if (!spent)
+            return std::unexpected(spent.error());
+        progress.iterations += spent->spent.iterations;
+        auto candidate = (*history)->anchor();
+        auto visit =
+            visitor.visit(*search, *branch, *interval, trial.speed, std::move(*history), stop);
+        if (!visit)
+            return std::unexpected(visit.error());
+        auto end = clock->inspect(stop);
+        if (!end)
+            return std::unexpected(end.error());
+        auto accepted = queue->submit(
+            trial, trial.from ? io::FlutterReport::Corrected : io::FlutterReport::Seed, stop);
+        if (!accepted)
+            return std::unexpected(accepted.error());
+        anchor = std::move(candidate);
+    }
+    for (const auto& range : queue->ranges()) {
+        if (range.state == io::FlutterState::PointLimit)
+            return std::unexpected(Failure(Code::ResourceExceeded, "flutter.point_limit"));
+        if (range.state != io::FlutterState::ReachedUpper)
+            return std::unexpected(
+                Failure(Code::EigenCoverageUnresolved, "flutter.unresolved_range"));
     }
     return {};
 } catch (numeric::Code code) {
