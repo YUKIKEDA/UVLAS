@@ -83,6 +83,7 @@ add_library(uvlas_operators STATIC
     io/endpoint_chunks.cpp
     io/stencil_chunks.cpp
     coupled/static_j1.cpp
+    coupled/free_age.cpp
     coupled/pg_motion.cpp
     coupled/transient_j1.cpp
     coupled/endpoint_history.cpp
