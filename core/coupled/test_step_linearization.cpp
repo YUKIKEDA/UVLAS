@@ -454,6 +454,208 @@ void loaded_window(F run) {
                          {}};
     run(t, model, parent, x, c, a, e);
 }
+// Assemble uncondensed columns with the same two-word aerodynamic inputs
+// used by the production tangent. Local widths below are conditional on
+// those inputs. They do not certify the preceding map or a solved history.
+struct OriginalColumn {
+    std::vector<std::pair<Q, Q>> rows;
+    uvlas::coupled::transfer::Widths base, direction;
+    std::uint64_t steps;
+};
+OriginalColumn original_column(const Trial& t, const j1::TransientInput& x,
+                               const j1::TransientLimits& e, shell::Bdf2Point& point, bool plate,
+                               W gamma, bool material) {
+    const auto& model = t.model;
+    const auto& trial = model.plate.trial;
+    const auto& chart = trial.chart;
+    auto grid = model.grid;
+    grid.key = x.key;
+    auto dr = t.u, du = t.u;
+    if (plate) {
+        dr.front()[2] = 1;
+        du.front()[2] = 3 / (2 * model.plate.step);
+    }
+    const auto q = take(chart.position(x.structure.position, e.plate.chart));
+    const auto v = take(chart.tangent(x.structure.velocity, e.plate.chart));
+    const auto dq = take(chart.tangent({t.id, dr}, e.plate.chart));
+    const auto dv = take(chart.tangent({t.id, du}, e.plate.chart));
+    const auto motion = take(
+        j1::moving_wing(trial.patch, grid, {x.key, q, v, {1}}, {x.key, dq, dv, {1}}, e.mapping));
+    const auto& m = motion.value;
+    const auto& parent = *x.parent;
+    std::vector<flow::MaterialPosition> d;
+    for (const auto& p : x.positions)
+        d.push_back({p.id, {}});
+    if (material)
+        d.front().position[2].hi = 1;
+    const std::array given{
+        flow::CirculationVariation{parent.wake()->circulation().front().face, gamma}};
+    const flow::UnsteadyDirection direction{parent.wake(),
+                                            m.kinematics,
+                                            flow::FixedHistory{},
+                                            motion.bound,
+                                            motion.dofs,
+                                            {},
+                                            motion.stations,
+                                            d,
+                                            {},
+                                            {},
+                                            {},
+                                            {},
+                                            {},
+                                            std::span<const flow::CirculationVariation>{given}};
+    const auto air = take(flow::linearize_unsteady({parent.wake(),
+                                                    m.contact,
+                                                    m.kinematics,
+                                                    m.stations,
+                                                    x.positions,
+                                                    {},
+                                                    {3},
+                                                    model.growth.id,
+                                                    model.growth.input_revision,
+                                                    x.wind,
+                                                    x.origin,
+                                                    model.air_density,
+                                                    flow::FixedAge{2}},
+                                                   direction, e.flow, e.tangent_residual_scale));
+    const auto loads = take(j1::plate_forces(motion, air, e.mapping.actions));
+    const std::stop_token stop;
+    chart_detail::Work work{e.plate.integration, stop};
+    const auto f = j1::force_detail::assemble(chart, x.structure.load, loads.value, e.value, work,
+                                              0, &e.plate.chart);
+    const auto df = j1::force_detail::assemble(chart, {t.id, t.zero}, loads.derivative,
+                                               e.derivative, work, 0, &e.plate.chart);
+    const auto state = take(shell::plate_bdf2(
+        model.plate, x.time, {x.structure.position, x.structure.velocity, {t.id, f.total}},
+        {{t.id, dr}, {t.id, du}, {t.id, df.total}}, {parent.current(), parent.earlier()}, {},
+        e.plate, stop, e.projection, &point));
+    const auto radius =
+        j1::force_detail::assemble(chart, {t.id, t.zero}, loads.derivative, e.derivative, work,
+                                   state.derivative_width, &e.plate.chart);
+    REQUIRE(state.derivative.kinematic == t.u);
+    OriginalColumn result{{}, m.error, motion.direction_error, air.value.usage.steps};
+    const auto& force = state.derivative.balance.dual.free_force;
+    for (std::size_t i = 0; i < force.size(); ++i)
+        for (unsigned k = 0; k < 3; ++k)
+            result.rows.emplace_back(force[i][k], radius.width.at(i)[k]);
+    REQUIRE(air.rows.size() == 1);
+    result.rows.push_back(j1::grid::read(air.rows.front().equation.residual));
+    for (const auto& r : air.transport)
+        for (const auto& eq : r.residual)
+            result.rows.push_back(j1::grid::read(eq));
+    REQUIRE(result.rows.size() == 229);
+    REQUIRE(result.steps > 0);
+    REQUIRE(result.base.metres > 0);
+    REQUIRE(result.base.tangent > 0);
+    REQUIRE(result.base.coefficient > 0);
+    if (plate) {
+        REQUIRE(result.direction.metres > 0);
+        REQUIRE(result.direction.speed > 0);
+        REQUIRE(result.direction.tangent > 0);
+        // Re-evaluate the unrounded station speed from the physical
+        // PG coefficients. This plate has unit metric radical.
+        j1::grid::Work mesh_work{e.mapping.actions, stop};
+        const auto mesh = j1::grid::build(trial.patch, grid, 0, e.mapping, mesh_work);
+        auto scalar = [](W word) -> Q { return Q(word.hi) + Q(word.lo); };
+        REQUIRE(m.stations.size() == 1);
+        const auto& station = m.stations.front();
+        Q speed{};
+        for (std::size_t i = 0; i < mesh.sites.size(); ++i) {
+            const auto& site = mesh.sites[i];
+            if (site.kind != uvlas::coupled::transfer::Kind::Collocation)
+                continue;
+            REQUIRE(site.id == station.face.value);
+            REQUIRE(mesh.rows.geometry.at(i).g == 1);
+            for (std::size_t j = 0; j < dv.size(); ++j) {
+                const auto& shape = mesh.rows.shapes.at(i * dv.size() + j).value;
+                speed += (shape.a + shape.b) * dv[j][2];
+            }
+        }
+        const Q gap = abs(speed - scalar(motion.stations.at(0).surface_velocity[2]));
+        REQUIRE(gap <= result.direction.speed);
+        PgTriple area{};
+        for (unsigned k = 0; k < 3; ++k) {
+            const auto i = (k + 1) % 3, j = (k + 2) % 3;
+            area[k] = scalar(station.chord_tangent[i]) * scalar(station.span_tangent[j]) -
+                      scalar(station.chord_tangent[j]) * scalar(station.span_tangent[i]);
+        }
+        const Q norm2 = area[0] * area[0] + area[1] * area[1] + area[2] * area[2];
+        REQUIRE(norm2 > 0);
+        const Q projected2 = gap * gap * area[2] * area[2];
+        const Q conditional = result.rows[216].second;
+        // A nonzero contribution below the local width still needs to
+        // be added. The aggregate speed bound, if assigned to this
+        // component, admits a change beyond the entire local interval.
+        REQUIRE(projected2 > 0);
+        REQUIRE(projected2 < conditional * conditional * norm2);
+        const auto& speed_bound = result.direction.speed;
+        REQUIRE(speed_bound * speed_bound * area[2] * area[2] >
+                4 * conditional * conditional * norm2);
+    }
+    return result;
+}
+TEST_CASE("Original fixed-window columns reproduce the condensed tangent at packed inputs",
+          "[J1-D04][J1-D05][UW-D04]") {
+    loaded_window([](const Trial& t, const auto& model, const auto& parent, const auto& x,
+                     const auto&, const auto&, const auto& e) {
+        shell::Bdf2Point point;
+        const auto p = original_column(t, x, e, point, true, {}, false);
+        const auto g = original_column(t, x, e, point, false, {1, 0}, false);
+        const auto z = original_column(t, x, e, point, false, {}, true);
+        REQUIRE(abs(p.rows[216].first) > p.rows[216].second);
+        REQUIRE(abs(g.rows[216].first) > g.rows[216].second);
+        REQUIRE(abs(z.rows[216].first) > z.rows[216].second);
+        // A low-order circulation term must change the uncondensed
+        // normal equation even when binary64 rounds it away.
+        constexpr double low = 0x1p-60;
+        const auto both = original_column(t, x, e, point, false, {1, low}, false);
+        const auto& [cg0, wg0] = g.rows[216];
+        const auto& [cg1, wg1] = both.rows[216];
+        REQUIRE(abs(cg1 - cg0) > wg1 + wg0);
+        REQUIRE(abs(cg1 - (1 + Q(low)) * cg0) <= wg1 + (1 + Q(low)) * wg0);
+        auto dr = t.u, du = t.u;
+        dr.front()[2] = 1;
+        du.front()[2] = 3 / (2 * model.plate.step);
+        std::vector<flow::MaterialPosition> d;
+        for (const auto& pos : x.positions)
+            d.push_back({pos.id, {}});
+        d.front().position[2].hi = 1;
+        const j1::TransientDirection dx{parent, x.key, {{t.id, dr}, {t.id, du}, {t.id, t.zero}},
+                                        d,      {},    {}};
+        const auto a =
+            take(j1::transient_action(model, x, dx, e, {}, nullptr, nullptr, flow::FixedAge{2}));
+        const auto& eq = a.flow.rows.front().equation;
+        const Q dg = Q(eq.circulation.hi) + Q(eq.circulation.lo);
+        REQUIRE(dg != 0);
+        std::size_t index{};
+        auto compare = [&](const Q& value, const Q& radius) {
+            CAPTURE(index);
+            const auto& [cp, wp] = p.rows.at(index);
+            const auto& [cg, wg] = g.rows.at(index);
+            const auto& [cz, wz] = z.rows.at(index++);
+            REQUIRE(wp >= 0);
+            REQUIRE(wg >= 0);
+            REQUIRE(wz >= 0);
+            const Q allowed = wp + abs(dg) * wg + wz + radius;
+            REQUIRE(abs(cp + cg * dg + cz - value) <= allowed);
+            if (index == 217)
+                REQUIRE(abs(cp + cz - value) > allowed);
+        };
+        const auto& force = a.structure.derivative.balance.dual.free_force;
+        for (std::size_t i = 0; i < force.size(); ++i)
+            for (unsigned k = 0; k < 3; ++k)
+                compare(force[i][k], a.derivative_width.at(i)[k]);
+        auto check = [&](const auto& r) {
+            const auto [c, w] = j1::grid::read(r);
+            compare(c, w);
+        };
+        check(eq.residual);
+        for (const auto& r : a.flow.transport)
+            for (const auto& v : r.residual)
+                check(v);
+        REQUIRE(index == 229);
+    });
+}
 TEST_CASE("First real Arnoldi cycle rejects incomplete coverage at the loaded equilibrium",
           "[.][J1-D04][J1-D05][N4-07]") {
     loaded_window([](const auto& t, const auto& model, const auto& parent, const auto& x,
