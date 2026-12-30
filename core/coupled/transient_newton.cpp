@@ -12,6 +12,14 @@
 #include <limits>
 
 namespace uvlas::coupled::j1 {
+namespace step_detail {
+using Sparse = Eigen::SparseMatrix<double, Eigen::ColMajor, numeric::Index>;
+using Factorization = Eigen::SparseLU<Sparse, Eigen::COLAMDOrdering<numeric::Index>>;
+struct Equilibrium {
+    TransientPoint point;
+    std::shared_ptr<const Factorization> factor;
+};
+} // namespace step_detail
 namespace {
 using namespace structure;
 using namespace structure::chart_detail;
@@ -57,7 +65,7 @@ struct Problem {
                 y.v[i][k] = (3 * y.r[i][k] - 4 * a.at(i)[k] + b.at(i)[k]) / (2 * m.plate.step);
         }
     }
-    TransientAction evaluate(const State& y, Plane high = {}, Plane low = {},
+    TransientAction evaluate(const State& y, TransientPoint& point, Plane high = {}, Plane low = {},
                              const step_detail::MappedHistory* history = nullptr) const {
         check();
         if ((!high.empty() && high.size() != 3 * (y.r.size() + y.x.size())) ||
@@ -94,7 +102,9 @@ struct Problem {
                                    seed.origin};
         const TransientDirection direction{seed.parent, y.key, {{id, dr}, {id, dv}, {id, zero}},
                                            dx,          {},    {}};
-        auto action = step_detail::evaluate(m, value, direction, history, c.endpoint, stop, window);
+        auto action = transient_action(
+            m, value, direction, c.endpoint, stop,
+            c.endpoint.projection && (!history || window) ? &point : nullptr, history, window);
         check();
         return take(std::move(action));
     }
@@ -139,8 +149,8 @@ struct Linear final : numeric::KrylovOperator {
     const State& y;
     const System& base;
     Rows rows;
-    using Sparse = Eigen::SparseMatrix<double, Eigen::ColMajor, numeric::Index>;
-    Eigen::SparseLU<Sparse, Eigen::COLAMDOrdering<numeric::Index>> factorization;
+    TransientPoint& point;
+    std::shared_ptr<const step_detail::Factorization> factorization;
     // Fixed structural right preconditioner for this Newton point only.
     // M acts independently in the three Cartesian components. Apply three
     // distinct scalar columns per pass and retain all K couplings. The
@@ -158,7 +168,7 @@ struct Linear final : numeric::KrylovOperator {
         if (n == 0 || matrix.order != y.r.size() * 3 ||
             matrix.order > limits.integration.bytes / sizeof(double) / matrix.order / 4)
             throw Code::ResourceExceeded;
-        Sparse k(n, n);
+        step_detail::Sparse k(n, n);
         k.reserve(n * n);
         PgValues columns(y.r.size());
         for (std::size_t first = 0; first < y.r.size(); first += 3) {
@@ -192,21 +202,30 @@ struct Linear final : numeric::KrylovOperator {
         }
         k.finalize();
         p.check();
-        factorization.compute(k);
+        auto prepared = std::make_shared<step_detail::Factorization>();
+        prepared->compute(k);
         p.check();
-        if (factorization.info() != Eigen::Success)
+        if (prepared->info() != Eigen::Success)
             throw Failure(Code::FactorizationFailed, "j1.dynamic.factor");
+        factorization = std::move(prepared);
     }
-    Linear(const Problem& problem, const State& state, const System& system, Rows r)
-        : p(problem), y(state), base(system), rows(r) {
-        factor();
+    Linear(const Problem& problem, const State& state, const System& system, Rows r,
+           TransientPoint& local, std::shared_ptr<const step_detail::Factorization> retained = {})
+        : p(problem),
+          y(state),
+          base(system),
+          rows(r),
+          point(local),
+          factorization(std::move(retained)) {
+        if (!factorization)
+            factor();
     }
     numeric::Result<Vector> precondition(Plane x, const std::stop_token&) const override {
         Vector z(x.begin(), x.end());
         const Eigen::Map<const Eigen::VectorXd> rhs(x.data(),
                                                     static_cast<Eigen::Index>(3 * y.r.size()));
-        const Eigen::VectorXd d = factorization.solve(rhs);
-        if (factorization.info() != Eigen::Success || !d.allFinite())
+        const Eigen::VectorXd d = factorization->solve(rhs);
+        if (factorization->info() != Eigen::Success || !d.allFinite())
             return std::unexpected(Failure(Code::LinearUnconverged, "j1.dynamic.solve"));
         std::copy_n(d.data(), 3 * y.r.size(), z.begin());
         const double h = (1 / p.factor).convert_to<double>();
@@ -218,7 +237,7 @@ struct Linear final : numeric::KrylovOperator {
     }
     numeric::Result<Vector> apply(Plane x, const std::stop_token&) const override {
         return attempt([&] {
-            auto d = collect(p.evaluate(y, x), p.c, true);
+            auto d = collect(p.evaluate(y, point, x), p.c, true);
             Vector z;
             for (const auto& v : d.residual)
                 z.push_back(v.convert_to<double>());
@@ -231,7 +250,7 @@ struct Linear final : numeric::KrylovOperator {
             System d;
             if (std::ranges::any_of(high, [](double v) { return v != 0; }) ||
                 std::ranges::any_of(low, [](double v) { return v != 0; }))
-                d = collect(p.evaluate(y, high, low), p.c, true);
+                d = collect(p.evaluate(y, point, high, low), p.c, true);
             Vector z;
             for (std::size_t i = 0; i < base.residual.size(); ++i) {
                 Q v = -base.residual[i], radius = base.width[i];
@@ -295,7 +314,8 @@ numeric::Result<TransientStep> solve_transient(const TransientModel& m, const Tr
                 {},
                 {seed.positions.begin(), seed.positions.end()}};
         p.kinematics(y);
-        auto a = p.evaluate(y);
+        TransientPoint local;
+        auto a = p.evaluate(y, local);
         auto system = collect(a, c, false);
         auto key = y.key;
         std::vector<double> fractions;
@@ -312,9 +332,10 @@ numeric::Result<TransientStep> solve_transient(const TransientModel& m, const Tr
             y.x.clear();
             for (const auto& r : rows)
                 y.x.push_back({r.id, r.position});
-            const Linear op(p, y, system, rows);
+            const Linear op(p, y, system, rows, local);
             auto step =
                 take(numeric::gmres(op, system.scales, c.linear_fraction / 2, c.linear, stop));
+            local = {}; // Discard before evaluating any line-search trial.
             products += step.actions;
             p.check();
             bool improved = false;
@@ -343,10 +364,12 @@ numeric::Result<TransientStep> solve_transient(const TransientModel& m, const Tr
                         v = grid::pack(words(v) + delta(), error,
                                        c.endpoint.mapping.conversion.metres);
                 try {
-                    auto candidate = p.evaluate(next);
+                    TransientPoint candidate_point;
+                    auto candidate = p.evaluate(next, candidate_point);
                     auto updated = collect(candidate, c, false);
                     if (updated.merit < system.merit) {
                         fractions.push_back(fraction);
+                        local = std::move(candidate_point);
                         y = std::move(next);
                         a = std::move(candidate);
                         system = std::move(updated);
@@ -501,8 +524,8 @@ StepVariation shift(const StepVariation& d, const TransientAction& a, const nume
 numeric::Result<StepLinearization>
 apply_linearization(const TransientModel& m, const TransientInput& x, const StepVariation& d,
                     const TransientControls& c, const std::stop_token& stop,
-                    numeric::ExecutionBudget* execution,
-                    std::optional<flow::FixedAge> window) noexcept {
+                    numeric::ExecutionBudget* execution, std::optional<flow::FixedAge> window,
+                    step_detail::Equilibrium* retained = nullptr) noexcept {
     return attempt([&] {
         Work work{c.endpoint.plate.integration, stop};
         work.charge();
@@ -573,7 +596,11 @@ apply_linearization(const TransientModel& m, const TransientInput& x, const Step
         problem.kinematics(y);
         if (!std::ranges::equal(y.v, s.velocity.values))
             throw Failure(Code::NonlinearUnconverged, "j1.step.kinematics");
-        const auto source = problem.evaluate(y, {}, {}, &history);
+        TransientPoint scratch;
+        auto& local = retained ? retained->point : scratch;
+        // Evaluating the source verifies all saved structural inputs before
+        // consulting the factor. Only the history variation changes.
+        const auto source = problem.evaluate(y, local, {}, {}, &history);
         if (!source.candidate->wake()->transport_converged() || collect(source, c, false).merit > 1)
             throw Failure(Code::NonlinearUnconverged, "j1.step.base");
         if (window)
@@ -583,10 +610,10 @@ apply_linearization(const TransientModel& m, const TransientInput& x, const Step
         for (const auto& row : rows)
             y.x.push_back({row.id, row.position});
         const auto rhs = collect(source, c, true);
-        const Linear op(problem, y, rhs, rows);
+        const Linear op(problem, y, rhs, rows, local, retained ? retained->factor : nullptr);
         const auto solution =
             take(numeric::gmres(op, rhs.scales, c.linear_fraction / 2, c.linear, stop));
-        auto action = problem.evaluate(y, solution.value, solution.low, &history);
+        auto action = problem.evaluate(y, local, solution.value, solution.low, &history);
         const auto residual = collect(action, c, true);
         if (residual.merit > Q(c.linear_fraction) ||
             std::ranges::any_of(action.structure.derivative.kinematic,
@@ -594,6 +621,8 @@ apply_linearization(const TransientModel& m, const TransientInput& x, const Step
             throw Failure(Code::LinearUnconverged, "j1.step.original");
         auto next = shift(d, action, solution, mapped, work);
         problem.check();
+        if (retained && !retained->factor)
+            retained->factor = op.factorization;
         return StepLinearization{std::move(next), std::move(action), old.direction_error,
                                  residual.merit, solution.actions};
     });
@@ -605,11 +634,28 @@ apply_step_linearization(const TransientModel& m, const TransientInput& x, const
                          numeric::ExecutionBudget* execution) noexcept {
     return apply_linearization(m, x, d, c, stop, execution, {});
 }
-numeric::Result<StepLinearization>
-apply_fixed_age_linearization(const TransientModel& m, const TransientInput& x,
-                              const StepVariation& d, aero::detail::FixedAge window,
-                              const TransientControls& c, const std::stop_token& stop,
-                              numeric::ExecutionBudget* execution) noexcept {
-    return apply_linearization(m, x, d, c, stop, execution, window);
+numeric::Result<StepLinearization> apply_fixed_age_linearization(
+    const TransientModel& m, const TransientInput& x, const StepVariation& d,
+    aero::detail::FixedAge window, const TransientControls& c, const std::stop_token& stop,
+    numeric::ExecutionBudget* execution, FixedAgeWorkspace* reuse) noexcept {
+    if (!reuse || !c.endpoint.projection)
+        return apply_linearization(m, x, d, c, stop, execution, window);
+    if (reuse->busy_.test_and_set())
+        return std::unexpected(numeric::Failure(numeric::Code::InvalidInput, "j1.step.busy"));
+    struct Release {
+        std::atomic_flag& busy;
+        ~Release() {
+            busy.clear();
+        }
+    } release{reuse->busy_};
+    return attempt([&] {
+        auto prepared = reuse->prepared_;
+        if (!prepared)
+            prepared = std::make_shared<step_detail::Equilibrium>();
+        auto result =
+            take(apply_linearization(m, x, d, c, stop, execution, window, prepared.get()));
+        reuse->prepared_ = std::move(prepared);
+        return result;
+    });
 }
 } // namespace uvlas::coupled::j1

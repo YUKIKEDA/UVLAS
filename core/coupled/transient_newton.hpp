@@ -3,6 +3,9 @@
 #include "numeric/execution.hpp"
 #include "numeric/gmres.hpp"
 
+#include <atomic>
+#include <memory>
+
 namespace uvlas::coupled::j1 {
 struct TransientSeed {
     TransientParent::Owner parent;
@@ -60,13 +63,27 @@ struct StepLinearization {
 apply_step_linearization(const TransientModel&, const TransientInput&, const StepVariation&,
                          const TransientControls&, const std::stop_token& stop = {},
                          numeric::ExecutionBudget* execution = nullptr) noexcept;
+namespace step_detail {
+struct Equilibrium;
+}
+// A single projected equilibrium, never a Krylov direction or a history
+// derivative. Once populated, every subsequent application must match the
+// same parent, trial and primal BDF2 data. Concurrent use is rejected.
+class FixedAgeWorkspace final {
+    std::atomic_flag busy_{};
+    std::shared_ptr<step_detail::Equilibrium> prepared_;
+    friend numeric::Result<StepLinearization>
+    apply_fixed_age_linearization(const TransientModel&, const TransientInput&,
+                                  const StepVariation&, aero::detail::FixedAge,
+                                  const TransientControls&, const std::stop_token&,
+                                  numeric::ExecutionBudget*, FixedAgeWorkspace*) noexcept;
+};
 // Apply the homogeneous full-history action at an exact fixed point. Input
 // positions use the actual successive material IDs (birth epochs 1..R).
 // The diagnostic action retains those IDs. Only next is rebound to the
 // unchanged equilibrium owner, so it can be applied again without truncation.
-[[nodiscard]] numeric::Result<StepLinearization>
-apply_fixed_age_linearization(const TransientModel&, const TransientInput&, const StepVariation&,
-                              aero::detail::FixedAge, const TransientControls&,
-                              const std::stop_token& stop = {},
-                              numeric::ExecutionBudget* execution = nullptr) noexcept;
+[[nodiscard]] numeric::Result<StepLinearization> apply_fixed_age_linearization(
+    const TransientModel&, const TransientInput&, const StepVariation&, aero::detail::FixedAge,
+    const TransientControls&, const std::stop_token& stop = {},
+    numeric::ExecutionBudget* execution = nullptr, FixedAgeWorkspace* = nullptr) noexcept;
 } // namespace uvlas::coupled::j1

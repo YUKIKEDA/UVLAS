@@ -20,5 +20,5 @@ struct ScaledHistoryProduct {
 apply_scaled_history(const TransientModel&, const TransientInput&, aero::detail::FixedAge,
                      std::span<const numeric::WordPair>, const HistoryScaling&,
                      const TransientControls&, const std::stop_token& = {},
-                     numeric::ExecutionBudget* = nullptr) noexcept;
+                     numeric::ExecutionBudget* = nullptr, FixedAgeWorkspace* = nullptr) noexcept;
 } // namespace uvlas::coupled::j1

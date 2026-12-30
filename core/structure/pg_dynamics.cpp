@@ -25,15 +25,39 @@ Q moment(const PgRow& x, const PgRow& y, const std::array<Q, 3>& scales) {
         return 0;
     return scales.at(a) * scales.at(b) / (i + 1) / (j + 1) / (k + 1);
 }
-PgValues mass(const PlateTrial& p, const Q& density, PgChartInput x, Work& w) {
-    const auto d = dimensions(p, w);
-    w.check(density);
-    if (density <= 0)
-        throw Code::InvalidInput;
+// A material start can have a very wide common mass-solve denominator.
+// Factor it out of the linear map so the inner sums need only the small
+// rational denominators of the basis, transform and cell moments.
+PlateInteger shared_denominator(PgChartInput x, Work& w) {
+    // Avoid an LCM pass for short inputs, in particular the GMRES directions.
+    w.charge(x.values.size());
+    const auto wide = [](const PgTriple& row) {
+        return std::ranges::any_of(
+            row, [](const Q& q) { return boost::multiprecision::msb(denominator(q)) >= 1024; });
+    };
+    if (std::ranges::none_of(x.values, wide))
+        return 1;
+    PlateInteger common = 1;
+    for (const auto& row : x.values)
+        for (const auto& q : row) {
+            w.charge();
+            const auto d = denominator(q);
+            if (d == 1 || d == common || common % d == 0)
+                continue;
+            const PlateInteger factor = d / boost::multiprecision::gcd(common, d);
+            if (Size{boost::multiprecision::msb(common)} + boost::multiprecision::msb(factor) + 1 >=
+                w.cap.integer_bits)
+                return 1;
+            common *= factor;
+        }
+    return common;
+}
+struct DirectMass {};
+PgValues mass_kernel(const PlateTrial& p, const Q& density, PgChartInput x, Work& w,
+                     const Dimensions& d, const PlateInteger& common) {
     const auto& t = p.patch.transform;
     const auto& b = t.basis();
     const auto n = b.basis.size(), m = b.rows.size();
-    validate(x, p.chart.data().id, n, w);
     const auto cells = d.cells * d.cells;
     storage<std::size_t>(w, cells);
     storage<std::size_t>(w, m);
@@ -41,11 +65,46 @@ PgValues mass(const PlateTrial& p, const Q& density, PgChartInput x, Work& w) {
     storage<PgTriple>(w, m, 3);
     storage<PgTriple>(w, m, 3);
     PgValues unscaled(n), weighted(n), out(n), field(m), integral(m);
+    // Reuse the output buffer until the last transform. Multiplication
+    // by the common denominator is an exact integer quotient per entry.
+    std::span<const PgTriple> input = x.values;
+    const Size shift = boost::multiprecision::msb(common);
+    if (shift) {
+        for (std::size_t i = 0; i < n; ++i)
+            for (unsigned k = 0; k < 3; ++k) {
+                w.charge();
+                const auto& q = x.values[i][k];
+                out[i][k] = numerator(q) * (common / denominator(q));
+                if (out[i][k] != 0 &&
+                    boost::multiprecision::msb(abs(numerator(out[i][k]))) >= w.cap.integer_bits)
+                    throw DirectMass{};
+            }
+        input = out;
+    }
+    const auto accumulate = [&](PgTriple& y, const PgTriple& a, const Q& v) {
+        if (!shift)
+            return add(y, a, v, w);
+        w.check(v);
+        for (unsigned k = 0; k < 3; ++k) {
+            auto& q = y[k];
+            q += v * a[k];
+            w.charge();
+            // The physical numerator divides the scaled numerator. Its
+            // denominator divides denominator(q) * common. Only reduce
+            // when the latter upper bound straddles the width limit.
+            if (q != 0 && boost::multiprecision::msb(abs(numerator(q))) >= w.cap.integer_bits)
+                throw DirectMass{};
+            if (boost::multiprecision::msb(denominator(q)) + shift + 1 >= w.cap.integer_bits)
+                w.check(Q(numerator(q), denominator(q) * common));
+        }
+    };
     transform(
-        t, [&](unsigned i, unsigned j, const Q& v) { add(unscaled[i], x.values[j], v, w); }, w);
+        t, [&](unsigned i, unsigned j, const Q& v) { accumulate(unscaled[i], input[j], v); }, w);
+    if (shift)
+        std::ranges::fill(out, PgTriple{});
     for (std::size_t i = 0; i < n; ++i)
         for (const auto& term : b.basis[i])
-            add(field.at(term.column), unscaled[i], term.weight, w);
+            accumulate(field.at(term.column), unscaled[i], term.weight);
     const Q z = d.half[2] / p.patch.frame.length;
     const std::array<Q, 3> scales{1, z, z * z / 2};
     for (const auto& scale : scales)
@@ -69,14 +128,44 @@ PgValues mass(const PlateTrial& p, const Q& density, PgChartInput x, Work& w) {
                 w.charge();
                 const auto v = moment(b.rows[i], b.rows[j], scales);
                 if (v != 0)
-                    add(integral[i], field[j], v * factor, w);
+                    accumulate(integral[i], field[j], v * factor);
             }
         }
     for (std::size_t i = 0; i < n; ++i)
         for (const auto& term : b.basis[i])
-            add(weighted[i], integral.at(term.column), term.weight, w);
-    transform(t, [&](unsigned i, unsigned j, const Q& v) { add(out[j], weighted[i], v, w); }, w);
+            accumulate(weighted[i], integral.at(term.column), term.weight);
+    transform(
+        t, [&](unsigned i, unsigned j, const Q& v) { accumulate(out[j], weighted[i], v); }, w);
+    if (shift)
+        for (auto& row : out)
+            for (auto& q : row) {
+                if (q != 0)
+                    q = Q(numerator(q), denominator(q) * common);
+                w.check(q);
+            }
     return out;
+}
+PgValues mass(const PlateTrial& p, const Q& density, PgChartInput x, Work& w) {
+    const auto d = dimensions(p, w);
+    w.check(density);
+    if (density <= 0)
+        throw Code::InvalidInput;
+    validate(x, p.chart.data().id, p.patch.transform.basis().basis.size(), w);
+    const auto common = shared_denominator(x, w);
+    if (common != 1) {
+        Work scaled = w;
+        try {
+            auto result = mass_kernel(p, density, x, scaled, d, common);
+            w.actions = scaled.actions;
+            w.bytes = scaled.bytes;
+            return result;
+        } catch (const DirectMass&) {
+            // A scaled numerator did not fit. Charge the work, then
+            // retry without factoring out the denominator.
+            w.actions = scaled.actions;
+        }
+    }
+    return mass_kernel(p, density, x, w, d, 1);
 }
 struct Step {
     const DynamicPlate& model;
@@ -182,8 +271,8 @@ struct Internal {
     Q width{}, derivative_width{};
 };
 Internal evaluate_internal(const DynamicPlate& p, PgChartInput position, PgChartInput direction,
-                           PlateLimits limits, std::optional<PgTraceLimits> projection,
-                           Work& work) {
+                           PlateLimits limits, std::optional<PgTraceLimits> projection, Work& work,
+                           const PlateSystem* retained, PlateSystem& assembled) {
     if (!projection) {
         auto a = take(plate_action(p.trial, position, direction, {}, limits, work.stop));
         return {std::move(a.position), std::move(a.direction), std::move(a.residual.internal),
@@ -191,14 +280,18 @@ Internal evaluate_internal(const DynamicPlate& p, PgChartInput position, PgChart
     }
     const auto& chart = p.trial.chart;
     Internal out;
-    out.position = take(chart.position(position, limits.chart, work.stop));
     out.direction = take(chart.tangent(direction, limits.chart, work.stop));
-    const auto full = take(PlateStiffness::original(p.trial, 256, limits, work.stop));
-    const auto matrix =
-        take(full.assemble({chart.equations().data().id, out.position}, *projection, work.stop));
-    const auto n = out.position.size();
+    if (!retained) {
+        out.position = take(chart.position(position, limits.chart, work.stop));
+        const auto full = take(PlateStiffness::original(p.trial, 256, limits, work.stop));
+        assembled = take(
+            full.assemble({chart.equations().data().id, out.position}, *projection, work.stop));
+    }
+    const auto& matrix = retained ? *retained : assembled;
+    const auto n = out.direction.size();
     storage<PgTriple>(work, 2 * n, 3);
-    out.force.resize(n);
+    if (!retained)
+        out.force.resize(n);
     out.variation.resize(n);
     Q magnitude{};
     PlateInteger common = 1;
@@ -223,7 +316,8 @@ Internal evaluate_internal(const DynamicPlate& p, PgChartInput position, PgChart
     const Q scale = matrix.scale / common;
     for (std::size_t i = 0; i < scaled.size(); ++i) {
         work.charge(scaled.size());
-        out.force.at(i / 3)[i % 3] = matrix.force.at(i) * matrix.scale;
+        if (!retained)
+            out.force.at(i / 3)[i % 3] = matrix.force.at(i) * matrix.scale;
         PlateInteger sum = 0;
         if (magnitude != 0)
             for (std::size_t j = 0; j < scaled.size(); ++j) {
@@ -274,26 +368,93 @@ numeric::Result<PlateStart> plate_start(const DynamicPlate& p, const Q& time, Pl
         return PlateStart{std::move(h), std::move(prior), std::move(plate.position), std::move(b)};
     });
 }
+struct Bdf2Point::Data {
+    PlateSystem matrix;
+    DynamicAction value;
+    PlateHistory parent, earlier;
+    PgValues velocity, load;
+    Isotropic material;
+    Rational density, step;
+    PlateLimits limits;
+    PgTraceLimits projection;
+
+    static bool same(PgTraceLimits a, PgTraceLimits b) {
+        return a.rows == b.rows && a.nonzeros == b.nonzeros && a.bytes == b.bytes &&
+               a.actions == b.actions && a.integer_bits == b.integer_bits;
+    }
+    static bool same(const PlateHistory& a, const PlateHistory& b) {
+        return a.id == b.id && a.time == b.time && a.origin == b.origin &&
+               a.position == b.position && a.velocity == b.velocity;
+    }
+    void verify(const Step& s, PlateEndpoint x, PlateStencil history,
+                PgTraceLimits projected) const {
+        // Do not trust a reused address or a caller-provided state number.
+        // dimensions also verifies the actual transform and frame identity.
+        const auto& p = s.model;
+        const auto& law = p.trial.material;
+        const auto& base = value.endpoint;
+        if (base.id != s.id || base.time != s.time || density != p.density || step != p.step ||
+            material.young != law.young || material.poisson != law.poisson ||
+            !same(projected, projection) || !same(s.limits.chart, limits.chart) ||
+            !same(s.limits.integration, limits.integration) ||
+            s.limits.determinant_splits != limits.determinant_splits || x.position.id != s.id ||
+            x.velocity.id != s.id || x.load.id != s.id ||
+            !std::ranges::equal(base.position, x.position.values) ||
+            !std::ranges::equal(velocity, x.velocity.values) ||
+            !std::ranges::equal(load, x.load.values) || !same(parent, history.parent) ||
+            !same(earlier, history.earlier))
+            throw Failure(Code::StaleGeneration, "pg.dynamics.point");
+    }
+};
 numeric::Result<DynamicPair> plate_bdf2(const DynamicPlate& p, const Q& time, PlateEndpoint x,
                                         PlateEndpoint dx, PlateStencil history,
                                         std::optional<PlateStencil> dh, PlateLimits limits,
                                         const std::stop_token& stop,
-                                        std::optional<PgTraceLimits> projection) noexcept {
+                                        std::optional<PgTraceLimits> projection,
+                                        Bdf2Point* point) noexcept {
     return attempt([&] {
         Work w{limits.integration, stop};
         Step s(p, time, limits, w);
-        s.check(history.parent, true);
-        s.check(history.earlier, false);
+        const auto* reuse = point ? point->state_.get() : nullptr;
+        if (point && !projection)
+            throw Code::InvalidInput;
+        if (reuse)
+            reuse->verify(s, x, history, *projection);
+        else {
+            s.check(history.parent, true);
+            s.check(history.earlier, false);
+        }
         if (dh) {
             s.check(dh->parent, true);
             s.check(dh->earlier, false);
             if (dh->earlier.origin != history.earlier.origin)
                 throw Code::InvalidInput;
         }
-        auto plate = evaluate_internal(p, x.position, dx.position, limits, projection, w);
-        return DynamicPair{s.action(x, history, std::move(plate.position), std::move(plate.force)),
-                           s.action(dx, dh, std::move(plate.direction), std::move(plate.variation)),
-                           plate.width, plate.derivative_width};
+        PlateSystem assembled;
+        auto plate = evaluate_internal(p, x.position, dx.position, limits, projection, w,
+                                       reuse ? &reuse->matrix : nullptr, assembled);
+        if (point) {
+            // Retain one value (3 free and 6 full vectors plus lambda),
+            // two histories and the free velocity and full applied load.
+            // On a hit the returned primal is a separate owned copy.
+            storage<Bdf2Point::Data>(w, 1);
+            storage<PgTriple>(
+                w, 6 * s.free_count + 9 * s.n + s.chart.equations().data().original.size(), 3);
+        }
+        DynamicPair result{
+            reuse ? reuse->value
+                  : s.action(x, history, std::move(plate.position), std::move(plate.force)),
+            s.action(dx, dh, std::move(plate.direction), std::move(plate.variation)), plate.width,
+            plate.derivative_width};
+        if (point && !reuse) {
+            // Move the assembled matrix out of its projection workspace.
+            point->state_ = std::make_shared<const Bdf2Point::Data>(
+                Bdf2Point::Data{std::move(assembled), result.value, history.parent, history.earlier,
+                                PgValues(x.velocity.values.begin(), x.velocity.values.end()),
+                                PgValues(x.load.values.begin(), x.load.values.end()),
+                                p.trial.material, p.density, p.step, limits, *projection});
+        }
+        return result;
     });
 }
 } // namespace uvlas::structure::shell

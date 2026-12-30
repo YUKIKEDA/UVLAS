@@ -51,7 +51,7 @@ numeric::Result<HistoryProduct>
 apply_history_vector(const TransientModel& m, const TransientInput& x,
                      aero::detail::FixedAge window, std::span<const Word> values,
                      const Rational& limit, const TransientControls& c, const std::stop_token& stop,
-                     numeric::ExecutionBudget* execution) noexcept {
+                     numeric::ExecutionBudget* execution, FixedAgeWorkspace* reusable) noexcept {
     return attempt([&] {
         Work work{c.endpoint.plate.integration, stop};
         work.check(limit);
@@ -116,7 +116,8 @@ apply_history_vector(const TransientModel& m, const TransientInput& x,
             d.released.push_back({b.trailing, b.epoch, read()});
         if (!input.empty())
             throw Code::InvalidInput;
-        auto step = checked(apply_fixed_age_linearization(m, x, d, window, c, stop, execution));
+        auto step =
+            checked(apply_fixed_age_linearization(m, x, d, window, c, stop, execution, reusable));
         const auto& next = step.next;
         std::vector<Word> y;
         y.reserve(values.size());

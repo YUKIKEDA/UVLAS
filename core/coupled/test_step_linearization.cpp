@@ -484,8 +484,8 @@ TEST_CASE("First real Arnoldi cycle rejects incomplete coverage at the loaded eq
 }
 TEST_CASE("A loaded free age equilibrium holds its closed material window for one J1 step",
           "[J1-D04][J1-D05][UW-D04]") {
-    loaded_window([](const auto& t, const auto& model, const auto& parent, const auto& x,
-                     const auto& c, const j1::Conditions& a, const auto& e) {
+    loaded_window([](auto& t, const auto& model, const auto& parent, const auto& x, const auto& c,
+                     const j1::Conditions& a, const auto& e) {
         // Perturb the previous position of the surviving material point.
         // At the new tail BDF2 contributes -1/3 times this increment plus
         // the response of the full induced velocity and structural solve.
@@ -543,6 +543,20 @@ TEST_CASE("A loaded free age equilibrium holds its closed material window for on
         for (std::size_t i = 0; i < candidate.size(); ++i)
             REQUIRE(candidate[i] == total(mapped.values[i]));
         REQUIRE(std::abs(6 * candidate[material] - dx.convert_to<double>()) <= 1e-10);
+        // A different vector changes only the RHS and derivative. Reuse
+        // the same physical state and check every sign against the cold solve.
+        direction[source] = -direction[source];
+        REQUIRE(op.apply(direction, candidate, {}));
+        for (std::size_t i = 0; i < candidate.size(); ++i)
+            REQUIRE(candidate[i] == -total(mapped.values[i]));
+        // Even an unchanged stamp cannot justify reusing a different PG load.
+        t.zero.front()[0] = Q(1, 1LL << 40);
+        const auto altered = op.apply(direction, candidate, {});
+        t.zero.front()[0] = 0;
+        REQUIRE_FALSE(altered);
+        REQUIRE(altered.error().code == Code::StaleGeneration);
+        for (std::size_t i = 0; i < candidate.size(); ++i)
+            REQUIRE(candidate[i] == -total(mapped.values[i]));
         REQUIRE(product.values.size() == input.size());
         REQUIRE(product.conversion <= width);
         const auto& result = product.step;
