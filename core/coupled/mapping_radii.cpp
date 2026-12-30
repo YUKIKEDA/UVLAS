@@ -199,6 +199,14 @@ Radii evaluate(const Input& in, Work& work) {
         return result;
     };
     Radii out;
+    if (in.trailing_only) {
+        out.trailing_speed.reserve(p + 1);
+        for (std::size_t i = p + 1; i < n; ++i)
+            out.trailing_speed.push_back(field(points[i]).mixed);
+        work.charge(0);
+        out.actions = work.used;
+        return out;
+    }
     out.vertex_force.resize(n);
     out.normal_speed.reserve(p);
     out.material_speed.reserve(n);

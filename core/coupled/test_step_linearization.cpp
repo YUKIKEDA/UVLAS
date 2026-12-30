@@ -461,6 +461,87 @@ void loaded_window(F run) {
                          {}};
     run(t, model, parent, x, c, a, e);
 }
+TEST_CASE("Mapping radii cover both endpoints of a loaded fixed-age birth",
+          "[.mapping-parent][J1-D05][N4-07]") {
+    loaded_window([](const Trial& t, const auto& model, const auto& parent, const auto& x,
+                     const auto& c, const auto&, const auto& e) {
+        const auto& w = *parent->wake();
+        j1::StepVariation history{};
+        history.owner = parent;
+        history.current = {t.id, parent->current().time, t.u, t.zero, parent->current().origin};
+        history.earlier = {t.id, parent->earlier().time, t.u, t.zero, parent->earlier().origin};
+        for (const auto& g : w.circulation())
+            history.circulation.push_back({g.face, {0x1p-11, 0x1p-95}});
+        for (const auto& g : w.prior_circulation())
+            history.prior.push_back({g.face, {-0x1p-10, 0x1p-100}});
+        for (const auto& r : w.rows())
+            history.material.push_back({r.id, xyz(0, 0, 0x1p-10), xyz(0x1p-12, 0, 0)});
+        for (const auto& b : w.bands())
+            if (b.epoch != w.material_epoch())
+                history.released.push_back({b.trailing, b.epoch, {0x1p-8, 0x1p-90}});
+        for (auto& r : history.current.position)
+            r[2] = Q(1, 32768);
+        const auto step = take(j1::apply_fixed_age_linearization(model, x, history, {2}, c));
+        const auto& trial = model.plate.trial;
+        auto grid = model.grid;
+        grid.key = x.key;
+        const auto q = take(trial.chart.position(x.structure.position, e.plate.chart));
+        const auto v = take(trial.chart.tangent(x.structure.velocity, e.plate.chart));
+        const auto& state = step.next.current;
+        const auto dq = take(trial.chart.tangent({t.id, state.position}, e.plate.chart));
+        auto measured = take(j1::mapping::measured_wing(
+            trial.patch, grid, {x.key, q, v, {1}}, {x.key, dq, state.velocity, {1}}, e.mapping));
+        std::vector<Position> positions;
+        for (const auto& p : step.next.material)
+            positions.push_back(p.position);
+        auto radii = [&](std::uint64_t actions, std::stop_token stop = {}) {
+            return j1::mapping::endpoint_radii(model, x, e, measured, step.action.flow, positions,
+                                               &history, {1, 131072, actions}, stop);
+        };
+        const auto result = take(radii(1000000));
+        REQUIRE(result.vertex_force.size() == 4);
+        REQUIRE(result.normal_speed.size() == 1);
+        REQUIRE(result.transport.size() == 4);
+        for (const auto* group : {&result.vertex_force, &result.normal_speed, &result.transport})
+            for (const auto& radius : *group)
+                REQUIRE(radius > 0);
+        REQUIRE(radii(result.actions));
+        auto reject = [](const auto& r, Code code) {
+            REQUIRE_FALSE(r);
+            REQUIRE(r.error().code == code);
+        };
+        reject(radii(result.actions - 1), Code::ResourceExceeded);
+        reject(j1::mapping::endpoint_radii(model, x, e, measured, step.action.flow, positions,
+                                           nullptr, {1, 131072, result.actions}),
+               Code::StaleGeneration);
+        history.prior.front().delta.hi += 1;
+        reject(radii(result.actions), Code::StaleGeneration);
+        history.prior.front().delta.hi -= 1;
+        // A perturbation to the oldest release only enters the
+        // parent velocity at birth; its band leaves the current sheet.
+        const auto saved = history.released.front().mu;
+        history.released.front().mu = {0x1p12, 0};
+        const auto amplified = take(radii(result.actions));
+        REQUIRE(amplified.vertex_force == result.vertex_force);
+        REQUIRE(amplified.normal_speed == result.normal_speed);
+        for (std::size_t i = 0; i < 2; ++i) {
+            REQUIRE(amplified.transport[i] == result.transport[i]);
+            REQUIRE(amplified.transport[i + 2] > result.transport[i + 2]);
+        }
+        history.released.front().mu = saved;
+        std::stop_source source;
+        source.request_stop();
+        reject(radii(result.actions, source.get_token()), Code::Cancelled);
+        ++history.material.front().id.epoch.value;
+        reject(radii(result.actions), Code::StaleGeneration);
+        --history.material.front().id.epoch.value;
+        ++measured.motion.value.key.generation;
+        reject(radii(result.actions), Code::StaleGeneration);
+        --measured.motion.value.key.generation;
+        positions.pop_back();
+        reject(radii(result.actions), Code::InvalidInput);
+    });
+}
 using j1::column_test::original_column;
 // Extended diagnostic only. Redirect stdout to preserve exact rationals.
 TEST_CASE("Uncondensed fixed-window matrix with per-site input errors",
