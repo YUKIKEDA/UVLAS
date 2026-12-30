@@ -125,7 +125,7 @@ struct Reader {
         if (mac > 1)
             throw Failure(Code::InvalidInput, "flutter.mac");
         // Conversion checks the actual SI enclosure including pi. For the
-        // sign only, strip the strictly positive degree-to-radian factor.
+        // exact threshold, retain the coefficient in its original angular unit.
         // Four retained SI recipes, each with numerator and divisor.
         charge(8, 1);
         charge(each.token.bytes, 8);
@@ -135,7 +135,9 @@ struct Reader {
         const auto coefficient =
             read_detail::read_value(field(association, "subspace_angle_maximum"), units,
                                     angle.original.dimension(), each.token);
-        check(take(coefficient.materialize(each.exact)) >= 0);
+        charge(2, each.exact.bits / 8 + 1);
+        auto limit = take(coefficient.materialize(each.exact));
+        check(limit >= 0);
         tick();
         return {source,
                 request,
@@ -153,7 +155,8 @@ struct Reader {
                 std::move(angle),
                 refs(association, "physical_observations"),
                 refs(coverage, "branches"),
-                refs(coverage, "mode_observations")};
+                refs(coverage, "mode_observations"),
+                std::move(limit)};
     }
 };
 } // namespace

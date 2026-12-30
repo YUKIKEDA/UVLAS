@@ -89,40 +89,91 @@ numeric::Result<FlutterMode> FlutterMode::prepare(const CaseHistory& point,
         return result;
     });
 }
+std::pair<FlutterMode::Fields, FlutterMode::Fields>
+FlutterMode::comparison(std::span<const FlutterMode> previous, std::span<const FlutterMode> current,
+                        const FlutterSearch& search, numeric::SearchLimits limits,
+                        const std::stop_token& stop, const numeric::RootGroup* group) {
+    if (stop.stop_requested())
+        throw Code::Cancelled;
+    const auto count = group ? group->reference.size() : previous.size();
+    if (!count || count != (group ? group->observed.size() : current.size()))
+        throw Code::EigenCoverageUnresolved;
+    if (count > limits.roots || count > limits.actions / count)
+        throw Code::ResourceExceeded;
+    auto validate = [&](std::span<const std::size_t> indices, std::size_t size) {
+        for (std::size_t i = 0; i < count; ++i) {
+            if (stop.stop_requested())
+                throw Code::Cancelled;
+            if (indices[i] >= size || std::ranges::contains(indices.first(i), indices[i]))
+                throw Code::InvalidInput;
+        }
+    };
+    if (group) {
+        validate(group->reference, previous.size());
+        validate(group->observed, current.size());
+    }
+    const auto& a = previous[group ? group->reference.front() : 0];
+    const auto& b = current[group ? group->observed.front() : 0];
+    if (a.speed_ == b.speed_ || a.stamp_ == b.stamp_ || a.source_ != search.source.digest ||
+        a.requirements_ != search.requirements.digest || a.step_ != search.step ||
+        std::ranges::find(search.covered_branches, a.branch_) == search.covered_branches.end())
+        throw Code::StaleGeneration;
+    auto fields = [&](std::span<const FlutterMode> modes, const FlutterMode& base,
+                      const std::vector<std::size_t>* indices) {
+        std::vector<numeric::MassField> result;
+        result.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto& m = modes[indices ? indices->at(i) : i];
+            if (stop.stop_requested())
+                throw Code::Cancelled;
+            if (m.stamp_ != base.stamp_ || m.speed_ != base.speed_ || m.source_ != a.source_ ||
+                m.requirements_ != a.requirements_ || m.step_ != a.step_ ||
+                m.branch_ != a.branch_ || m.chart_ != a.chart_ ||
+                m.stamp_.model != a.stamp_.model || m.stamp_.layout != a.stamp_.layout)
+                throw Code::StaleGeneration;
+            result.push_back(m.field());
+        }
+        return result;
+    };
+    return {fields(previous, a, group ? &group->reference : nullptr),
+            fields(current, b, group ? &group->observed : nullptr)};
+}
 numeric::Result<std::vector<numeric::RootGroup>>
 FlutterMode::match(std::span<const FlutterMode> previous, std::span<const FlutterMode> current,
                    const FlutterSearch& search, numeric::SearchLimits limits, std::uint64_t bits,
                    const std::stop_token& stop) noexcept {
     return checked<std::vector<numeric::RootGroup>>([&] {
-        if (stop.stop_requested())
-            throw Code::Cancelled;
-        if (previous.empty() || previous.size() != current.size())
-            throw Code::EigenCoverageUnresolved;
-        if (previous.size() > limits.roots || previous.size() > limits.actions / previous.size())
-            throw Code::ResourceExceeded;
-        const auto& a = previous.front();
-        const auto& b = current.front();
-        if (a.speed_ == b.speed_ || a.stamp_ == b.stamp_ || a.source_ != search.source.digest ||
-            a.requirements_ != search.requirements.digest || a.step_ != search.step ||
-            std::ranges::find(search.covered_branches, a.branch_) == search.covered_branches.end())
-            throw Code::StaleGeneration;
-        auto fields = [&](std::span<const FlutterMode> modes) {
-            std::vector<numeric::MassField> result;
-            result.reserve(modes.size());
-            for (const auto& m : modes) {
-                if (stop.stop_requested())
-                    throw Code::Cancelled;
-                if (m.stamp_ != modes.front().stamp_ || m.speed_ != modes.front().speed_ ||
-                    m.source_ != a.source_ || m.requirements_ != a.requirements_ ||
-                    m.step_ != a.step_ || m.branch_ != a.branch_ || m.chart_ != a.chart_ ||
-                    m.stamp_.model != a.stamp_.model || m.stamp_.layout != a.stamp_.layout)
-                    throw Code::StaleGeneration;
-                result.push_back(m.field());
-            }
-            return result;
-        };
-        const auto left = fields(previous), right = fields(current);
+        const auto [left, right] = comparison(previous, current, search, limits, stop);
         return take(numeric::mass_mac_groups(left, right, search.mac_minimum, limits, bits, stop));
+    });
+}
+numeric::Result<numeric::AngleDecision>
+FlutterMode::subspace(std::span<const FlutterMode> previous, std::span<const FlutterMode> current,
+                      const FlutterSearch& search, numeric::SubspaceLimits limits,
+                      const std::stop_token& stop) noexcept {
+    return compare_subspace(previous, current, nullptr, search, limits, stop);
+}
+numeric::Result<numeric::AngleDecision>
+FlutterMode::subspace(std::span<const FlutterMode> previous, std::span<const FlutterMode> current,
+                      const numeric::RootGroup& group, const FlutterSearch& search,
+                      numeric::SubspaceLimits limits, const std::stop_token& stop) noexcept {
+    return compare_subspace(previous, current, &group, search, limits, stop);
+}
+numeric::Result<numeric::AngleDecision>
+FlutterMode::compare_subspace(std::span<const FlutterMode> previous,
+                              std::span<const FlutterMode> current, const numeric::RootGroup* group,
+                              const FlutterSearch& search, numeric::SubspaceLimits limits,
+                              const std::stop_token& stop) noexcept {
+    return checked<numeric::AngleDecision>([&] {
+        const auto [left, right] =
+            comparison(previous, current, search, limits.search, stop, group);
+        const auto& recipe = search.subspace_angle_maximum.original;
+        if (recipe.dimension() != Dimension{0, 0, 0, 1})
+            throw Code::InvalidInput;
+        const auto unit = recipe.units().angle == Angle::degree ? numeric::AngularUnit::Degrees
+                                                                : numeric::AngularUnit::Radians;
+        return take(
+            numeric::subspace_angle(left, right, {search.angle_coefficient, unit}, limits, stop));
     });
 }
 } // namespace uvlas::io
