@@ -418,6 +418,23 @@ def make(output, label):
         if label == "solve-flutter-extract":
             eigen.update(ncv=8, backend_tolerance=1e-10)
             eigen["limits"]["maximum_backend_iterations"] = 8
+        if label.startswith("solve-flutter-metric"):
+            arc = analysis["branches"][0]["continuation"]["arclength"]
+            arc["speed_scale"] = 13
+            rows = arc["state_scales"]
+            for i, values in enumerate(([2, 3, 4], [5, 6, 7], [8], [9, 10, 11], [12])):
+                rows[i]["values"] = values
+                case["numerics"]["scales"][i]["values"] = values.copy()
+            if label == "solve-flutter-metric-free-zero":
+                other = copy.deepcopy(analysis["branches"][0])
+                other["id"] = "2"
+                other["continuation"]["arclength"]["speed_scale"] = 26
+                analysis["branches"].append(other)
+                analysis["search"]["coverage"]["branches"].append("2")
+            if "mismatch" in label:
+                rows[3]["values"][2] = 12
+            if "eliminated" in label:
+                rows[4]["values"][0] = 15
         if label == "solve-flutter-explicit":
             seed = [{"real": 0, "imaginary": 0} for _ in range(908)]
             seed[889]["real"] = -0.0078125
@@ -492,6 +509,9 @@ for name in [
     "solve-flutter-half",
     "solve-flutter-short",
     "solve-flutter-explicit",
+    "solve-flutter-metric-free-zero",
+    "solve-flutter-metric-mismatch-free-zero",
+    "solve-flutter-metric-eliminated-free-zero",
     "solve-flutter-scales-free-zero",
     "solve-flutter-restricted-free-zero",
     "solve-flutter-zero-seed",

@@ -739,6 +739,13 @@ TEST_CASE("Flutter visits predicted and corrected points in speed and coverage o
                 data.speed != speed || data.wind[1] != -speed || owner->order() != 908 || !record ||
                 record->limit.iterations != remaining || input.validated_at() != origin)
                 return std::unexpected(Failure(Code::InvalidInput, "test.order"));
+            const auto& tangent = owner->anchor()->tangent();
+            if (bool(tangent) != (seen >= 2) ||
+                (tangent &&
+                 (tangent->speed != 1 || tangent->high.size() != 234 ||
+                  tangent->low.size() != 234 || bool(tangent->previous_product) != (seen == 4))) ||
+                (seen == 4 && *tangent->previous_product <= 0))
+                return std::unexpected(Failure(Code::InvalidInput, "test.orientation"));
             remaining -= record->spent.iterations;
             ++seen;
             return {};
@@ -779,6 +786,40 @@ TEST_CASE("Flutter visits predicted and corrected points in speed and coverage o
         REQUIRE(std::string_view(ok.error().operation.data()) == "flutter.point_limit");
         REQUIRE(visitor.seen == 5);
     }
+}
+TEST_CASE("Flutter visits the upper endpoint only after two corrections on the same branch",
+          "[CS-02][J1-D04][J1-D08]") {
+    struct Single final : uvlas::app::FlutterVisitor {
+        std::size_t seen{};
+        uvlas::numeric::Result<void> visit(const FlutterSearch&, const FlutterBranch& branch,
+                                           const FlutterInterval& interval, const Rational& speed,
+                                           CaseHistory::Owner point,
+                                           const std::stop_token&) noexcept override {
+            const auto anchor = point->anchor();
+            if (!anchor || branch.id != 1 || interval.lower != 6 || interval.upper != 8 ||
+                speed != 6 + seen || anchor->speed() != speed ||
+                bool(anchor->tangent()) != (seen > 0))
+                return std::unexpected(
+                    uvlas::numeric::Failure(Code::InvalidInput, "test.single_branch"));
+            if (seen == 2) {
+                const auto& dot = anchor->tangent()->previous_product;
+                if (!dot || *dot <= 0)
+                    return std::unexpected(
+                        uvlas::numeric::Failure(Code::InvalidInput, "test.product"));
+            }
+            ++seen;
+            return {};
+        }
+    } visitor;
+    const auto directory = std::filesystem::path(UVLAS_PLATE_INPUTS);
+    const auto checked = uvlas::app::load_case(directory / "solve-flutter-scales-free-zero.json");
+    REQUIRE(checked);
+    auto ok = uvlas::app::visit_flutter(*checked, directory / "solve-flutter-scales-free-zero.si",
+                                        visitor);
+    if (!ok)
+        FAIL(ok.error().operation.data()
+             << " after " << visitor.seen << " visits, code " << static_cast<int>(ok.error().code));
+    REQUIRE(visitor.seen == 3);
 }
 TEST_CASE("Flutter Arnoldi preserves exact requests and checks the prepared history order",
           "[CS-02][J1-D05][N4-07][N4-08]") {

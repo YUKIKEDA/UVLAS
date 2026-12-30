@@ -13,6 +13,11 @@ class CaseHistory final {
 public:
     // Owned equilibrium survives transfer of the history to the eigensolver.
     // It is a continuation anchor, not proof of branch uniqueness.
+    struct Tangent {
+        numeric::KrylovVector high, low;
+        Rational speed;
+        std::optional<Rational> previous_product;
+    };
     class Anchor final {
         friend class CaseHistory;
         SourceDigest source_, requirements_;
@@ -20,9 +25,15 @@ public:
         numeric::ExecutionBudget::Clock::time_point start_;
         Rational speed_;
         coupled::j1::FreeEquilibrium equilibrium_;
-        Anchor(const StaticInput&, numeric::ExecutionRecord, coupled::j1::FreeEquilibrium&&);
+        std::optional<Tangent> tangent_;
+        Anchor(const StaticInput&, numeric::ExecutionRecord, coupled::j1::FreeEquilibrium&&,
+               std::optional<Tangent>&&);
 
     public:
+        const std::optional<Tangent>& tangent() const& noexcept {
+            return tangent_;
+        }
+        const std::optional<Tangent>& tangent() const&& = delete;
         const Rational& speed() const& noexcept {
             return speed_;
         }
