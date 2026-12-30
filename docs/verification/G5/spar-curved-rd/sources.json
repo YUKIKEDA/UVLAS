@@ -1,0 +1,38 @@
+[
+  {
+    "id": "G5-spar-curved-protocol.md",
+    "sha256": "4434ccc6ce897e4a3441e27bb07dd6fe4743935aff58b13e05a1a779f81a5c0f"
+  },
+  {
+    "id": "G5-spar-curved-geometry.py",
+    "sha256": "d3608cac434979e3faf6c12dae8ba19ab96221ef158eb3b3575ef71011156351"
+  },
+  {
+    "id": "G5-spar-curved-motion.py",
+    "sha256": "0bb51f167b91ece9a18c607744f3021fd482b3ff789fc01b5c5f29c3dff303cd"
+  },
+  {
+    "id": "G5-spar-curved-mechanics.py",
+    "sha256": "80d0fb62ff26db347b3f269cdf167f2b7e1e1df8a81f36278979db1bf93990c4"
+  },
+  {
+    "id": "G5-spar-curved-experiment.py",
+    "sha256": "19e056f3ed2a9336cf6669b51bf8ad229f8522c66984cb91f01d1915c369edfb"
+  },
+  {
+    "id": "G5-spar-curved-result-v1.json",
+    "sha256": "d50943885d3512385cdd3a16b5ec456eb667fcbc1e87604ead12a974bd98c39b"
+  },
+  {
+    "id": "G5-spar-curved-diagnostic-plan.md",
+    "sha256": "bd467dbac3d78bb6b0337aa673ccc4d008040650617b76897dfeef25f35e9a08"
+  },
+  {
+    "id": "G5-spar-curved-diagnose.py",
+    "sha256": "59d3a57d17a4e57c0fdc1a10277367d1e637383edbba4676e84d6b1ac96fbad7"
+  },
+  {
+    "id": "G5-spar-curved-result-v2.json",
+    "sha256": "0d1bbdadf993c18a99964e7d9c86106fc780d53988a24c594d7967bd69fae24b"
+  }
+]
