@@ -30,6 +30,10 @@ public:
     [[nodiscard]] static numeric::Result<Owner> prepare(CaseHistory::Owner, FlutterAdmission,
                                                         const ExtractionWork&,
                                                         const std::stop_token& = {}) noexcept;
+    [[nodiscard]] const CaseHistory& history() const& noexcept {
+        return *point_;
+    }
+    const CaseHistory& history() const&& = delete;
     [[nodiscard]] const FlutterArnoldi& policy() const& noexcept {
         return policy_;
     }

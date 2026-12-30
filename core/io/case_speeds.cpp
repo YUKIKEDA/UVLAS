@@ -30,17 +30,35 @@ void bound(const Rational& x, ExactLimits limits) {
 }
 } // namespace
 
-aero::Position speed_detail::project(PlateFields& fields, const FieldCatalog& catalog,
-                                     const Rational& speed, ExactLimits limits) {
+aero::Position speed_detail::wind(const PlateFields& fields, const FieldCatalog& catalog,
+                                  const Rational& speed, ExactLimits limits,
+                                  Rational* projection_gap) {
     using namespace schema_detail;
     bound(speed, limits);
     if (speed <= 0)
         throw Failure(Code::InvalidInput, "speed.value");
     if (!fields.free_transport)
         throw Failure(Code::Unsupported, "speed.free");
-    auto wind = fields.wind;
+    // Recover the Case direction even when the caller already prepared
+    // another speed. Rescaling a previously rounded wind can rotate it.
+    const auto values =
+        field(field(field(ExternalAccess::root(catalog), "flow"), "uniform"), "value");
+    auto node = values.first();
+    structure::PgTriple direction{};
+    std::array<const ConvertedQuantity*, 3> entries{};
+    for (unsigned k = 0; k < 3; ++k) {
+        if (!node)
+            throw Failure(Code::InvalidInput, "speed.axis");
+        const auto it = std::ranges::lower_bound(fields.quantities, node->ordinal(), {},
+                                                 &ConvertedQuantity::field);
+        if (it == fields.quantities.end() || it->field != node->ordinal())
+            throw Failure(Code::StaleGeneration, "speed.axis");
+        entries[k] = &*it;
+        direction[k] = take(it->original.materialize(limits));
+        node = node->next();
+    }
     Rational largest{};
-    for (const auto& x : wind) {
+    for (const auto& x : direction) {
         bound(x, limits);
         if (abs(x) > largest)
             largest = abs(x);
@@ -48,7 +66,7 @@ aero::Position speed_detail::project(PlateFields& fields, const FieldCatalog& ca
     if (!largest)
         throw Failure(Code::Unsupported, "speed.direction");
     Rational square{};
-    for (auto& x : wind) {
+    for (auto& x : direction) {
         x /= largest;
         square += x * x;
     }
@@ -62,19 +80,11 @@ aero::Position speed_detail::project(PlateFields& fields, const FieldCatalog& ca
         lo = Rational(root, scale);
         hi = Rational(root + 1, scale);
     }
-    const auto values =
-        field(field(field(ExternalAccess::root(catalog), "flow"), "uniform"), "value");
-    auto node = values.first();
+    Rational total{};
     aero::Position result{};
     for (unsigned k = 0; k < 3; ++k) {
-        if (!node)
-            throw Failure(Code::InvalidInput, "speed.axis");
-        const auto it = std::ranges::lower_bound(fields.quantities, node->ordinal(), {},
-                                                 &ConvertedQuantity::field);
-        if (it == fields.quantities.end() || it->field != node->ordinal())
-            throw Failure(Code::StaleGeneration, "speed.axis");
-        node = node->next();
-        Rational a = wind[k] * speed / lo, b = wind[k] * speed / hi;
+        const auto* it = entries[k];
+        Rational a = direction[k] * speed / lo, b = direction[k] * speed / hi;
         if (a > b)
             std::swap(a, b);
         const Rational center = (a + b) / 2;
@@ -100,8 +110,25 @@ aero::Position speed_detail::project(PlateFields& fields, const FieldCatalog& ca
             throw error;
         }
         result[k] = {high, low};
-        fields.wind[k] = represented;
+        if (projection_gap) {
+            total += gap;
+            // The final sum needs no reservation for another normalization.
+            if (boost::multiprecision::msb(denominator(total)) >= limits.bits ||
+                (total != 0 && boost::multiprecision::msb(abs(numerator(total))) >= limits.bits))
+                throw Failure(Code::ResourceExceeded, "speed.gap");
+        }
     }
+    if (projection_gap)
+        *projection_gap = std::move(total);
+    return result;
+}
+aero::Position speed_detail::project(PlateFields& fields, const FieldCatalog& catalog,
+                                     const Rational& speed, ExactLimits limits) {
+    Rational gap{};
+    const auto result = wind(fields, catalog, speed, limits, &gap);
+    fields.projected_wind_gap = std::move(gap);
+    for (unsigned k = 0; k < 3; ++k)
+        fields.wind[k] = Rational(result[k].hi) + Rational(result[k].lo);
     fields.transport = fields.wind;
     fields.speed = speed;
     return result;

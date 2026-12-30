@@ -1,0 +1,179 @@
+#include "io/flutter_mode.hpp"
+
+#include "structure/pg_chart_detail.hpp"
+#include "structure/pg_dynamics.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace uvlas::io {
+namespace {
+using numeric::Code;
+using numeric::Failure;
+template <class T>
+T take(numeric::Result<T> value) {
+    if (!value)
+        throw value.error();
+    return std::move(*value);
+}
+template <class T, class F>
+numeric::Result<T> checked(F&& f) noexcept try {
+    return f();
+} catch (const Failure& failure) {
+    return std::unexpected(failure);
+} catch (Code code) {
+    return std::unexpected(Failure(code, "flutter.mode"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "flutter.mode"));
+} catch (const std::length_error&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "flutter.mode"));
+} catch (...) {
+    return std::unexpected(Failure(Code::PrecisionUnresolved, "flutter.mode"));
+}
+} // namespace
+FlutterMode::FlutterMode(const PlateFields& data, structure::PgTraceId id,
+                         numeric::EigenStamp stamp)
+    : source_(data.source.digest),
+      requirements_(data.requirements.digest),
+      chart_(id),
+      stamp_(stamp),
+      speed_(data.speed),
+      step_(data.window->step),
+      branch_(data.branch) {}
+numeric::Result<FlutterMode> FlutterMode::prepare(const CaseHistory& point,
+                                                  const numeric::PairCheck& pair,
+                                                  numeric::EigenStamp expected,
+                                                  structure::PgTraceLimits cap,
+                                                  const std::stop_token& stop) noexcept {
+    return checked<FlutterMode>([&] {
+        (void)take(point.execution(stop));
+        const auto key = point.endpoint_key();
+        if (pair.stamp != expected || expected.model != key.model ||
+            expected.generation != key.generation || expected.trial != key.trial)
+            throw Code::StaleGeneration;
+        const auto& plate = point.input().plate();
+        const auto& data = plate.input().data();
+        const auto trial = plate.trial();
+        const auto& chart = trial.chart;
+        const auto& id = chart.data().id;
+        const auto n = chart.data().free_columns.size();
+        if (!data.window || pair.side != numeric::PairSide::Right ||
+            pair.vector.size() != point.order() || n > point.order() / 3)
+            throw Code::InvalidInput;
+        using namespace structure::chart_detail;
+        Work work{cap, stop};
+        storage<structure::PgTriple>(work, n, 3);
+        for (unsigned i = 0; i < 4; ++i)
+            storage<structure::PgTriple>(work, chart.equations().data().columns, 3);
+        FlutterMode result(data, id, expected);
+        // The leading frame starts with current free positions, in SI.
+        // The affine reference belongs to the equilibrium, not its variation.
+        structure::PgValues free(n);
+        auto recover = [&](auto member, structure::PgValues& field, structure::PgValues& inertia) {
+            std::size_t index = 0;
+            for (auto& triple : free)
+                for (auto& x : triple) {
+                    const auto word = pair.vector[index++].*member;
+                    if (!std::isfinite(word.hi) || !std::isfinite(word.lo))
+                        throw Code::Nonfinite;
+                    x = Rational(word.hi) + Rational(word.lo);
+                    work.check(x);
+                }
+            field = take(chart.tangent({id, free}, cap, stop));
+            inertia =
+                take(structure::shell::plate_mass(trial, data.density, {id, field}, cap, stop));
+        };
+        recover(&numeric::Multiplier::real, result.real_, result.mass_real_);
+        recover(&numeric::Multiplier::imag, result.imag_, result.mass_imag_);
+        (void)take(point.execution(stop));
+        return result;
+    });
+}
+std::pair<FlutterMode::Fields, FlutterMode::Fields>
+FlutterMode::comparison(std::span<const FlutterMode> previous, std::span<const FlutterMode> current,
+                        const FlutterSearch& search, numeric::SearchLimits limits,
+                        const std::stop_token& stop, const numeric::RootGroup* group) {
+    if (stop.stop_requested())
+        throw Code::Cancelled;
+    const auto count = group ? group->reference.size() : previous.size();
+    if (!count || count != (group ? group->observed.size() : current.size()))
+        throw Code::EigenCoverageUnresolved;
+    if (count > limits.roots || count > limits.actions / count)
+        throw Code::ResourceExceeded;
+    auto validate = [&](std::span<const std::size_t> indices, std::size_t size) {
+        for (std::size_t i = 0; i < count; ++i) {
+            if (stop.stop_requested())
+                throw Code::Cancelled;
+            if (indices[i] >= size || std::ranges::contains(indices.first(i), indices[i]))
+                throw Code::InvalidInput;
+        }
+    };
+    if (group) {
+        validate(group->reference, previous.size());
+        validate(group->observed, current.size());
+    }
+    const auto& a = previous[group ? group->reference.front() : 0];
+    const auto& b = current[group ? group->observed.front() : 0];
+    if (a.speed_ == b.speed_ || a.stamp_ == b.stamp_ || a.source_ != search.source.digest ||
+        a.requirements_ != search.requirements.digest || a.step_ != search.step ||
+        std::ranges::find(search.covered_branches, a.branch_) == search.covered_branches.end())
+        throw Code::StaleGeneration;
+    auto fields = [&](std::span<const FlutterMode> modes, const FlutterMode& base,
+                      const std::vector<std::size_t>* indices) {
+        std::vector<numeric::MassField> result;
+        result.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto& m = modes[indices ? indices->at(i) : i];
+            if (stop.stop_requested())
+                throw Code::Cancelled;
+            if (m.stamp_ != base.stamp_ || m.speed_ != base.speed_ || m.source_ != a.source_ ||
+                m.requirements_ != a.requirements_ || m.step_ != a.step_ ||
+                m.branch_ != a.branch_ || m.chart_ != a.chart_ ||
+                m.stamp_.model != a.stamp_.model || m.stamp_.layout != a.stamp_.layout)
+                throw Code::StaleGeneration;
+            result.push_back(m.field());
+        }
+        return result;
+    };
+    return {fields(previous, a, group ? &group->reference : nullptr),
+            fields(current, b, group ? &group->observed : nullptr)};
+}
+numeric::Result<std::vector<numeric::RootGroup>>
+FlutterMode::match(std::span<const FlutterMode> previous, std::span<const FlutterMode> current,
+                   const FlutterSearch& search, numeric::SearchLimits limits, std::uint64_t bits,
+                   const std::stop_token& stop) noexcept {
+    return checked<std::vector<numeric::RootGroup>>([&] {
+        const auto [left, right] = comparison(previous, current, search, limits, stop);
+        return take(numeric::mass_mac_groups(left, right, search.mac_minimum, limits, bits, stop));
+    });
+}
+numeric::Result<numeric::AngleDecision>
+FlutterMode::subspace(std::span<const FlutterMode> previous, std::span<const FlutterMode> current,
+                      const FlutterSearch& search, numeric::SubspaceLimits limits,
+                      const std::stop_token& stop) noexcept {
+    return compare_subspace(previous, current, nullptr, search, limits, stop);
+}
+numeric::Result<numeric::AngleDecision>
+FlutterMode::subspace(std::span<const FlutterMode> previous, std::span<const FlutterMode> current,
+                      const numeric::RootGroup& group, const FlutterSearch& search,
+                      numeric::SubspaceLimits limits, const std::stop_token& stop) noexcept {
+    return compare_subspace(previous, current, &group, search, limits, stop);
+}
+numeric::Result<numeric::AngleDecision>
+FlutterMode::compare_subspace(std::span<const FlutterMode> previous,
+                              std::span<const FlutterMode> current, const numeric::RootGroup* group,
+                              const FlutterSearch& search, numeric::SubspaceLimits limits,
+                              const std::stop_token& stop) noexcept {
+    return checked<numeric::AngleDecision>([&] {
+        const auto [left, right] =
+            comparison(previous, current, search, limits.search, stop, group);
+        const auto& recipe = search.subspace_angle_maximum.original;
+        if (recipe.dimension() != Dimension{0, 0, 0, 1})
+            throw Code::InvalidInput;
+        const auto unit = recipe.units().angle == Angle::degree ? numeric::AngularUnit::Degrees
+                                                                : numeric::AngularUnit::Radians;
+        return take(
+            numeric::subspace_angle(left, right, {search.angle_coefficient, unit}, limits, stop));
+    });
+}
+} // namespace uvlas::io

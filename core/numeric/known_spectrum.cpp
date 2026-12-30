@@ -1,6 +1,6 @@
 #include "numeric/known_spectrum.hpp"
 
-#include "numeric/mass_mac.hpp"
+#include "numeric/mass_detail.hpp"
 
 #include <boost/multiprecision/cpp_int.hpp>
 
@@ -15,17 +15,7 @@ namespace uvlas::numeric {
 namespace {
 using Q = boost::multiprecision::cpp_rational;
 using Indices = std::vector<std::size_t>;
-struct Work {
-    const std::stop_token& stop;
-    std::uint64_t remaining;
-    void charge(std::uint64_t amount = 1) {
-        if (stop.stop_requested())
-            throw Code::Cancelled;
-        if (amount > remaining)
-            throw Code::ResourceExceeded;
-        remaining -= amount;
-    }
-};
+using mass_detail::Work;
 struct Root {
     Q real, imag, norm2;
 };
@@ -295,5 +285,61 @@ mass_mac_groups(std::span<const ModeSamples> previous, std::span<const ModeSampl
     return std::unexpected(Failure(Code::ResourceExceeded, "eigen.mass_mac"));
 } catch (...) {
     return std::unexpected(Failure(Code::PrecisionUnresolved, "eigen.mass_mac"));
+}
+Result<std::vector<RootGroup>> mass_mac_groups(std::span<const MassField> previous,
+                                               std::span<const MassField> current, const Q& minimum,
+                                               SearchLimits limits, std::uint64_t bits,
+                                               const std::stop_token& stop) noexcept try {
+    Work work{stop, limits.actions};
+    work.charge(0);
+    const auto n = previous.size();
+    if (!n || previous.front().real.empty() || minimum < 0 || minimum > 1)
+        throw Code::InvalidInput;
+    if (n != current.size())
+        throw Code::EigenCoverageUnresolved;
+    const auto columns = previous.front().real.size();
+    if (n > limits.roots || n > limits.actions / n || columns > limits.actions / n)
+        throw Code::ResourceExceeded;
+    mass_detail::Products products{work, columns, bits};
+    products.check(minimum);
+    products.validate(previous, current);
+    auto norms = [&](std::span<const MassField> modes) {
+        std::vector<Q> values;
+        values.reserve(n);
+        for (const auto& mode : modes) {
+            auto [x, y] = products.dot(mode, mode);
+            if (y != 0 || x < 0)
+                throw Code::InvalidInput;
+            if (x == 0)
+                throw Code::EigenCoverageUnresolved;
+            values.push_back(std::move(x));
+        }
+        return values;
+    };
+    const auto left = norms(previous), right = norms(current);
+    Matching graph(n, work);
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j) {
+            const auto [x, y] = products.dot(previous[i], current[j]);
+            const auto [u, v] = products.dot(current[j], previous[i]);
+            const Q numerator2 = x * x + y * y, denominator2 = left[i] * right[j];
+            products.check(numerator2);
+            products.check(denominator2);
+            const Q threshold = minimum * denominator2;
+            products.check(threshold);
+            if (x != u || y != -v || numerator2 > denominator2)
+                throw Code::InvalidInput;
+            if (numerator2 >= threshold)
+                graph.allow(i, j);
+        }
+    return graph.groups();
+} catch (Code code) {
+    return std::unexpected(Failure(code, "eigen.consistent_mac"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "eigen.consistent_mac"));
+} catch (const std::length_error&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "eigen.consistent_mac"));
+} catch (...) {
+    return std::unexpected(Failure(Code::PrecisionUnresolved, "eigen.consistent_mac"));
 }
 } // namespace uvlas::numeric

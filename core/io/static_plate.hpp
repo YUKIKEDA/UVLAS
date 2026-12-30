@@ -40,6 +40,8 @@ struct PlateFields {
     structure::PgTriple wind, transport, moment_origin;
     Rational reference_density, reference_speed, area, chord, span;
     std::vector<ConvertedQuantity> quantities;
+    // L1 enclosure of normalization and two-word projection at the requested speed.
+    std::optional<Rational> projected_wind_gap{};
 };
 namespace plate_detail {
 class Reader;
