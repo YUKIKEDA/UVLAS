@@ -1,6 +1,7 @@
 #pragma once
 #include "io/schema.hpp"
 #include "structure/pg_partition.hpp"
+#include "structure/pg_wing_mass.hpp"
 
 namespace uvlas::io {
 struct PgPatchLimits {
@@ -29,4 +30,10 @@ struct PgCasePatch {
                                                             std::uint64_t shell, PgPatchLimits,
                                                             DocumentBudget&, std::stop_token,
                                                             std::optional<PgPatchIssue>&) noexcept;
+// Mass-only view of one axis-aligned trapezoid. Verifies uniform SI
+// density, thickness and full layer coverage, without a rank computation.
+[[nodiscard]] numeric::Result<structure::shell::WingTile>
+read_wing_tile(const FieldCatalog&, const InputDocument& requirements, std::uint64_t shell,
+               PgPatchLimits, DocumentBudget&, std::stop_token,
+               std::optional<PgPatchIssue>&) noexcept;
 } // namespace uvlas::io

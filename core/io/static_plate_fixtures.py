@@ -348,7 +348,9 @@ def make(output, label):
         flow["events"] = [0]
     if label == "density":
         flow["density"] = 1.225
-    if label.startswith("skin-"):
+    if label.startswith(("skin-", "mass-")):
+        if label.startswith("mass-"):
+            model["materials"][0]["density"] = 1600
         _, wing, i, j = label.split("-")
         skin(case, wing == "tail", int(i), int(j))
     if label.startswith("patch-"):
@@ -422,3 +424,8 @@ if "--skins" in sys.argv[2:]:
         for i in range(rows):
             for j in range(4):
                 make(dest, f"skin-{wing}-{i}-{j}")
+
+for wing, rows in (("main", 16), ("tail", 7)):
+    for i in range(rows):
+        for j in range(4):
+            make(dest, f"mass-{wing}-{i}-{j}")

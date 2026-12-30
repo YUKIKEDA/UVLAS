@@ -130,6 +130,45 @@ def cut(out, q, v):
     return volume
 
 
+FRONT = K - D(1) / 24
+WIDTH = D(".004")
+FRONT_RADIUS = WIDTH * (1 + FRONT**2).sqrt() / 2
+
+
+def spar(q):
+    # Parametrize by material span on the skin. Solve the projected
+    # centre-line condition for material chord and differentiate it.
+    out = [D(0)] * 10
+    for f, df in q:
+        v = L * f
+        a = (D(".4") - v / 6) / 4
+        for _ in range(8):
+            (x, y, z), u, w, _ = point(a, v, -H)
+            gap = x - FRONT * y - D(".1")
+            den = u[0] - FRONT * u[1]
+            if abs(gap) < D("1e-48"):
+                break
+            a -= gap / den
+        assert abs(gap) < D("1e-48")
+        da = (FRONT * w[1] - w[0]) / den
+        tangent = tuple(u[i] * da + w[i] for i in range(3))
+        speed = dot(tangent, tangent).sqrt()
+        t = tuple(p / speed for p in tangent)
+        vertical = tuple((1 if i == 2 else 0) - t[2] * t[i] for i in range(3))
+        norm = dot(vertical, vertical).sqrt()
+        up = tuple(p / norm for p in vertical)
+        wide = cross(up, t)
+        centre = (x, y, z - DEPTH / 2)
+        for r, dr in rule(2):
+            for h, dh in rule(2):
+                pos = tuple(
+                    centre[i] + (r - D(".5")) * WIDTH * wide[i] + (h - D(".5")) * DEPTH * up[i]
+                    for i in range(3)
+                )
+                add(out, pos, 2700 * df * L * speed * dr * WIDTH * dh * DEPTH)
+    return out
+
+
 def calculate(n):
     q = list(rule(n))
     web = [D(0)] * 10
@@ -140,7 +179,9 @@ def calculate(n):
             column(web, D(".26") + B * y + r, y, L * dt * 2 * R * df)
     root, tip = cut(web, q, D(0)), cut(web, q, L)
     parts = [skin(q, False), skin(q, True), web]
+    retained = []
     for station in map(D, [".3", ".6", ".9"]):
+        notch = [D(0)] * 10
         rib = [D(0)] * 10
         c = D(".4") - station / 6
         for t, dt in q:
@@ -149,9 +190,28 @@ def calculate(n):
                 area = dt * D(".0008") * df
                 column(rib, K * station + (D(".1") + D(".8") * f) * c, y, area * D(".8") * c)
                 column(rib, D(".26") + B * y + (2 * f - 1) * R, y, -area * 2 * R)
+                column(
+                    notch,
+                    D(".1") + FRONT * y + (2 * f - 1) * FRONT_RADIUS,
+                    y,
+                    area * 2 * FRONT_RADIUS,
+                )
+        retained.append([x - y for x, y in zip(rib, notch, strict=True)])
         parts.append(rib)
     parts.append([sum(row) for row in zip(*parts, strict=True)])
-    return [[root, tip], *parts]
+    beam = spar(q)
+    total = [sum(row) for row in zip(*parts[:3], *retained, beam, strict=True)]
+    mass, x, y, z, xx, xy, xz, yy, yz, zz = total
+    centre = [x / mass, y / mass, z / mass]
+    central = [
+        yy + zz - (y * y + z * z) / mass,
+        x * y / mass - xy,
+        x * z / mass - xz,
+        xx + zz - (x * x + z * z) / mass,
+        y * z / mass - yz,
+        xx + yy - (x * x + y * y) / mass,
+    ]
+    return [[root, tip], *parts, beam, *retained, total, centre, central]
 
 
 if __name__ == "__main__":

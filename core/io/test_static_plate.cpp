@@ -151,6 +151,83 @@ TEST_CASE("PG Case rejects inconsistent geometry and exhausted stages", "[CS-03]
     REQUIRE(check(request, l));
     REQUIRE_FALSE(issue);
 }
+TEST_CASE("A5 mass reads each of the 92 Case and SI pairs into its own slot",
+          "[CS-02][CN-D06][SH-D07]") {
+    using namespace uvlas::structure::shell;
+    using S = Scalar;
+    auto tiles = [](bool tail) {
+        std::vector<WingTile> out;
+        for (unsigned row = 0; row < (tail ? 7U : 16U); ++row)
+            for (unsigned col = 0; col < 4; ++col) {
+                const auto name = std::string(tail ? "mass-tail-" : "mass-main-") +
+                                  std::to_string(row) + "-" + std::to_string(col);
+                CAPTURE(name);
+                auto catalog = scan(file(name + ".json"));
+                auto si = read(file(name + ".si"), Envelope::SiRequirements);
+                DocumentBudget budget{500000000};
+                std::optional<PgPatchIssue> issue;
+                auto result = read_wing_tile(catalog, si, 1, patch_limits(), budget, {}, issue);
+                REQUIRE(result);
+                REQUIRE_FALSE(issue);
+                REQUIRE(result->density == 1600);
+                out.push_back(std::move(*result));
+            }
+        return out;
+    };
+    auto a = tiles(false), b = tiles(true);
+    const WingSkin main_skin{
+        0,        0,       S("1.2"),  S(".4"), S(1) / 6, S(0x1.74b49cf3902d4p-2),
+        S(".04"), S(".2"), S(".001"), 1600};
+    const WingSkin tail_skin{
+        S("1.2"), S(".15"), S(".5"),    S(".16"), S(".096"), S(0x1.665a8349d55e1p-4),
+        0,        S(".10"), S(".0006"), 1600};
+    const std::array ribs{WingRib{S(".3"), S(".1"), S(".9")}, WingRib{S(".6"), S(".1"), S(".9")},
+                          WingRib{S(".9"), S(".1"), S(".9")}};
+    const WingBox box{S(".65"), S(".0008"), S(".025"),
+                      2700,     ribs,       WingSpar{S(".25"), S(".004"), S(".025"), S(".0125")}};
+    const WingGrid main_grid{a, 16, 4, S("2e-16")}, tail_grid{b, 7, 4, S("2e-16")};
+    const auto main = pg_tiled_wing_mass(main_skin, main_grid, box);
+    const auto tail = pg_tiled_wing_mass(tail_skin, tail_grid, std::nullopt);
+    if (!main)
+        FAIL(static_cast<int>(main.error().code));
+    if (!tail)
+        FAIL(static_cast<int>(tail.error().code));
+    const auto all = pg_mass_sum(std::array{main->total, tail->total});
+    REQUIRE(all);
+    // Decimal reference, generated independently in docs/verification/G5/wing_mass.py.
+    const auto& x = all->first;
+    const auto& q = all->second;
+    const std::array v{all->mass, x[0],    x[1],    x[2],    q[0][0],
+                       q[0][1],   q[0][2], q[1][1], q[1][2], q[2][2]};
+    const std::array target{
+        "1.08760804530039571477601918471394e+0", "4.27137532963683622212000116807775e-1",
+        "5.88975068704003009337962661238365e-1", "3.05057589338925508062810541199095e-2",
+        "2.40028212826031992283831742088360e-1", "2.46269875779904532417106457437734e-1",
+        "2.09374678301338438438408317360938e-2", "4.45658861108209847464307901583298e-1",
+        "1.80441488659146631439184205368800e-2", "2.10066624645483225645908666947761e-3"};
+    for (unsigned i = 0; i < 10; ++i) {
+        CAPTURE(i);
+        REQUIRE(abs(v[i] - S(target[i])) < S("1e-16"));
+    }
+    const auto inertia = pg_wing_inertia(*all);
+    REQUIRE(inertia);
+    const Vec centre{S(".3927311266309260104"), S(".5415324677387146181"),
+                     S(".02804848590970739448")};
+    const Tensor expected{
+        {{S(".12795476461318472866"), S("-.0149610334902543795"), S("-.0089569067552947860")},
+         {S("-.0149610334902543795"), S(".0735230341756828432"), S("-.0015242899502014901")},
+         {S("-.0089569067552947860"), S("-.0015242899502014901"), S(".19898774699520233875")}}};
+    for (unsigned i = 0; i < 3; ++i) {
+        REQUIRE(abs(inertia->centre[i] - centre[i]) < S("1e-16"));
+        for (unsigned j = 0; j < 3; ++j)
+            REQUIRE(abs(inertia->about_centre[i][j] - expected[i][j]) < S("1e-16"));
+    }
+    REQUIRE_FALSE(pg_tiled_wing_mass(main_skin, {a, 15, 4, S("2e-16")}, box));
+    a[0] = a[1];
+    REQUIRE_FALSE(pg_tiled_wing_mass(main_skin, main_grid, box));
+    b[0].graph.height[{1, 1}] += 1;
+    REQUIRE_FALSE(pg_tiled_wing_mass(tail_skin, tail_grid, std::nullopt));
+}
 void check_column(unsigned j) {
     for (unsigned row = 0; row < 23; ++row) {
         const bool tail = row >= 16;
