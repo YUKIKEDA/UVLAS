@@ -57,12 +57,13 @@ void append(std::ostringstream& out, const StaticObservations& result, std::uint
         }
     }
 }
-std::string csv(const StaticObservations& result, std::span<const TimedSample> subsequent = {}) {
+std::string csv(const StaticObservations& result, std::span<const TimedSample> subsequent = {},
+                std::uint64_t first = 0) {
     std::ostringstream out;
     out.imbue(std::locale::classic());
     out << "id,owner,quantity,basis,axis,unit,time_s,accepted,segment,side,depth_side,location_1,"
            "location_2,location_3,status,center,radius\n";
-    append(out, result, 0);
+    append(out, result, first);
     for (const auto& sample : subsequent)
         append(out, sample.values, sample.accepted);
     if (!out)
@@ -70,12 +71,13 @@ std::string csv(const StaticObservations& result, std::span<const TimedSample> s
     return std::move(out).str();
 }
 } // namespace
-numeric::Result<std::string> static_destination(const ReferenceInput& source) noexcept try {
+numeric::Result<std::string> static_destination(const ReferenceInput& source,
+                                                bool transient) noexcept try {
     using namespace schema_detail;
     auto output = field(Access::root(source.catalog()), "output");
     auto name = text(field(output, "directory"));
     if (tag(output, "overwrite") != "reject_existing" ||
-        tag(field(output, "checkpoint")) != "off" ||
+        (!transient && tag(field(output, "checkpoint")) != "off") ||
         std::get<bool>(field(field(output, "visualization"), "enabled").value()))
         throw Code::Unsupported;
     if (name.empty() || name.size() > 64 || name.front() == '.' || name.back() == '.' ||
@@ -117,8 +119,10 @@ numeric::Result<std::string> publish_static(const ReferenceInput& source,
                  std::to_string(run->execution.spent.iterations) +
                  ",\"observations\":" + std::to_string(run->observations.rows.size()) +
                  ",\"file\":\"observations.csv\"";
-        if (!run->subsequent.empty())
-            status += ",\"last_accepted\":" + std::to_string(run->subsequent.back().accepted) +
+        if (run->first_accepted || !run->subsequent.empty())
+            status += ",\"last_accepted\":" +
+                      std::to_string(run->subsequent.empty() ? run->first_accepted
+                                                             : run->subsequent.back().accepted) +
                       ",\"samples\":" + std::to_string(1 + run->subsequent.size());
         if (run->comparison)
             status += ",\"comparison_input\":\"comparison-input.csv\"";
@@ -130,7 +134,8 @@ numeric::Result<std::string> publish_static(const ReferenceInput& source,
                  ",\"code\":" + std::to_string(static_cast<unsigned>(run.error().code)) +
                  ",\"operation\":\"" + run.error().operation.data() + "\"}\n";
     }
-    std::string data = run ? csv(run->observations, run->subsequent) : std::string{};
+    std::string data =
+        run ? csv(run->observations, run->subsequent, run->first_accepted) : std::string{};
     const std::array<std::string, 5> names{"resolved-case.json", "provenance.json", "status.json",
                                            "observations.csv", "comparison-input.csv"};
     static std::atomic<std::uint64_t> count{};

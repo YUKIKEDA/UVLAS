@@ -111,6 +111,67 @@ class StaticRun(unittest.TestCase):
             self.assertTrue(result.value == data, "CLI and Python transient bytes differ")
             self.assertEqual((other.parent / "results/observations.csv").read_bytes(), data)
 
+    def test_prescribed_resume(self):
+        model = self.install("start-zero", "save")
+        raw = model.read_bytes().replace(
+            b'"checkpoint":{"kind":"off"}',
+            b'"checkpoint":{"kind":"on","every_steps":2,"directory":"history","retain":2}',
+        )
+        model.write_bytes(raw)
+        request = json.loads(self.si.read_bytes())
+        request.update(source_byte_count=len(raw), source_sha256=hashlib.sha256(raw).hexdigest())
+        self.si.write_text(json.dumps(request), encoding="utf-8")
+        full = self.command(model, "0.25", 0, 2)
+        saved = model.parent / "history/checkpoint-2"
+        self.assertTrue((saved / "manifest.json").is_file())
+        self.assertFalse((self.root / "history").exists())
+        lines = full.splitlines(keepends=True)
+        expected = b"".join(lines[:1] + lines[73:])
+        self.assertEqual(len(expected.splitlines()), 49)
+        for name in ["cli", "python"] if binding else ["cli"]:
+            other = self.root / name / model.name
+            other.parent.mkdir()
+            other.write_bytes(raw)
+            if name == "cli":
+                # Recreate the interrupted directory with its committed parent.
+                local = other.parent / "history/checkpoint-2"
+                shutil.copytree(saved, local)
+                args = [
+                    cli,
+                    "resume",
+                    local,
+                    "--wake-age-intervals",
+                    "2",
+                    "--si-requirements",
+                    self.si,
+                    "--wake-age-step-seconds",
+                    "0.25",
+                ]
+                missing = subprocess.run(args, cwd=self.root, capture_output=True, check=False)
+                self.assertEqual(missing.returncode, 2)
+                result = subprocess.run(
+                    [*args, "--case", other], cwd=self.root, capture_output=True, check=False
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                output = result.stdout
+            else:
+                answer = uvlas.resume(
+                    saved,
+                    case=other,
+                    si_requirements=self.si,
+                    wake_age_step_seconds="0.25",
+                    wake_age_intervals=2,
+                )
+                if not answer.ok:
+                    self.fail(answer.failure.operation)
+                output = answer.value
+            self.assertEqual(output, expected)
+            self.assertEqual((other.parent / "results/observations.csv").read_bytes(), expected)
+            status = json.loads((other.parent / "results/status.json").read_bytes())
+            self.assertEqual((status["last_accepted"], status["samples"]), (4, 2))
+            self.assertTrue((other.parent / "history/checkpoint-4/manifest.json").is_file())
+            self.assertEqual((other.parent / "history/checkpoint-2").exists(), name == "cli")
+
     def test_transient_admission(self):
         for label, age, code in (
             ("start-zero", "0.5", 2),

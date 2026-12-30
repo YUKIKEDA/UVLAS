@@ -58,7 +58,7 @@ Reply with_path(py::handle item, Function run) {
 }
 template <class Source>
 Reply execute(const Source& source, const std::filesystem::path& si, py::handle age,
-              py::handle count) {
+              py::handle count, const std::filesystem::path* resume = nullptr) {
     if (!PyLong_CheckExact(count.ptr()))
         return {numeric::Failure(numeric::Code::InvalidInput, "run.wake_age_intervals")};
     const auto intervals = PyLong_AsUnsignedLongLong(count.ptr());
@@ -69,8 +69,9 @@ Reply execute(const Source& source, const std::filesystem::path& si, py::handle 
     const auto seconds = app::snapshot_wake_step(age);
     if (!seconds)
         return {seconds.error()};
-    return invoke(
-        [&] { return app::run_static(source, si, *seconds, static_cast<unsigned>(intervals)); });
+    return invoke([&] {
+        return app::run_static(source, si, *seconds, static_cast<unsigned>(intervals), {}, resume);
+    });
 }
 } // namespace
 PYBIND11_MODULE(uvlas, m) {
@@ -172,6 +173,20 @@ PYBIND11_MODULE(uvlas, m) {
             });
         },
         py::arg("path"), py::kw_only(), py::arg("si_requirements"));
+    m.def(
+        "resume",
+        [](py::handle checkpoint, py::handle path, py::handle si, py::handle age,
+           py::handle count) {
+            return with_path(checkpoint, [&](const auto& selected) {
+                return with_path(path, [&](const auto& input) {
+                    return with_path(si, [&](const auto& requirements) {
+                        return execute(input, requirements, age, count, &selected);
+                    });
+                });
+            });
+        },
+        py::arg("checkpoint"), py::kw_only(), py::arg("case"), py::arg("si_requirements"),
+        py::arg("wake_age_step_seconds"), py::arg("wake_age_intervals") = 1);
     m.def(
         "run",
         [](const io::CheckedCase& source, py::handle si) {
