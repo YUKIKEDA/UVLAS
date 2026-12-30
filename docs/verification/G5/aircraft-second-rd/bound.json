@@ -1,0 +1,30 @@
+{
+  "volume": [
+    30720,
+    11165
+  ],
+  "tail_rank": 6203,
+  "windows": [
+    5303,
+    6610,
+    6610,
+    6462
+  ],
+  "overlap": [
+    1362,
+    1362,
+    1362
+  ],
+  "rank_lower": 20839,
+  "rank_upper": 20899,
+  "root_upper": 285,
+  "known": {
+    "beam": 96,
+    "auxiliary": 37584,
+    "vertical": 23814,
+    "tail": 14886
+  },
+  "lower": 105558,
+  "upper": 106023,
+  "too_large": true
+}
