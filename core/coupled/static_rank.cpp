@@ -41,6 +41,7 @@ struct Point {
     const PlateGrid plan;
     const std::size_t p, v, m, n;
     const Q& speed;
+    const Q& projection;
     const ComparisonLimits& cap;
     const ExecutionBudget* clock;
     void poll() const {
@@ -132,6 +133,8 @@ struct Point {
             gamma = std::max(gamma, Q(std::abs(wing.rows[i].circulation)));
         }
         Q wind_norm{}, wind_gap{};
+        if (j == n)
+            wind_gap = projection / speed;
         aero::Position wind{};
         if (j == n)
             for (unsigned k = 0; k < 3; ++k) {
@@ -182,7 +185,8 @@ struct Point {
                                 false,
                                 true,
                                 wind_norm,
-                                wind_gap};
+                                wind_gap,
+                                projection};
         const auto width =
             take(mapping::propagate(in, {p, cap.input_bits, map.actions}, stop, clock));
         std::vector<ComparisonEntry> rows(n);
@@ -224,8 +228,8 @@ struct Point {
 } // namespace
 Result<StaticRank> static_rank(const shell::PlateTrial& trial, const FreeEquilibrium& eq,
                                const Q& speed, const NewtonLimits& cfg, ComparisonLimits cap,
-                               const std::stop_token& stop, const ExecutionBudget* clock) noexcept
-    try {
+                               const std::stop_token& stop, const ExecutionBudget* clock,
+                               const Q& projected_wind_gap) noexcept try {
     const auto& b = eq.branch;
     const auto& a = b.conditions;
     const auto& wing = b.solution.wing;
@@ -253,6 +257,7 @@ Result<StaticRank> static_rank(const shell::PlateTrial& trial, const FreeEquilib
         m,
         n,
         speed,
+        projected_wind_gap,
         cap,
         clock};
     x.poll();
@@ -268,11 +273,13 @@ Result<StaticRank> static_rank(const shell::PlateTrial& trial, const FreeEquilib
                 Code::ResourceExceeded);
     };
     check_bits(speed);
+    check_bits(projected_wind_gap);
+    require(projected_wind_gap >= 0, Code::InvalidInput);
     Q square{};
     for (const auto w : a.wind)
         square += exact(w) * exact(w);
     // Each wind component may have been converted within the map budget.
-    const Q gap = 3 * limits.conversion.speed;
+    const Q gap = 3 * limits.conversion.speed + projected_wind_gap;
     require(square > 0 && gap >= 0 && square <= (speed + gap) * (speed + gap) &&
                 (speed <= gap || square >= (speed - gap) * (speed - gap)),
             Code::InvalidInput);

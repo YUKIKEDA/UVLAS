@@ -31,7 +31,8 @@ void bound(const Rational& x, ExactLimits limits) {
 } // namespace
 
 aero::Position speed_detail::wind(const PlateFields& fields, const FieldCatalog& catalog,
-                                  const Rational& speed, ExactLimits limits) {
+                                  const Rational& speed, ExactLimits limits,
+                                  Rational* projection_gap) {
     using namespace schema_detail;
     bound(speed, limits);
     if (speed <= 0)
@@ -79,6 +80,7 @@ aero::Position speed_detail::wind(const PlateFields& fields, const FieldCatalog&
         lo = Rational(root, scale);
         hi = Rational(root + 1, scale);
     }
+    Rational total{};
     aero::Position result{};
     for (unsigned k = 0; k < 3; ++k) {
         const auto* it = entries[k];
@@ -108,12 +110,23 @@ aero::Position speed_detail::wind(const PlateFields& fields, const FieldCatalog&
             throw error;
         }
         result[k] = {high, low};
+        if (projection_gap) {
+            total += gap;
+            // The final sum needs no reservation for another normalization.
+            if (boost::multiprecision::msb(denominator(total)) >= limits.bits ||
+                (total != 0 && boost::multiprecision::msb(abs(numerator(total))) >= limits.bits))
+                throw Failure(Code::ResourceExceeded, "speed.gap");
+        }
     }
+    if (projection_gap)
+        *projection_gap = std::move(total);
     return result;
 }
 aero::Position speed_detail::project(PlateFields& fields, const FieldCatalog& catalog,
                                      const Rational& speed, ExactLimits limits) {
-    const auto result = wind(fields, catalog, speed, limits);
+    Rational gap{};
+    const auto result = wind(fields, catalog, speed, limits, &gap);
+    fields.projected_wind_gap = std::move(gap);
     for (unsigned k = 0; k < 3; ++k)
         fields.wind[k] = Rational(result[k].hi) + Rational(result[k].lo);
     fields.transport = fields.wind;

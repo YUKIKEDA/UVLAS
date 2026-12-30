@@ -18,5 +18,6 @@ struct StaticRank {
 [[nodiscard]] numeric::Result<StaticRank>
 static_rank(const structure::shell::PlateTrial&, const FreeEquilibrium&,
             const structure::Rational& speed, const NewtonLimits&, numeric::ComparisonLimits,
-            const std::stop_token& = {}, const numeric::ExecutionBudget* = nullptr) noexcept;
+            const std::stop_token& = {}, const numeric::ExecutionBudget* = nullptr,
+            const structure::Rational& projected_wind_gap = {}) noexcept;
 } // namespace uvlas::coupled::j1

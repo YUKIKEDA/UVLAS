@@ -3,6 +3,7 @@
 #include "coupled/ritz_history.hpp"
 #include "io/branch_corrector.hpp"
 #include "io/static_execution.hpp"
+#include "numeric/branch_rank.hpp"
 
 #include <memory>
 
@@ -21,6 +22,10 @@ public:
         // Interior Newton seed, never the requested speed or endpoint.
         std::optional<coupled::j1::ArcResult> arc;
     };
+    struct Regularity {
+        numeric::BranchRank rank;
+        std::uint64_t comparison_bytes, comparison_actions;
+    };
     class Anchor final {
         friend class CaseHistory;
         SourceDigest source_, requirements_;
@@ -29,10 +34,15 @@ public:
         Rational speed_;
         coupled::j1::FreeEquilibrium equilibrium_;
         std::optional<Tangent> tangent_;
+        std::optional<Regularity> regularity_;
         Anchor(const StaticInput&, numeric::ExecutionRecord, coupled::j1::FreeEquilibrium&&,
-               std::optional<Tangent>&&);
+               std::optional<Tangent>&&, std::optional<Regularity>&&);
 
     public:
+        const std::optional<Regularity>& regularity() const& noexcept {
+            return regularity_;
+        }
+        const std::optional<Regularity>& regularity() const&& = delete;
         const std::optional<Tangent>& tangent() const& noexcept {
             return tangent_;
         }
@@ -112,6 +122,12 @@ public:
     [[nodiscard]] Parent anchor() const noexcept {
         return anchor_;
     }
+    // Deferred check at the same fixed requested speed after candidate
+    // extraction. Supply the raw host solver limits; the Case policy is
+    // applied here. Does not mutate the equilibrium or the anchor.
+    [[nodiscard]] numeric::Result<Regularity>
+    verify_regularity(const coupled::j1::NewtonLimits&, numeric::ComparisonLimits,
+                      const std::stop_token& = {}) const noexcept;
     // An explicit arclength plane provides an optional intermediate seed.
     // The requested speed always receives its own fixed-speed correction.
     [[nodiscard]] static numeric::Result<Owner>

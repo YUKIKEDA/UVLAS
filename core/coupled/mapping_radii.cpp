@@ -94,6 +94,7 @@ void geometry(const Input& in, Work& work) {
     work.norm(in.strength);
     work.norm(in.direction_strength);
     work.norm(in.direction_rate);
+    work.norm(in.wind_gap);
     work.norm(in.wind_direction);
     work.norm(in.wind_direction_gap);
     if (in.stationary && in.trailing_only)
@@ -169,8 +170,8 @@ Radii evaluate(const Input& in, Work& work) {
     geometry(in, work);
     const auto p = in.stations.size(), n = in.surface_velocity.size();
     const Envelope strength{in.strength, in.direction_strength},
-        wind{magnitude(in.wind), in.wind_direction + in.wind_direction_gap, 0,
-             in.wind_direction_gap},
+        wind{magnitude(in.wind) + in.wind_gap, in.wind_direction + in.wind_direction_gap,
+             in.wind_gap, in.wind_direction_gap},
         rho{in.density}, half{Q(1, 2)};
     const Q inv = 1 / in.radius, cube = inv * inv * inv;
     std::vector<Envelope> points, areas;

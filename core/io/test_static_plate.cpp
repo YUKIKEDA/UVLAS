@@ -16,12 +16,14 @@
 #include "io/test_case_speeds.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <bit>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <string>
 
@@ -934,6 +936,60 @@ j1::TransientControls history_controls(const StaticRunLimits& cfg) {
         Rational(controls.force_tolerance) * Rational(controls.linear_fraction) / 8;
     return controls;
 }
+TEST_CASE("Native flutter certifies local static regularity at a loaded requested speed",
+          "[.history-rank][CS-02][J1-D04][J1-D08]") {
+    auto cfg = run_limits();
+    cfg.wake_intervals = 2;
+    const uvlas::numeric::ComparisonLimits budget{236, 64ULL << 20, 100000000, 32768};
+    const bool defer = GENERATE(false, true);
+    CAPTURE(defer);
+    if (!defer)
+        cfg.flutter_rank = budget;
+    const auto controls = history_controls(cfg);
+    FlutterProgress progress;
+    const uvlas::coupled::transfer::Key key{3, 4, 1, 5, 6};
+    auto input = flutter_point("solve-flutter-free-plus", 1, 6, progress);
+    REQUIRE(input);
+    REQUIRE(input->plate().input().data().projected_wind_gap);
+    REQUIRE(*input->plate().input().data().projected_wind_gap > 0);
+    auto point = CaseHistory::prepare_flutter(std::move(*input), key, cfg, controls);
+    if (!point)
+        FAIL(point.error().operation.data() << " code " << static_cast<int>(point.error().code));
+    const auto anchor = (*point)->anchor();
+    REQUIRE(anchor);
+    REQUIRE(anchor->speed() == 6);
+    REQUIRE((*point)->order() == 908);
+    auto proof = anchor->regularity();
+    REQUIRE(bool(proof) == !defer);
+    const auto& history = **point;
+    if (defer) {
+        std::stop_source stop;
+        stop.request_stop();
+        auto cancelled = history.verify_regularity(cfg.solver, budget, stop.get_token());
+        REQUIRE_FALSE(cancelled);
+        REQUIRE(cancelled.error().code == Code::Cancelled);
+        auto shortfall = budget;
+        --shortfall.order;
+        const auto reject = history.verify_regularity(cfg.solver, shortfall);
+        REQUIRE_FALSE(reject);
+        REQUIRE(reject.error().code == Code::ResourceExceeded);
+        auto verified = history.verify_regularity(cfg.solver, budget);
+        if (!verified)
+            FAIL(verified.error().operation.data()
+                 << " code " << static_cast<int>(verified.error().code));
+        proof = std::move(*verified);
+        REQUIRE_FALSE(anchor->regularity());
+    }
+    REQUIRE(proof);
+    REQUIRE(proof->rank.kind == uvlas::numeric::BranchKind::Regular);
+    REQUIRE(proof->rank.state.lower == 236);
+    REQUIRE(proof->rank.augmented.lower == 236);
+    REQUIRE(proof->rank.contraction);
+    REQUIRE(*proof->rank.contraction < 1);
+    std::cout << "q=" << proof->rank.contraction->convert_to<double>()
+              << " bytes=" << proof->comparison_bytes << " actions=" << proof->comparison_actions
+              << '\n';
+}
 TEST_CASE("Loaded flutter continuation retains each requested speed after arclength correction",
           "[CS-02][J1-D04][J1-D08][N4-05]") {
     auto cfg = run_limits();
@@ -1012,6 +1068,7 @@ TEST_CASE("Flutter continuation uses the previous equilibrium after releasing it
         const auto anchor = (*point)->anchor();
         REQUIRE(anchor);
         REQUIRE(anchor->speed() == 6);
+        REQUIRE_FALSE(anchor->regularity());
         const auto spent = (*point)->execution();
         REQUIRE(spent);
         point->reset();
@@ -1022,6 +1079,11 @@ TEST_CASE("Flutter continuation uses the previous equilibrium after releasing it
             return CaseHistory::continue_flutter(std::move(*input), key, cfg, controls, *anchor);
         };
         if (multi) {
+            cfg.flutter_rank = uvlas::numeric::ComparisonLimits{236, 64ULL << 20, 100000000, 32768};
+            auto mixed = advance(next, 1, progress);
+            REQUIRE_FALSE(mixed);
+            REQUIRE(mixed.error().code == Code::StaleGeneration);
+            cfg.flutter_rank.reset();
             auto wrong = advance(next, 2, progress);
             REQUIRE_FALSE(wrong);
             REQUIRE(wrong.error().code == Code::StaleGeneration);

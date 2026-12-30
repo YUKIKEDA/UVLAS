@@ -1,10 +1,12 @@
 #include "io/static_execution.hpp"
 
 #include "coupled/material_history.hpp"
+#include "coupled/static_rank.hpp"
 #include "coupled/steady_parent.hpp"
 #include "io/branch_metric.hpp"
 #include "io/case_history.hpp"
 #include "io/checkpoint_native.hpp"
+#include "io/external_detail.hpp"
 #include "io/prescribed_checkpoint.hpp"
 #include "io/transport_policy.hpp"
 #include "structure/pg_chart_detail.hpp"
@@ -282,7 +284,8 @@ numeric::Result<CaseHistory::Owner> CaseHistory::prepare_flutter(
 }
 CaseHistory::Anchor::Anchor(const StaticInput& input, numeric::ExecutionRecord record,
                             coupled::j1::FreeEquilibrium&& equilibrium,
-                            std::optional<Tangent>&& tangent)
+                            std::optional<Tangent>&& tangent,
+                            std::optional<Regularity>&& regularity)
     : source_(input.numerics().source.digest),
       requirements_(input.numerics().requirements.digest),
       branch_(input.plate().input().data().branch),
@@ -290,7 +293,8 @@ CaseHistory::Anchor::Anchor(const StaticInput& input, numeric::ExecutionRecord r
       start_(input.validated_at()),
       speed_(input.plate().input().data().speed),
       equilibrium_(std::move(equilibrium)),
-      tangent_(std::move(tangent)) {}
+      tangent_(std::move(tangent)),
+      regularity_(std::move(regularity)) {}
 numeric::Result<CaseHistory::Owner>
 CaseHistory::continue_flutter(StaticInput&& raw, coupled::transfer::Key key,
                               const StaticRunLimits& limits,
@@ -303,9 +307,49 @@ CaseHistory::continue_flutter(StaticInput&& raw, coupled::transfer::Key key,
         data.branch != prior.branch_ || raw.numerics().source.digest != prior.source_ ||
         raw.numerics().requirements.digest != prior.requirements_ ||
         raw.validated_at() != prior.start_ ||
+        limits.flutter_rank.has_value() != prior.regularity().has_value() ||
         raw.numerics().execution.iterations > prior.remaining_)
         return std::unexpected(Failure(Code::StaleGeneration, "history.continue"));
     return prepare_equilibrium(std::move(raw), nullptr, key, limits, controls, stop, &prior, arc);
+}
+namespace {
+CaseHistory::Regularity verify_point(const StaticInput& input,
+                                     const coupled::j1::FreeEquilibrium& eq,
+                                     const coupled::j1::NewtonLimits& options,
+                                     numeric::ComparisonLimits cap, const std::stop_token& stop,
+                                     const numeric::ExecutionBudget& clock) {
+    using namespace schema_detail;
+    const auto& fields = input.plate().input().data();
+    if (!fields.projected_wind_gap)
+        throw Failure(Code::StaleGeneration, "history.rank");
+    const auto root = ExternalAccess::root(input.catalog());
+    const auto bytes = integer(field(field(root, "resources"), "maximum_memory_bytes"));
+    if (bytes <= 0)
+        throw Failure(Code::ResourceExceeded, "history.rank");
+    cap.bytes = std::min(cap.bytes, static_cast<std::uint64_t>(bytes));
+    auto proof = take(coupled::j1::static_rank(input.plate().trial(), eq, fields.speed, options,
+                                               cap, stop, &clock, *fields.projected_wind_gap));
+    (void)take(clock.inspect(stop));
+    return {std::move(proof.rank), proof.comparison_bytes, proof.comparison_actions};
+}
+} // namespace
+numeric::Result<CaseHistory::Regularity>
+CaseHistory::verify_regularity(const coupled::j1::NewtonLimits& solver,
+                               numeric::ComparisonLimits cap,
+                               const std::stop_token& stop) const noexcept try {
+    (void)take(clock_.inspect(stop));
+    if (!anchor_)
+        throw Failure(Code::Unsupported, "history.rank");
+    const auto options = take(apply_static_policy(source_->numerics(), solver));
+    return verify_point(*source_, anchor_->equilibrium(), options, cap, stop, clock_);
+} catch (const Failure& f) {
+    return std::unexpected(f);
+} catch (Code code) {
+    return std::unexpected(Failure(code, "history.rank"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "history.rank"));
+} catch (...) {
+    return std::unexpected(Failure(Code::InvalidInput, "history.rank"));
 }
 numeric::Result<CaseHistory::Owner> CaseHistory::prepare_equilibrium(
     StaticInput&& raw, const Rational* transient_step, coupled::transfer::Key key,
@@ -372,6 +416,9 @@ numeric::Result<CaseHistory::Owner> CaseHistory::prepare_equilibrium(
                 ? solve_plate(input, key, h, limits, clock, stop).equilibrium
                 : equilibrium(input, key, h, limits, clock, stop, prior, &tangent, arc).solution;
         auto& eq = std::get<j1::FreeEquilibrium>(steady);
+        std::optional<Regularity> regularity;
+        if (!transient_step && limits.flutter_rank)
+            regularity.emplace(verify_point(input, eq, options, *limits.flutter_rank, stop, clock));
         auto model = material_model(input, eq.branch.conditions, step);
         auto parent = take(j1::steady_free_parent(model, eq, options, c.endpoint, stop, &clock));
         const auto order = take(j1::history_dimension(model, parent));
@@ -380,7 +427,8 @@ numeric::Result<CaseHistory::Owner> CaseHistory::prepare_equilibrium(
                                      order));
         const auto record = take(result->execution(stop));
         if (!transient_step)
-            result->anchor_ = Parent(new Anchor(input, record, std::move(eq), std::move(tangent)));
+            result->anchor_ = Parent(new Anchor(input, record, std::move(eq), std::move(tangent),
+                                                std::move(regularity)));
         return result;
     });
 }

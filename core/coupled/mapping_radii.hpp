@@ -38,7 +38,7 @@ struct Input {
     std::span<const std::array<std::size_t, 2>> edges;
     bool trailing_only{}; // Parent TE probes for the birth stencil.
     bool stationary{};    // Include the TE as well as material probes.
-    Scalar wind_direction{}, wind_direction_gap{};
+    Scalar wind_direction{}, wind_direction_gap{}, wind_gap{};
 };
 struct Limits {
     std::uint64_t panels, input_bits, actions;

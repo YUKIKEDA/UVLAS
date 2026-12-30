@@ -5,6 +5,7 @@
 #include "io/static_input.hpp"
 #include "io/static_observations.hpp"
 #include "io/static_policy.hpp"
+#include "numeric/verified_comparison.hpp"
 
 #include <variant>
 
@@ -16,6 +17,8 @@ struct StaticRunLimits {
     ObservationLimits observations;
     std::optional<std::uint64_t> host_nanoseconds;
     unsigned wake_intervals{1};
+    // Optional local rank test for native flutter equilibria only.
+    std::optional<numeric::ComparisonLimits> flutter_rank{};
 };
 struct StaticRun {
     Rational age_step;

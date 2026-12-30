@@ -13,7 +13,7 @@ struct Point {
                                                        const StaticInputLimits&, const Point&,
                                                        const std::stop_token&) noexcept;
 [[nodiscard]] aero::Position wind(const PlateFields&, const FieldCatalog&, const Rational&,
-                                  ExactLimits);
+                                  ExactLimits, Rational* gap = nullptr);
 [[nodiscard]] aero::Position project(PlateFields&, const FieldCatalog&, const Rational&,
                                      ExactLimits);
 } // namespace uvlas::io::speed_detail
