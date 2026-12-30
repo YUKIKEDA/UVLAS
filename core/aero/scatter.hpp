@@ -85,8 +85,24 @@ struct ScatterResult {
     std::vector<FacetReport> facets;
     P1Usage usage{};
 };
+// The three real Cartesian unit duals replace input.dual. Only one
+// forward pass, facet report and local-kernel charge are produced.
+struct AxisDual {
+    std::vector<PointDual> points;
+    std::vector<StrengthDual> strengths;
+    std::optional<std::array<P1Enclosure, 3>> free_gradient;
+    P1Enclosure radius_gradient;
+};
+struct ScatterAxes {
+    std::array<ComplexEnclosure, 3> velocity, jvp;
+    std::array<AxisDual, 3> dual;
+    std::vector<FacetReport> facets;
+    P1Usage usage{};
+};
+[[nodiscard]] numeric::Result<ScatterAxes> scatter_p1_axes(const ScatterInput&, ScatterAccuracy,
+                                                           const std::stop_token& = {}) noexcept;
 [[nodiscard]] numeric::Result<P1Cost> plan_scatter_induction(const ScatterInput&,
-                                                             std::stop_token = {}) noexcept;
+                                                             const std::stop_token& = {}) noexcept;
 [[nodiscard]] numeric::Result<ScatterResult> scatter_p1(const ScatterInput&, ScatterAccuracy,
-                                                        std::stop_token = {}) noexcept;
+                                                        const std::stop_token& = {}) noexcept;
 } // namespace uvlas::aero::detail

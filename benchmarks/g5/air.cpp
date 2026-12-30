@@ -208,6 +208,58 @@ void dense(const WakeGrowth& wake, const Mesh& mesh) {
               << solution.edges.size() << ',' << residual << ',' << center(solution.force[2])
               << std::endl;
 }
+// With either station mode redirect stderr to a separate file. A byte
+// comparison covers every result field, independent of the stage times.
+void fields(const auto& common, const auto& dual) {
+    auto& out = std::clog;
+    out << std::hexfloat;
+    const auto store = [&](const P1Enclosure& a) {
+        out << a.center.hi << ' ' << a.center.lo << ' ' << a.radius << ' ' << a.exponent << '\n';
+    };
+    for (const auto& s : common.velocity) {
+        store(s.real);
+        store(s.imag);
+    }
+    for (const auto& s : common.jvp) {
+        store(s.real);
+        store(s.imag);
+    }
+    for (const auto& s : dual.strengths) {
+        out << s.id.value << ' ';
+        store(s.gradient.real);
+        store(s.gradient.imag);
+    }
+    for (const auto& p : dual.points) {
+        out << p.id.value << ' ';
+        for (const auto& g : p.gradient)
+            store(g);
+    }
+    if (dual.free_gradient)
+        for (const auto& g : *dual.free_gradient)
+            store(g);
+    store(dual.radius_gradient);
+    for (const auto& f : common.facets) {
+        out << f.id.value << ' ' << static_cast<int>(f.branch) << ' ';
+        for (bool flag : f.cancelled)
+            out << flag;
+        for (bool flag : f.midpoint_excluded)
+            out << flag;
+        if (f.difference) {
+            for (double d : f.difference->basis)
+                out << ' ' << d;
+            for (const auto& p : f.difference->jacobian)
+                for (double d : p)
+                    out << ' ' << d;
+        }
+        out << '\n';
+    }
+    out.flush();
+    require(out.good());
+}
+void measured(const P1Usage& u) {
+    std::cout << "usage," << u.steps << ',' << u.contour_calls << ',' << u.analytic_calls << ','
+              << u.gauss_calls << std::endl;
+}
 void sample(const WakeGrowth& wake, const Mesh& mesh, const std::string& mode) {
     const auto& top = wake.geometry()->topology();
     std::vector<uvlas::aero::detail::Motion> motion;
@@ -217,13 +269,13 @@ void sample(const WakeGrowth& wake, const Mesh& mesh, const std::string& mode) {
     const auto& material = wake.rows()[50];
     const auto edge = std::get<Quad>(mesh.faces.at(target.face.value).shape).boundary[0].id;
     Source at = SourceVertex{material.vertex};
-    if (mode == "station")
+    if (mode.starts_with("station"))
         at = FreePoint{target.location};
     else if (mode == "edge")
         at = SourceEdge{edge, {.5, 0}};
     ScatterInput input{wake.geometry(),  {1},    at, radius,        wake.traces(),
                        wake.strengths(), motion, {}, FixedRadius{}, {}};
-    if (mode == "station") {
+    if (mode.starts_with("station")) {
         input.station = MappedStation{target.face, 1'000'000};
         input.free_direction = Position{};
         input.dual[2].real = {1, 0};
@@ -233,6 +285,28 @@ void sample(const WakeGrowth& wake, const Mesh& mesh, const std::string& mode) {
     const auto cost = take(plan_scatter_induction(input));
     std::cout << "plan,scatter," << cost.workspace_bytes << ',' << cost.result_bytes << ','
               << cost.boost_forecast << ',' << cost.steps << std::endl;
+    if (mode == "station-shared") {
+        input.dual = {};
+        Stage timer;
+        const auto all = take(scatter_p1_axes(input, limits.scatter));
+        timer.write("shared");
+        measured(all.usage);
+        for (const auto& dual : all.dual)
+            fields(all, dual);
+        return;
+    }
+    if (mode == "station-single") {
+        for (unsigned i = 0; i < 3; ++i) {
+            input.dual = {};
+            input.dual[i].real = {1, 0};
+            Stage timer;
+            const auto one = take(scatter_p1(input, limits.scatter));
+            timer.write("single");
+            measured(one.usage);
+            fields(one, one);
+        }
+        return;
+    }
     Stage action;
     auto result = scatter_p1(input, limits.scatter);
     action.write(result ? mode.c_str() : "scatter_failed");
@@ -248,7 +322,7 @@ void sample(const WakeGrowth& wake, const Mesh& mesh, const std::string& mode) {
                     ++excluded;
         require(excluded == 2);
     }
-    if (mode == "station")
+    if (mode.starts_with("station"))
         require(std::ranges::any_of(value.strengths,
                                     [](const auto& v) { return center(v.gradient.real) != 0; }));
     std::cout << "scatter," << mode << ',' << use.steps << ',' << use.contour_calls << ','
@@ -258,9 +332,11 @@ void sample(const WakeGrowth& wake, const Mesh& mesh, const std::string& mode) {
 } // namespace
 int main(int argc, char** argv) try {
     if (argc != 2)
-        throw std::runtime_error("expected dense, station, edge or material");
+        throw std::runtime_error(
+            "expected dense, station, station-single, station-shared, edge or material");
     const std::string mode = argv[1];
-    require(mode == "dense" || mode == "station" || mode == "edge" || mode == "material");
+    require(mode == "dense" || mode == "station" || mode == "station-single" ||
+            mode == "station-shared" || mode == "edge" || mode == "material");
     std::cout << std::setprecision(17) << "mode," << mode << std::endl;
     Stage total;
     Mesh mesh;
