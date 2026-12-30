@@ -115,13 +115,19 @@ def dimensions(case):
             add(branch + name, V)
         for i, dim in enumerate((L, V, G, L, G)):
             add(branch + f"arclength/state_scales/{i}/values", dim, 1 if i in (2, 4) else 3)
-        for name in (
-            "eigenvalue_scale",
-            "seed/value/real",
-            "seed/value/imaginary",
-            "backend_tolerance",
-        ):
-            add("/numerics/eigen/" + name)
+        eigen = case["numerics"]["eigen"]
+        add("/numerics/eigen/eigenvalue_scale")
+        add("/numerics/eigen/backend_tolerance")
+        for part in ("real", "imaginary"):
+            if eigen["seed"]["kind"] == "uniform_nonzero":
+                add("/numerics/eigen/seed/value/" + part)
+            else:
+                for j in range(len(eigen["seed"]["values"])):
+                    add(f"/numerics/eigen/seed/values/{j}/" + part)
+            if eigen["selector"]["kind"] == "shift_invert":
+                add("/numerics/eigen/selector/shift/" + part)
+        if eigen["requirements"]["backward"]["kind"] == "required":
+            add("/numerics/eigen/requirements/backward/budget")
         for name in (
             "residual",
             "normalization",
@@ -385,6 +391,40 @@ def make(output, label):
             case["numerics"]["wake_rows"]["maximum_rows"] = 1
         eigen = case["numerics"]["eigen"] = flutter["numerics"]["eigen"]
         eigen["limits"]["maximum_order"] = 1000
+        if label == "solve-flutter-explicit":
+            seed = [{"real": 0, "imaginary": 0} for _ in range(908)]
+            seed[889]["real"] = -0.0078125
+            eigen.update(
+                nev=2,
+                ncv=8,
+                eigenvalue_scale=3,
+                packet="subspace",
+                seed={"kind": "explicit_layout", "layout": "f" * 64, "values": seed},
+            )
+            eigen["requirements"].update(
+                left=True,
+                clusters=[{"members": [1, 0], "expected_dimension": 2}],
+                backward={"kind": "required", "budget": 1e-13, "observation": "1"},
+            )
+        if label == "solve-flutter-zero-seed":
+            eigen["seed"]["value"]["real"] = 0
+        if label == "solve-flutter-complex":
+            eigen["seed"]["value"]["imaginary"] = 1
+        if label == "solve-flutter-proven":
+            eigen["limits"]["backend_memory"]["admission"] = "require_proven_bound"
+        if label == "solve-flutter-shift":
+            eigen["selector"] = {"kind": "shift_invert", "shift": {"real": 1, "imaginary": 0}}
+        if label == "solve-flutter-unpaired":
+            eigen["limits"]["maximum_results"] = 1
+        if label == "solve-flutter-too-many":
+            eigen.update(nev=24, ncv=64)
+            eigen["limits"]["maximum_ncv"] = 63
+        if label == "solve-flutter-cluster":
+            eigen["requirements"]["clusters"] = [{"members": [0, 0], "expected_dimension": 2}]
+        if label == "solve-flutter-residual":
+            eigen["requirements"]["residual"] = -1
+        if label == "solve-flutter-tolerance":
+            eigen["backend_tolerance"] = 0
     raw = json.dumps(case, separators=(",", ":")).encode()
     rows = dimensions(case)
     if label == "core-tolerance":
@@ -419,6 +459,16 @@ for name in [
     "solve-flutter-all",
     "solve-flutter-half",
     "solve-flutter-short",
+    "solve-flutter-explicit",
+    "solve-flutter-zero-seed",
+    "solve-flutter-complex",
+    "solve-flutter-proven",
+    "solve-flutter-shift",
+    "solve-flutter-unpaired",
+    "solve-flutter-too-many",
+    "solve-flutter-cluster",
+    "solve-flutter-residual",
+    "solve-flutter-tolerance",
     "solve-start-steps",
     "solve-start-rows",
     "solve-start-physical",
