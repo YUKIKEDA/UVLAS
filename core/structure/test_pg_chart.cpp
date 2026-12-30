@@ -146,6 +146,86 @@ TEST_CASE("PG chart solves a closed loop with every original row and dual preser
     rejects(global.apply({d.id, f}, budget), Code::StaleGeneration);
     rejects(chart->transpose({d.id, r}, budget), Code::InvalidInput);
 }
+TEST_CASE("PG dual and reactions recover a prescribed split including redundant rows",
+          "[pg][N4-04][SH-D05][SH-D06]") {
+    const auto chart = PgSparseChart::prepare(cycle(), limits);
+    REQUIRE(chart);
+    const auto& d = chart->data();
+    const auto& g = chart->equations().data();
+    // Prescribe lambda on the independent rows and an unrelated free
+    // load. Use the original, unreduced C to construct the input.
+    using Z = boost::multiprecision::cpp_int;
+    PgValues lambda(g.original.size());
+    for (const auto& p : d.pivots) {
+        const auto j = p.original + 1;
+        lambda[p.original] = {Q(j, Z(1) << 521), -Q(3 * j + 7, (Z(1) << 431) - 1),
+                              Q((Z(1) << 257) + j, 17)};
+    }
+    const auto free = coordinates(d.free_columns.size());
+    const auto support = chart->equations().transpose({g.id, lambda}, budget);
+    REQUIRE(support);
+    auto f = *support;
+    for (std::size_t i = 0; i < free.size(); ++i)
+        plus(f[d.free_columns[i]], free[i], 1);
+    auto exact = budget;
+    // Account for each intermediate reduced sum in the same sparse
+    // order, without using the delayed reduction implementation.
+    std::uint64_t peak{};
+    const auto measure = [&](const Q& q) {
+        peak = std::max<std::uint64_t>(peak, boost::multiprecision::msb(denominator(q)) + 1);
+        if (q != 0)
+            peak = std::max<std::uint64_t>(peak, boost::multiprecision::msb(abs(numerator(q))) + 1);
+    };
+    const auto inspect = [&](const PgTriple& a) {
+        for (const auto& q : a)
+            measure(q);
+    };
+    auto residual = f;
+    for (const auto& v : residual)
+        inspect(v);
+    PgValues pivots(lambda.size());
+    for (const auto& p : d.pivots) {
+        auto& z = pivots[p.original];
+        plus(z, residual[p.column], 1 / p.upper[p.diagonal].weight);
+        inspect(z);
+        for (const auto& t : p.upper)
+            if (t.column != p.column) {
+                measure(t.weight);
+                plus(residual[t.column], z, -t.weight);
+                inspect(residual[t.column]);
+            }
+    }
+    for (auto i = d.pivots.size(); i-- > 0;) {
+        const auto& p = d.pivots[i];
+        for (const auto& t : p.lower) {
+            measure(t.weight);
+            auto& v = pivots[d.pivots[t.column].original];
+            plus(v, pivots[p.original], -t.weight);
+            inspect(v);
+        }
+    }
+    REQUIRE(pivots == lambda);
+    PgValues replay(g.columns);
+    for (std::size_t i = 0; i < lambda.size(); ++i)
+        for (const auto& t : g.entries(i)) {
+            measure(t.weight);
+            plus(replay[t.column], lambda[i], t.weight);
+            inspect(replay[t.column]);
+        }
+    REQUIRE(replay == *support);
+    exact.integer_bits = peak;
+    const auto result = chart->reactions({d.id, f}, exact);
+    REQUIRE(result);
+    REQUIRE(result->dual.lambda == lambda);
+    REQUIRE(result->dual.free_force == free);
+    REQUIRE(result->support == *support);
+    --exact.integer_bits;
+    rejects(chart->reactions({d.id, f}, exact), Code::ResourceExceeded);
+    rejects(chart->reactions({g.id, f}, budget), Code::StaleGeneration);
+    std::stop_source cancel;
+    cancel.request_stop();
+    rejects(chart->reactions({d.id, f}, budget, cancel.get_token()), Code::Cancelled);
+}
 using Choice = std::tuple<bool, std::uint64_t, std::size_t, std::uint64_t, unsigned>;
 std::vector<Choice> certify(const PgSparseChart& chart) {
     const auto& d = chart.data();

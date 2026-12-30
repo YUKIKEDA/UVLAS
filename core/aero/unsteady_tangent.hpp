@@ -75,9 +75,19 @@ struct UnsteadyTangent {
     EnclosedVector force, moment;
     P1Enclosure power, explicit_power;
 };
+// Immutable value and circulation factor of an implicit fixed-window
+// endpoint. Caller owns each handle and serializes its publication.
+class FixedTangentPoint final {
+    struct State;
+    std::shared_ptr<const State> state_;
+    friend numeric::Result<UnsteadyTangent>
+    linearize_unsteady(const UnsteadyInput&, const UnsteadyDirection&, UnsteadyLimits, double,
+                       std::stop_token, FixedTangentPoint*) noexcept;
+};
 // A real directional derivative on the same time grid. Explicit dGamma
 // gives the uncondensed residual; implicit dGamma is checked by replay.
 [[nodiscard]] numeric::Result<UnsteadyTangent>
 linearize_unsteady(const UnsteadyInput&, const UnsteadyDirection&, UnsteadyLimits,
-                   double residual_scale, std::stop_token = {}) noexcept;
+                   double residual_scale, std::stop_token = {},
+                   FixedTangentPoint* = nullptr) noexcept;
 } // namespace uvlas::aero::detail
