@@ -173,6 +173,114 @@ auto wing_tiles(bool tail) {
         }
     return out;
 }
+PgCaseSkins combined_skins() {
+    DocumentBudget budget{500000000};
+    auto large = [&](const std::string& name, Envelope kind) {
+        const auto raw = file(name);
+        std::optional<InputDiagnostic> issue;
+        auto doc = read_document(std::as_bytes(std::span{raw}), {13}, kind,
+                                 {8000000, 128, 1000000, 500000, 2048, 256, 8000000,
+                                  Admission::EstimateAdmission, 2147483648ULL},
+                                 budget, issue);
+        if (!doc)
+            FAIL("document " << name << " code " << static_cast<int>(doc.error().code) << " quota "
+                             << (issue && issue->quota ? static_cast<int>(*issue->quota) : -1));
+        return std::move(*doc);
+    };
+    std::optional<CatalogIssue> diagnostic;
+    auto catalog = catalog_fields(large("wing.json", Envelope::Case),
+                                  {tokens, 128, 100000000, 10000, 10000, 50000, 2048, 4000000},
+                                  budget, {}, diagnostic);
+    if (!catalog) {
+        if (diagnostic)
+            FAIL(diagnostic->family << " " << diagnostic->node);
+        FAIL("catalog " << static_cast<int>(catalog.error().code));
+    }
+    REQUIRE(catalog->quantities().size() == 40856);
+    auto si = large("wing.si", Envelope::SiRequirements);
+    auto cap_skin = patch_limits();
+    cap_skin.match = {tokens, 50000, 2048, 8000000, 100000000, 10000000, 50000000, 512};
+    std::array<std::uint64_t, 64> main_ids{};
+    std::array<std::uint64_t, 28> tail_ids{};
+    for (unsigned i = 0; i < 64; ++i)
+        main_ids[i] = 1 + i;
+    for (unsigned i = 0; i < 28; ++i)
+        tail_ids[i] = 65 + i;
+    const std::array layout{PgSkinLayout{16, 4, main_ids}, PgSkinLayout{7, 4, tail_ids}};
+    std::optional<PgPatchIssue> issue;
+    auto result = read_wing_skins(*catalog, si, layout, cap_skin, budget, {}, issue);
+    if (!result) {
+        if (issue && issue->requirements) {
+            const auto& d = *issue->requirements;
+            FAIL("match " << static_cast<int>(d.field) << " " << d.target.value_or(999999) << " "
+                          << Text(d.path.get(), d.length));
+        }
+        FAIL("tile " << (issue ? issue->node.value_or(-1) : -1) << " "
+                     << static_cast<int>(result.error().code) << " "
+                     << result.error().operation.data());
+    }
+    REQUIRE_FALSE(issue);
+    REQUIRE(result->source.digest == catalog->identity()->digest);
+    REQUIRE(result->requirements.digest == si.identity()->digest);
+    REQUIRE(result->skins.size() == 2);
+    // A repeated physical shell across two wings would otherwise add
+    // its mass twice even if the total slot count is still correct.
+    tail_ids[0] = main_ids[0];
+    DocumentBudget duplicate_budget{500000000};
+    const auto duplicate =
+        read_wing_skins(*catalog, si, layout, cap_skin, duplicate_budget, {}, issue);
+    REQUIRE_FALSE(duplicate);
+    REQUIRE(duplicate.error().code == Code::InvalidInput);
+    tail_ids[0] = 65;
+    for (unsigned wing = 0; wing < 2; ++wing) {
+        const auto& group = result->skins[wing];
+        REQUIRE(group.bindings.size() == layout[wing].shells.size());
+        REQUIRE(group.tiles.size() == group.bindings.size());
+        for (unsigned j = 0; j < group.bindings.size(); ++j) {
+            const auto& binding = group.bindings[j];
+            const auto id = layout[wing].shells[j];
+            REQUIRE(binding.shell == id);
+            REQUIRE(binding.geometry == 1000 + id);
+            REQUIRE(binding.layers.size() == 8);
+            for (unsigned k = 0; k < 8; ++k) {
+                const auto& layer = binding.layers[k];
+                REQUIRE(layer.id == 8 * (id - 1) + k + 1);
+                REQUIRE(layer.lower == Rational(k, 4) - 1);
+                REQUIRE(layer.upper == Rational(k + 1, 4) - 1);
+            }
+        }
+    }
+    return std::move(*result);
+}
+TEST_CASE("A single Case rejects missing or duplicated skin assignments", "[CS-03][CN-D06]") {
+    auto catalog = scan(file("patch-valid.json"));
+    const auto si = read(file("patch-valid.si"), Envelope::SiRequirements);
+    const std::array<std::uint64_t, 1> ids{1}, missing{2};
+    const PgSkinLayout one{1, 1, ids};
+    auto attempt = [&](std::span<const PgSkinLayout> groups, PgPatchLimits l,
+                       std::stop_token stop = {}) {
+        DocumentBudget budget{500000000};
+        std::optional<PgPatchIssue> issue;
+        auto result = read_wing_skins(catalog, si, groups, l, budget, stop, issue);
+        REQUIRE(issue.has_value() != result.has_value());
+        return result;
+    };
+    REQUIRE(attempt(std::array{one}, patch_limits()));
+    REQUIRE_FALSE(attempt(std::array{one, one}, patch_limits()));
+    REQUIRE_FALSE(attempt(std::array{PgSkinLayout{1, 1, missing}}, patch_limits()));
+    REQUIRE_FALSE(attempt(std::array{PgSkinLayout{2, 1, ids}}, patch_limits()));
+    REQUIRE_FALSE(attempt({}, patch_limits()));
+    auto small = patch_limits();
+    small.actions = 5;
+    const auto failure = attempt(std::array{one}, small);
+    REQUIRE_FALSE(failure);
+    REQUIRE(failure.error().code == Code::ResourceExceeded);
+    std::stop_source cancel;
+    cancel.request_stop();
+    const auto stopped = attempt(std::array{one}, patch_limits(), cancel.get_token());
+    REQUIRE_FALSE(stopped);
+    REQUIRE(stopped.error().code == Code::Cancelled);
+}
 namespace spar_test {
 using namespace uvlas::structure::shell;
 namespace beam = uvlas::structure::beam;
@@ -281,8 +389,8 @@ S verify_trace(const PgSparMesh& mesh, const WingGrid& grid, unsigned row,
 }
 TEST_CASE("A5 spar connects 16 SE3 segments to adjacent Case skin columns",
           "[BM-D01][BM-D02][BM-D05][CN-D02]") {
-    const auto tiles = wing_tiles(false);
-    const WingGrid grid{tiles, 16, 4, S("2e-16")};
+    const auto skins = combined_skins();
+    const auto grid = skins.skins[0].grid(S("2e-16"));
     const WingSkin skin{0,        0,       S("1.2"),  S(".4"), S(1) / 6, S(0x1.74b49cf3902d4p-2),
                         S(".04"), S(".2"), S(".001"), 1600};
     const WingSpar front{S(".25"), S(".004"), S(".025"), S(".0125")};
@@ -408,6 +516,22 @@ TEST_CASE("A5 mass reads each of the 92 Case and SI pairs into its own slot",
         for (unsigned j = 0; j < 3; ++j)
             REQUIRE(abs(inertia->about_centre[i][j] - expected[i][j]) < S("1e-16"));
     }
+    const auto combined = combined_skins();
+    const auto unified_main =
+        pg_tiled_wing_mass(main_skin, combined.skins[0].grid(S("2e-16")), box);
+    const auto unified_tail =
+        pg_tiled_wing_mass(tail_skin, combined.skins[1].grid(S("2e-16")), std::nullopt);
+    REQUIRE(unified_main);
+    REQUIRE(unified_tail);
+    const auto unified = pg_mass_sum(std::array{unified_main->total, unified_tail->total});
+    REQUIRE(unified);
+    REQUIRE(unified->mass == all->mass);
+    REQUIRE(unified->first == all->first);
+    REQUIRE(unified->second == all->second);
+    const auto unified_inertia = pg_wing_inertia(*unified);
+    REQUIRE(unified_inertia);
+    REQUIRE(unified_inertia->centre == inertia->centre);
+    REQUIRE(unified_inertia->about_centre == inertia->about_centre);
     REQUIRE_FALSE(pg_tiled_wing_mass(main_skin, {a, 15, 4, S("2e-16")}, box));
     a[0] = a[1];
     REQUIRE_FALSE(pg_tiled_wing_mass(main_skin, main_grid, box));

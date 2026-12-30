@@ -429,3 +429,121 @@ for wing, rows in (("main", 16), ("tail", 7)):
     for i in range(rows):
         for j in range(4):
             make(dest, f"mass-{wing}-{i}-{j}")
+
+
+def wing_case(output):
+    # One structural Case, with independent orders for the shell and
+    # geometry arrays. Numbering is explicit, never a proximity match.
+    base = json.loads((output / "mass-main-0-0.json").read_bytes())
+    rows = dimensions(base)
+    fields = []
+    model = base["model"]
+    geometries, shells, supports = [], [], []
+    for wing, count in (("main", 16), ("tail", 7)):
+        for i in range(count):
+            for j in range(4):
+                tile = json.loads((output / f"mass-{wing}-{i}-{j}.json").read_bytes())["model"]
+                number = 1 + len(shells)
+                pg = tile["geometry"][0]
+                pg["id"] = str(number + 1000)
+                # Keep boundary indices, name each according to its actual endpoints.
+                for edge, name in zip(
+                    pg["boundaries"], ["tip", "root", "leading", "trailing"], strict=True
+                ):
+                    edge["name"] = name
+                geometries.append(pg)
+                shell = tile["shells"][0]
+                shell.update(id=str(number), geometry=pg["id"])
+                for layer in shell["layers"]:
+                    layer["id"] = str(int(layer["id"]) + 8 * (number - 1))
+                shells.append(shell)
+                if i == 0:
+                    support = tile["supports"][0]
+                    support["id"] = str(1 + len(supports))
+                    support["region"].update(geometry=pg["id"], boundary=1)
+                    support["region"]["target"]["id"] = shell["id"]
+                    supports.append(support)
+    model.update(
+        geometry=geometries[23:] + geometries[:23],
+        shells=shells[::-1],
+        supports=supports,
+        aero_surfaces=[],
+    )
+    material = model["materials"][0]
+    material.update(
+        kind="orthotropic3d",
+        young=[135000000000, 10000000000, 10000000000],
+        shear=[3800000000, 5000000000, 5000000000],
+        poisson=[0.30, 0.30, 0.35],
+    )
+    material["provenance"]["description"] = "A5-04 P-CURVED-BOX exterior skin"
+    base["analysis"].update(
+        physics="structural",
+        wake={"kind": "none"},
+        speed={"kind": "none"},
+        loads=[
+            {
+                "kind": "gravity",
+                "id": "1",
+                "acceleration": {"kind": "constant", "value": [0, 0, -9.80665]},
+            }
+        ],
+    )
+    base["flow"] = {"kind": "none"}
+    base["observations"][0]["point"]["coordinates"] = [0.5, 0.5, 0]
+    numerics = base["numerics"]
+    numerics["wake_rows"] = {"kind": "none"}
+    numerics["quadrature"]["aero"] = {"kind": "none"}
+    numerics["scales"] = [numerics["scales"][i] for i in (0, 1, 5, 8)]
+    base["resources"].update(maximum_memory_bytes=48 * 2**30, maximum_wall_seconds=43200)
+    base["resources"]["input"].update(
+        maximum_source_bytes=16000000,
+        maximum_total_text_bytes=16000000,
+        maximum_typed_bytes=500000000,
+    )
+    for field in rows:
+        path = field["path"]
+        if path.startswith(
+            ("/model/aero_surfaces/", "/flow/", "/analysis/", "/numerics/quadrature/aero/")
+        ):
+            continue
+        if path.startswith("/model/materials/0/young"):
+            for name in ("young", "shear"):
+                fields.extend(dict(field, path=f"/model/materials/0/{name}/{k}") for k in range(3))
+        elif path.startswith("/model/materials/0/poisson"):
+            fields.extend(dict(field, path=f"{path}/{k}") for k in range(3))
+        elif path.startswith("/numerics/scales/"):
+            index = int(path.split("/")[3])
+            if index in (0, 1, 5, 8):
+                fields.append(
+                    dict(
+                        field,
+                        path=path.replace(
+                            f"scales/{index}/", f"scales/{(0, 1, 5, 8).index(index)}/"
+                        ),
+                    )
+                )
+        elif path.startswith(("/model/geometry/", "/model/shells/", "/model/supports/")):
+            family = path.split("/")[2]
+            fields.extend(
+                dict(field, path=path.replace(f"{family}/0/", f"{family}/{k}/"))
+                for k in range(len(model[family]))
+            )
+        else:
+            fields.append(field)
+    for k in range(3):
+        fields.append(
+            dict(rows[0], path=f"/analysis/loads/0/acceleration/value/{k}", dimension=(1, 0, -2, 0))
+        )
+    raw = json.dumps(base, separators=(",", ":")).encode()
+    req = {
+        "schema": "uvlas.si-requirements/1",
+        "source_byte_count": len(raw),
+        "source_sha256": hashlib.sha256(raw).hexdigest(),
+        "quantities": fields[::-1],
+    }
+    (output / "wing.json").write_bytes(raw)
+    (output / "wing.si").write_bytes(json.dumps(req, separators=(",", ":")).encode())
+
+
+wing_case(dest)

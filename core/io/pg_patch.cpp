@@ -1,6 +1,7 @@
 #include "io/pg_patch.hpp"
 
 #include "io/external_detail.hpp"
+#include "io/si_indexed.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -54,10 +55,20 @@ struct Local {
     }
     Rational value(NodeView x) {
         here(x);
-        // convert() verifies the document and the quantity's matched ordinal.
-        // Budget its entire linear lookup even if this field occurs early.
-        step(rows.rows().size());
-        auto converted = take(catalog.convert(rows, x, limits.quantity, stop));
+        // Catalog targets follow source ordinals; SI rows follow targets
+        // even when the request is supplied in an unrelated order.
+        const auto targets = catalog.quantities();
+        const auto found = std::lower_bound(targets.begin(), targets.end(), x.ordinal(),
+                                            [&](const auto& target, auto ordinal) {
+                                                step();
+                                                return target.field.ordinal() < ordinal;
+                                            });
+        check(found != targets.end() && found->field == x);
+        const auto index = static_cast<Size>(found - targets.begin());
+        check(index < rows.rows().size() && found->dimension == rows.rows()[index].dimension &&
+              found->pointer == rows.rows()[index].pointer);
+        auto converted = take(read_detail::convert_at(ExternalAccess::document(catalog), rows, x,
+                                                      index, limits.quantity, stop));
         return take(converted.original.materialize(limits.quantity.exact));
     }
     PgPoint point(NodeView x) {
@@ -166,7 +177,7 @@ struct Local {
         }
         return m;
     }
-    structure::shell::WingTile tile(U id) {
+    structure::shell::WingTile tile(U id, PgTileBinding* binding = nullptr) {
         auto model = field(ExternalAccess::root(catalog), "model");
         const auto shell = find(field(model, "shells"), id);
         const auto pg = find(field(model, "geometry"), identifier(shell, "geometry"));
@@ -174,7 +185,7 @@ struct Local {
         auto physical = frame(pg);
         auto g = graph(pg);
         const auto domain = points(field(pg, "domain"));
-        const auto m = mesh(pg, shell);
+        auto m = mesh(pg, shell);
         supported(domain.size() == 4 && domain == m.nodes && m.thickness.size() == 4 &&
                   domain[0] == PgPoint{0, 0} && domain[1] == PgPoint{1, 0} && domain[2].t == 1 &&
                   domain[2].s > 0 && domain[2].s <= 1 && domain[3] == PgPoint{0, 1} &&
@@ -197,8 +208,55 @@ struct Local {
             supported(density == rho);
         }
         check(lower == 1);
+        if (binding)
+            *binding = {id, identifier(pg, "id"), std::move(m.layers)};
         return {std::move(physical), std::move(g), domain[2].s, m.thickness.front(),
                 std::move(density)};
+    }
+    PgCaseSkins skins(std::span<const PgSkinLayout> groups, InputDocument::Identity request) {
+        check(!groups.empty());
+        const auto shells = field(field(ExternalAccess::root(catalog), "model"), "shells");
+        Size total = 0;
+        for (const auto& group : groups) {
+            step();
+            check(group.rows > 0 && group.columns > 0 &&
+                  static_cast<U>(group.rows) * group.columns == group.shells.size() &&
+                  group.shells.size() <= shells.size() - total);
+            total += group.shells.size();
+        }
+        charge<U>(total);
+        std::vector<U> ids;
+        ids.reserve(total);
+        for (const auto& group : groups)
+            for (const auto id : group.shells) {
+                step();
+                ids.push_back(id);
+            }
+        std::sort(ids.begin(), ids.end(), [&](U a, U b) {
+            step();
+            return a < b;
+        });
+        for (Size i = 1; i < ids.size(); ++i) {
+            step();
+            check(ids[i] != ids[i - 1]);
+        }
+        PgCaseSkins result{*catalog.identity(), request, {}};
+        charge<PgCaseSkin>(groups.size());
+        charge<structure::shell::WingTile>(total);
+        charge<PgTileBinding>(total);
+        result.skins.reserve(groups.size());
+        for (const auto& group : groups) {
+            PgCaseSkin skin{group.rows, group.columns, {}, {}};
+            skin.tiles.reserve(group.shells.size());
+            skin.bindings.reserve(group.shells.size());
+            for (const auto id : group.shells) {
+                auto& binding = skin.bindings.emplace_back();
+                skin.tiles.push_back(tile(id, &binding));
+            }
+            result.skins.push_back(std::move(skin));
+        }
+        step();
+        return result;
     }
     PgCasePatch prepare(U id, InputDocument::Identity request) {
         auto model = field(ExternalAccess::root(catalog), "model");
@@ -258,5 +316,24 @@ read_wing_tile(const FieldCatalog& catalog, const InputDocument& requirements, U
     return std::unexpected(numeric::Failure{numeric::Code::ResourceExceeded, "pg.tile"});
 } catch (...) {
     return std::unexpected(numeric::Failure{numeric::Code::InvalidInput, "pg.tile"});
+}
+numeric::Result<PgCaseSkins>
+read_wing_skins(const FieldCatalog& catalog, const InputDocument& requirements,
+                std::span<const PgSkinLayout> groups, PgPatchLimits limits, DocumentBudget& budget,
+                std::stop_token stop, std::optional<PgPatchIssue>& issue) noexcept try {
+    auto& report = issue.emplace();
+    auto rows = take(catalog.match(requirements, limits.match, budget, stop, report.requirements));
+    auto result =
+        Local{catalog, rows, limits, budget, stop, report}.skins(groups, *requirements.identity());
+    issue.reset();
+    return result;
+} catch (const numeric::Failure& f) {
+    return std::unexpected(f);
+} catch (numeric::Code code) {
+    return std::unexpected(numeric::Failure{code, "pg.skins"});
+} catch (const std::bad_alloc&) {
+    return std::unexpected(numeric::Failure{numeric::Code::ResourceExceeded, "pg.skins"});
+} catch (...) {
+    return std::unexpected(numeric::Failure{numeric::Code::InvalidInput, "pg.skins"});
 }
 } // namespace uvlas::io
