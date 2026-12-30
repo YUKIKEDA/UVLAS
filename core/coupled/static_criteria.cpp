@@ -74,11 +74,32 @@ numeric::KrylovVector scales(const State& s, const NewtonLimits& options) {
     }
     return result;
 }
-Q correction(const numeric::Correction& step, const NewtonLimits& options) {
+bool transport_balanced(const AgeBalance& age, const TransportCriteria& criteria) {
+    if (age.width.size() != age.residual.size())
+        throw Failure(Code::InvalidInput, "j1.transport.shape");
+    for (std::size_t j = 0; j < age.residual.size(); ++j)
+        for (unsigned k = 0; k < 3; ++k)
+            if (age.width[j][k] < 0 ||
+                abs(age.residual[j][k]) + age.width[j][k] > criteria.tolerance[k])
+                return false;
+    return true;
+}
+Q transport_search_limit(const TransportCriteria& criteria, std::size_t axis,
+                         const NewtonLimits& options) {
+    // Krylov needs a positive scale, including when the final original
+    // residual is required to vanish exactly. Only the search uses this.
+    const auto& limit = criteria.tolerance.at(axis);
+    return limit == 0 ? Q(criteria.scale[axis] * Q(options.force_relative)) : limit;
+}
+Q correction(const numeric::Correction& step, const NewtonLimits& options,
+             std::size_t plate_entries, const structure::PgTriple& wake_position) {
+    if (plate_entries > step.value.size() || plate_entries % 3 || step.value.size() % 3)
+        throw Failure(Code::InvalidInput, "j1.correction.shape");
     Q maximum = 0;
     for (std::size_t i = 0; i < step.value.size(); ++i) {
-        const Q scale =
-            options.criteria ? options.criteria->position[i % 3] : Q(options.length_scale);
+        const Q scale = i >= plate_entries ? wake_position[i % 3]
+                        : options.criteria ? options.criteria->position[i % 3]
+                                           : Q(options.length_scale);
         const Q ratio = abs(Q(step.value[i]) + Q(step.low.at(i))) / scale;
         maximum = std::max(maximum, ratio);
     }

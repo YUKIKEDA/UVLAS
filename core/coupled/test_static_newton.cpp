@@ -441,7 +441,14 @@ TEST_CASE("Monolithic steady solve updates the plate and all free ages", "[J1-D0
     for (std::size_t i = 6; i < points.size(); ++i)
         wake.push_back({{i}, points[i].current});
     const Q velocity_limit(8, 10000000000LL);
-    const j1::TransportCriteria scales{{8, 8, 8}, {velocity_limit, velocity_limit, velocity_limit}};
+    const j1::TransportCriteria scales{
+        {8, 8, 8}, {velocity_limit, velocity_limit, velocity_limit}, {1, 1, 1}};
+    auto strict = scales;
+    strict.tolerance = {};
+    const auto exact = take(j1::solve_free(trial, input, a, wake, strict, cfg));
+    REQUIRE(exact.branch.history.size() == 1);
+    strict.wake_position[1] = 0;
+    REQUIRE_FALSE(j1::solve_free(trial, input, a, wake, strict, cfg));
     auto loose = scales;
     loose.tolerance[2] *= 2;
     REQUIRE_FALSE(j1::solve_free(trial, input, a, wake, loose, cfg));
