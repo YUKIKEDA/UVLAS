@@ -117,13 +117,67 @@ TEST_CASE("Component force bounds use the signed reduced RHS and include uncerta
     state.free_width[0][0] = t * t;
     REQUIRE_FALSE(j1::detail::balanced(state, relative));
 }
+TEST_CASE("Free transport keeps physical component scales separate from the Krylov search",
+          "[CS-03][N4-05][J1-D02][J1-D04]") {
+    using uvlas::io::transport_criteria;
+    auto x = policy();
+    auto& a = *x.scales.aero;
+    a.transport_residual = {3, 5, 7};
+    a.wake_position = {8, 4, 2};
+    auto c = take(transport_criteria(x));
+    REQUIRE(c.scale == a.transport_residual);
+    REQUIRE(c.wake_position == a.wake_position);
+    for (unsigned k = 0; k < 3; ++k)
+        REQUIRE(c.tolerance[k] == x.absolute * c.scale[k]);
+    const auto cfg = take(apply_static_policy(x, settings()));
+    uvlas::numeric::Correction step{};
+    // Three plate entries, then two free points. Preserve the low word.
+    step.value = {1, 0, 0, 4, 0, 0, 0, 0, 2};
+    step.low.resize(step.value.size());
+    step.low.back() = 0x1p-62;
+    REQUIRE(j1::detail::correction(step, cfg, 3, c.wake_position) == 1 + Q(0x1p-63));
+    step.value[1] = 3;
+    REQUIRE(j1::detail::correction(step, cfg, 3, c.wake_position) == Q(3, 2));
+    x.absolute = 1;
+    c = take(transport_criteria(x));
+    for (unsigned k = 0; k < 3; ++k)
+        REQUIRE(c.tolerance[k] == Q(c.scale[k] / 10000000000LL));
+    j1::AgeBalance age{};
+    age.residual.resize(2);
+    age.width.resize(2);
+    age.residual[1][1] = -c.tolerance[1];
+    REQUIRE(j1::detail::transport_balanced(age, c));
+    age.width[1][1] = Q(0x1p-100);
+    REQUIRE_FALSE(j1::detail::transport_balanced(age, c));
+    x.absolute = 0;
+    x.relative = 1;
+    c = take(transport_criteria(x));
+    REQUIRE(c.tolerance == PgTriple{});
+    REQUIRE(j1::detail::transport_search_limit(c, 1, cfg) > 0);
+    age.residual[1][1] = 0;
+    REQUIRE_FALSE(j1::detail::transport_balanced(age, c));
+    age.width[1][1] = 0;
+    REQUIRE(j1::detail::transport_balanced(age, c));
+    age.residual[0][2] = Q(0x1p-100);
+    REQUIRE_FALSE(j1::detail::transport_balanced(age, c));
+    x.absolute = -1;
+    REQUIRE_FALSE(transport_criteria(x));
+    x.absolute = 0;
+    a.wake_position[1] = 0;
+    REQUIRE_FALSE(transport_criteria(x));
+    a.wake_position[1] = 1;
+    a.transport_residual[2] = 0;
+    REQUIRE_FALSE(transport_criteria(x));
+    x.scales.aero.reset();
+    REQUIRE_FALSE(transport_criteria(x));
+}
 TEST_CASE("Correction and force changes retain both words and component scales",
           "[J1-D02][N4-05]") {
     const auto cfg = take(apply_static_policy(policy(), settings()));
     uvlas::numeric::Correction step{};
     step.value = {0, 2, 1};
     step.low = {0, 0x1p-60, 0};
-    REQUIRE(j1::detail::correction(step, cfg) == 1 + Q(0x1p-61));
+    REQUIRE(j1::detail::correction(step, cfg, 3, {}) == 1 + Q(0x1p-61));
     j1::State left{}, right{};
     left.wing.force[2] = {{1, 0x1p-60}, 0x1p-61, 2};
     right.wing.force[2] = {{1, -0x1p-60}, 0x1p-61, 2};
