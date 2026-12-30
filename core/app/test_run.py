@@ -1,9 +1,10 @@
-"""CS-03, IO4-01/02. Static equilibrium across the public interfaces."""
+"""CS-03, IO4-01/02/06. Equilibrium, transients and replay through the public interfaces."""
 
 import csv
 import hashlib
 import json
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -49,7 +50,7 @@ class StaticRun(unittest.TestCase):
             self.assertEqual(result.stdout, b"")
         return result.stdout
 
-    def read(self, model, output, sign, intervals=1):
+    def read(self, model, output, sign, intervals=1, *, free=False):
         folder = model.parent / "results"
         self.assertEqual((folder / "observations.csv").read_bytes(), output)
         self.assertEqual((folder / "resolved-case.json").read_bytes(), model.read_bytes())
@@ -71,14 +72,55 @@ class StaticRun(unittest.TestCase):
             (r["quantity"], r["unit"]): Fraction(r["center"]) for r in rows if r["axis"] == "z"
         }
         lift = values["force", "N"]
-        self.assertAlmostEqual(float(lift), sign * 1.45942, delta=5e-6)
-        self.assertAlmostEqual(float(values["displacement", "m"]), sign * 0.00210010, delta=5e-9)
+        if free:
+            self.assertTrue(all(row["status"] == "computed" for row in rows))
+            if sign:
+                # The prescribed convection reference does not apply to a free wake.
+                self.assertGreater(lift, 0)
+                self.assertGreater(values["displacement", "m"], 0)
+                self.assertGreater(status["iterations"], 0)
+            else:
+                self.check_zero_response(rows)
+        else:
+            self.assertAlmostEqual(float(lift), sign * 1.45942, delta=5e-6)
+            self.assertAlmostEqual(
+                float(values["displacement", "m"]), sign * 0.00210010, delta=5e-9
+            )
         self.assertLess(abs(lift + values["reaction", "N"]), Fraction(1, 10**8))
         return status
 
-    def test_transient_equilibrium_interval(self):
-        model = self.install("start-zero", "transient")
+    def check_zero_response(self, rows):
+        for row in rows:
+            self.assertEqual(row["status"], "computed")
+            if row["quantity"] != "position":
+                self.assertLessEqual(abs(Fraction(row["center"])), Fraction(row["radius"]))
+
+    def free_equilibrium(self, name, sign):
+        model = self.install(name, name)
+        case = json.loads(model.read_bytes())
+        self.assertEqual(case["analysis"]["wake"]["convection"]["kind"], "free")
         data = self.command(model, "0.25", 0, 2)
+        status = self.read(model, data, sign, 2, free=True)
+        if binding:
+            other = self.install(name, name + "-python")
+            answer = uvlas.run(
+                uvlas.load_case(other).value,
+                si_requirements=self.si,
+                wake_age_step_seconds="0.25",
+                wake_age_intervals=2,
+            )
+            if not answer.ok:
+                self.fail(answer.failure.operation)
+            self.assertEqual(self.read(other, answer.value, sign, 2, free=True), status)
+            self.assertTrue(data == answer.value, "CLI and Python free equilibrium bytes differ")
+
+    def test_free_equilibrium_zero(self):
+        self.free_equilibrium("free-zero", 0)
+
+    def test_free_equilibrium_plus(self):
+        self.free_equilibrium("free-plus", 1)
+
+    def check_interval(self, model, data, zero):
         folder = model.parent / "results"
         self.assertEqual((folder / "observations.csv").read_bytes(), data)
         status = json.loads((folder / "status.json").read_bytes())
@@ -94,10 +136,18 @@ class StaticRun(unittest.TestCase):
             self.assertEqual({row["segment"] for row in group}, {"0"})
             self.assertEqual({Fraction(row["time_s"]) for row in group}, {Fraction(n, 4)})
             self.assertEqual(len({row["id"] for row in group}), 7)
-            for row in group:
-                self.assertEqual(row["status"], "computed")
-                if row["quantity"] != "position":
-                    self.assertLessEqual(abs(Fraction(row["center"])), Fraction(row["radius"]))
+            if zero:
+                self.check_zero_response(group)
+            else:
+                self.assertTrue(all(row["status"] == "computed" for row in group))
+                lift = next(r for r in group if r["id"] == "3" and r["axis"] == "z")
+                self.assertGreater(Fraction(lift["center"]), 0)
+        return status
+
+    def test_transient_equilibrium_interval(self):
+        model = self.install("start-zero", "transient")
+        data = self.command(model, "0.25", 0, 2)
+        self.check_interval(model, data, True)
         if binding:
             other = self.install("start-zero", "transient-python")
             result = uvlas.run(
@@ -112,19 +162,42 @@ class StaticRun(unittest.TestCase):
             self.assertEqual((other.parent / "results/observations.csv").read_bytes(), data)
 
     def test_prescribed_resume(self):
-        model = self.install("start-zero", "save")
-        raw = model.read_bytes().replace(
-            b'"checkpoint":{"kind":"off"}',
-            b'"checkpoint":{"kind":"on","every_steps":2,"directory":"history","retain":2}',
+        self.check_resume("start-zero")
+
+    def test_free_resume(self):
+        self.check_resume("start-free-zero")
+
+    def check_resume(self, label):
+        model = self.install(label, "save")
+        case = json.loads(model.read_bytes())
+        free = label in ("start-free-zero", "start-free-plus")
+        self.assertEqual(
+            case["analysis"]["wake"]["convection"]["kind"], "free" if free else "prescribed"
         )
+        case["output"]["checkpoint"] = {
+            "kind": "on",
+            "every_steps": 2,
+            "directory": "history",
+            "retain": 2,
+        }
+        # This success case stages the complete endpoint, including the manifest.
+        case["resources"]["checkpoint_temporary_bytes"] = 512 << 20
+        raw = json.dumps(case, separators=(",", ":")).encode()
         model.write_bytes(raw)
         request = json.loads(self.si.read_bytes())
         request.update(source_byte_count=len(raw), source_sha256=hashlib.sha256(raw).hexdigest())
         self.si.write_text(json.dumps(request), encoding="utf-8")
         full = self.command(model, "0.25", 0, 2)
+        continuous = self.check_interval(model, full, label != "start-free-plus")
         saved = model.parent / "history/checkpoint-2"
         self.assertTrue((saved / "manifest.json").is_file())
         self.assertFalse((self.root / "history").exists())
+        if free:
+            # Zero lift alone cannot distinguish prescribed and induced convection.
+            # The split wake block has a length prefix, version, three identity
+            # words, physical epoch, transport and inherited row count.
+            wake = (saved / "chunk-stencil_5_wake.bin").read_bytes()
+            self.assertEqual(struct.unpack_from("<8s24xQQQ", wake, 8), (b"UVWAKE1\x03", 2, 1, 2))
         lines = full.splitlines(keepends=True)
         expected = b"".join(lines[:1] + lines[73:])
         self.assertEqual(len(expected.splitlines()), 49)
@@ -169,7 +242,19 @@ class StaticRun(unittest.TestCase):
             self.assertEqual((other.parent / "results/observations.csv").read_bytes(), expected)
             status = json.loads((other.parent / "results/status.json").read_bytes())
             self.assertEqual((status["last_accepted"], status["samples"]), (4, 2))
-            self.assertTrue((other.parent / "history/checkpoint-4/manifest.json").is_file())
+            self.assertEqual(status["iterations"], continuous["iterations"])
+            final = other.parent / "history/checkpoint-4"
+            self.assertTrue((final / "manifest.json").is_file())
+            if free:
+                # Include both words of each floating-point value as well as
+                # the two committed wake and structure histories.
+                reference = model.parent / "history/checkpoint-4"
+                chunks = sorted(reference.glob("chunk-stencil_*.bin"))
+                self.assertEqual(len(chunks), 10)
+                for chunk in chunks:
+                    self.assertTrue(
+                        (final / chunk.name).read_bytes() == chunk.read_bytes(), chunk.name
+                    )
             self.assertEqual((other.parent / "history/checkpoint-2").exists(), name == "cli")
 
     def test_transient_admission(self):
