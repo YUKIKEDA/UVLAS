@@ -1,5 +1,8 @@
 #include "io/static_execution.hpp"
 
+#include "coupled/material_history.hpp"
+#include "io/prescribed_checkpoint.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -119,10 +122,12 @@ numeric::Result<PrescribedStart> start_prescribed_plate(
         source, key, limits, initial_limits, stop,
         [](PrescribedStart start, const auto&, const auto&, auto&) { return start; });
 }
-numeric::Result<PrescribedRun> run_prescribed_plate(
-    const PrescribedInput& source, coupled::transfer::Key key, const StaticRunLimits& limits,
-    const coupled::j1::InitialLimits& initial_limits, const coupled::j1::AdvanceLimits& advance,
-    const std::stop_token& stop, PrescribedRecorder* recorder) noexcept try {
+numeric::Result<PrescribedRun>
+run_prescribed_plate(const PrescribedInput& source, coupled::transfer::Key key,
+                     const StaticRunLimits& limits,
+                     const coupled::j1::InitialLimits& initial_limits,
+                     const coupled::j1::AdvanceLimits& advance, const std::stop_token& stop,
+                     PrescribedRecorder* recorder, const PrescribedCheckpoint* disk) noexcept try {
     if (stop.stop_requested())
         throw Failure(Code::Cancelled, "interval.start");
     const auto& interval = source.interval();
@@ -153,13 +158,64 @@ numeric::Result<PrescribedRun> run_prescribed_plate(
             const auto& a = start.steady.equilibrium.conditions;
             coupled::j1::AdvanceInput x{
                 start.initial.parent, {input.plate().seed().id, load}, a.wind, a.origin};
-            if (recorder) {
+            namespace j1 = coupled::j1;
+            std::optional<j1::EndpointPolicy> replay;
+            std::optional<J1Requirements> requirements;
+            std::vector<j1::EndpointForcing> samples;
+            std::optional<J1RunView> view;
+            std::optional<j1::ParentHistory> prior;
+            std::uint64_t first = 0;
+            if (disk) {
+                const auto& plan = disk->limits;
+                const auto& rows = input.matched();
+                const auto id = disk->source.input().catalog().identity();
+                if (!rows || !id || id->digest != policy.source.digest ||
+                    id->source.value != policy.source.source.value ||
+                    (disk->save && !disk->save->every) || (!disk->save && !disk->resume))
+                    throw Failure(Code::InvalidInput, "interval.checkpoint");
+                if (steps > disk->forcing_bytes / sizeof(j1::EndpointForcing) ||
+                    steps > samples.max_size())
+                    throw Failure(Code::ResourceExceeded, "interval.forcing");
+                requirements.emplace(J1Requirements{input.catalog(), *rows, plan.conversion.token,
+                                                    plan.requirements});
+                const auto& perturbation = source.perturbation();
+                replay.emplace(j1::EndpointPolicy{
+                    initial_limits,
+                    {solve.endpoint, controls.max_unknowns, controls.work, 0,
+                     Rational(solve.force_tolerance), controls.acceleration_gap},
+                    std::make_shared<const j1::MaterialReplay>(j1::MaterialReplay{
+                        start.steady.equilibrium, perturbation.fields, perturbation.points,
+                        take(apply_static_policy(policy, limits.solver)).tangent.value})});
+                const auto& state = start.initial.inherited.state;
+                const j1::InitialForcing forcing{{{state.chart, state.free_position},
+                                                  {state.chart, state.free_velocity},
+                                                  x.load},
+                                                 a.wind,
+                                                 {}};
+                samples.assign(static_cast<std::size_t>(steps),
+                               j1::EndpointForcing{x.load, a.wind, a.origin});
+                view.emplace(J1RunView{model, forcing, samples, *replay, controls, &*requirements});
+                if (disk->resume) {
+                    auto restored = take(resume_j1_standalone(*disk->resume, disk->source, *rows,
+                                                              *view, input.validated_at(),
+                                                              limits.host_nanoseconds, plan, stop));
+                    clock = std::move(restored.execution);
+                    x.parent = std::move(restored.endpoint.recovered.candidate);
+                    prior.emplace(std::move(restored.endpoint.current));
+                    first = x.parent->wake()->epoch().value;
+                    if (!first || first >= steps ||
+                        x.parent->current().time != interval.step * first ||
+                        x.parent->wake()->material_epoch().value != limits.wake_intervals + first)
+                        throw Failure(Code::InvalidInput, "interval.resume_range");
+                }
+            }
+            if (recorder && !first) {
                 auto status = recorder->begin(model, start);
                 if (!status)
                     throw status.error();
             }
             std::optional<coupled::j1::AcceptedStep> last;
-            for (std::uint64_t n = 0; n < steps; ++n) {
+            for (std::uint64_t n = first; n < steps; ++n) {
                 auto next = coupled::j1::advance_transient(model, x, controls, stop, &clock);
                 if (!next) {
                     auto failure = next.error();
@@ -172,6 +228,35 @@ numeric::Result<PrescribedRun> run_prescribed_plate(
                     x.parent->wake()->epoch().value != n + 1 ||
                     x.parent->wake()->material_epoch().value != limits.wake_intervals + n + 1)
                     throw Failure(Code::StaleGeneration, "interval.epoch");
+                if (disk && disk->save) {
+                    const auto& plan = disk->limits;
+                    const auto& history = plan.stencil.history;
+                    const auto stride = disk->save->every;
+                    const auto index = n + 1;
+                    if (index % stride == 0) {
+                        j1::InitialHistory initial;
+                        if (n == 0)
+                            initial = take(j1::save_material_history(
+                                model, view->start, start.initial, *replay->material,
+                                initial_limits, history.start, stop));
+                        if (n && !prior)
+                            throw Failure(Code::StaleGeneration, "interval.predecessor");
+                        const auto pred =
+                            n ? j1::Predecessor{std::cref(*prior)}
+                              : j1::Predecessor{std::span<const unsigned char>(initial)};
+                        const auto image = take(
+                            j1::save_endpoint(model, pred, samples[static_cast<std::size_t>(n)],
+                                              last->step.endpoint, *replay, history, stop));
+                        (void)take(save_j1_checkpoint(
+                            disk->save->parent, index, *view, x.parent->grid().key, {index}, image,
+                            clock, {plan.stencil, plan.fields, plan.acquisition.directory}, stop));
+                    }
+                    prior.reset();
+                    if (index < steps && (index + 1) % stride == 0)
+                        prior.emplace(take(j1::save_transient_parent(model, last->step.endpoint,
+                                                                     solve.endpoint,
+                                                                     history.start.blocks, stop)));
+                }
                 if (recorder) {
                     auto status = recorder->accept(model, *last, take(clock.inspect(stop)));
                     if (!status) {

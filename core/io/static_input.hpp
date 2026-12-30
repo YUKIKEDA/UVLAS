@@ -23,8 +23,9 @@ class StaticInput {
     FieldCatalog catalog_;
     PreparedStaticPlate plate_;
     StaticNumerics numerics_;
+    std::optional<SiRows> matched_;
     std::chrono::steady_clock::time_point validated_at_;
-    StaticInput(FieldCatalog&&, PreparedStaticPlate&&, StaticNumerics&&,
+    StaticInput(FieldCatalog&&, PreparedStaticPlate&&, StaticNumerics&&, std::optional<SiRows>&&,
                 std::chrono::steady_clock::time_point) noexcept;
     friend class static_detail::Preparation;
 
@@ -43,6 +44,10 @@ public:
         return numerics_;
     }
     const StaticNumerics& numerics() const&& = delete;
+    const std::optional<SiRows>& matched() const& noexcept {
+        return matched_;
+    }
+    const std::optional<SiRows>& matched() const&& = delete;
     // After structural validation, before SI matching and PG preparation.
     [[nodiscard]] std::chrono::steady_clock::time_point validated_at() const noexcept {
         return validated_at_;

@@ -1,5 +1,7 @@
+#include "app/catalog.hpp"
 #include "coupled/advance_j1.hpp"
 #include "io/prepare_static_plate.hpp"
+#include "io/prescribed_checkpoint.hpp"
 #include "io/static_execution.hpp"
 #include "io/static_numerics.hpp"
 #include "io/static_observations.hpp"
@@ -742,6 +744,78 @@ struct AcceptedFrames final : PrescribedRecorder {
         return {};
     }
 };
+TEST_CASE("Prescribed checkpoint across independent Case preparations",
+          "[.prescribed-checkpoint][IO4-06][J1-D08][CS-02]") {
+    using namespace uvlas::app;
+    const auto dir = std::filesystem::path(UVLAS_PLATE_INPUTS);
+    const auto checked = load_case(dir / "solve-start-zero.json");
+    REQUIRE(checked);
+    const auto model = file("solve-start-zero.json"), si = file("solve-start-zero.si");
+    auto input =
+        prepare_prescribed_input(std::as_bytes(std::span{model}), std::as_bytes(std::span{si}),
+                                 {{1},
+                                  {2},
+                                  acquisition.input,
+                                  acquisition.input,
+                                  acquisition.catalog,
+                                  cap,
+                                  prep,
+                                  memory_bytes});
+    REQUIRE(input);
+    auto cfg = run_limits();
+    cfg.wake_intervals = 2;
+    const auto initial = prescribed_limits(cfg);
+    const auto work = initial.work;
+    const j1::AdvanceLimits controls{{initial.transient, {1ULL << 26, 90, 100}, 1e-12, .25, 8, 10},
+                                     4096,
+                                     work,
+                                     Rational(1, 1000)};
+    const j1::EndpointHistoryLimits history{
+        {{{10000000, work, work}, 10000000}, 32000000}, 64000000, work};
+    constexpr ManifestLimits manifest{acquisition.input, 32ULL << 20, 256, 4, 10000000, 32000000};
+    const CaseReplayLimits replay{{history, {256, 10000000, 32000000, work}},
+                                  work,
+                                  {512, 512, 8, {manifest, 256, 8, 64000000, 128000000}},
+                                  {acquisition.catalog.token, {16384, 100000}, 100000},
+                                  {10000, 10000000, 100000000, {16384, 100000}}};
+    PrescribedCheckpoint disk{*checked, replay, {}, {}, 1000000};
+    const bool resume = std::filesystem::exists("restart");
+    if (resume)
+        disk.resume.emplace("checkpoint-2");
+    else
+        disk.save.emplace(PrescribedCheckpoint::Save{".", 2});
+    const auto& plate = input->equilibrium().plate();
+    AcceptedFrames frames;
+    if (resume)
+        frames.count = 3;
+    const auto run = run_prescribed_plate(*input, {3, 4, plate.input().data().shell, 5, 6}, cfg,
+                                          initial, controls, {}, &frames, &disk);
+    if (!run)
+        FAIL(run.error().operation.data() << " code " << static_cast<int>(run.error().code));
+    REQUIRE(frames.count == 5);
+    REQUIRE(frames.rows[2] == (resume ? 0 : 12));
+    REQUIRE(frames.rows[3] == 15);
+    REQUIRE(frames.rows[4] == 18);
+    const auto& last = run->last.recovered.candidate;
+    REQUIRE(last->current().time == 1);
+    REQUIRE(last->earlier().time == Rational(3, 4));
+    const auto image = j1::save_transient_parent(
+        {{plate.trial(), plate.input().data().density, input->interval().step},
+         run->start.initial.parent->grid(),
+         run->start.initial.parent->wake()->model(),
+         run->start.steady.equilibrium.conditions.density},
+        run->last.step.endpoint, controls.solve.endpoint, history.start.blocks);
+    REQUIRE(image);
+    auto write = [resume](const std::string& part, const auto& data) {
+        std::ofstream bytes((resume ? "resumed." : "continuous.") + part, std::ios::binary);
+        for (auto byte : data)
+            bytes.put(static_cast<char>(byte));
+        bytes.close();
+        REQUIRE(bytes.good());
+    };
+    write("plate", image->plate);
+    write("wake", image->wake);
+}
 TEST_CASE("Full interval retains all material rows and honors both Case limits",
           "[CS-02][J1-D03][UW-D03][IO4-05]") {
     auto cfg = run_limits();

@@ -48,6 +48,7 @@ public:
     accept(const coupled::j1::TransientModel&, const coupled::j1::AcceptedStep&,
            const numeric::ExecutionRecord&) noexcept = 0;
 };
+struct PrescribedCheckpoint;
 // Internal integration result. The accepted endpoint retains the last two
 // time levels and the entire material sheet. No output sampling is implied.
 struct PrescribedRun {
@@ -58,5 +59,6 @@ struct PrescribedRun {
 [[nodiscard]] numeric::Result<PrescribedRun>
 run_prescribed_plate(const PrescribedInput&, coupled::transfer::Key, const StaticRunLimits&,
                      const coupled::j1::InitialLimits&, const coupled::j1::AdvanceLimits&,
-                     const std::stop_token& stop = {}, PrescribedRecorder* = nullptr) noexcept;
+                     const std::stop_token& stop = {}, PrescribedRecorder* = nullptr,
+                     const PrescribedCheckpoint* = nullptr) noexcept;
 } // namespace uvlas::io
