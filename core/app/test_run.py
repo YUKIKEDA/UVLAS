@@ -76,6 +76,55 @@ class StaticRun(unittest.TestCase):
         self.assertLess(abs(lift + values["reaction", "N"]), Fraction(1, 10**8))
         return status
 
+    def test_transient_equilibrium_interval(self):
+        model = self.install("start-zero", "transient")
+        data = self.command(model, "0.25", 0, 2)
+        folder = model.parent / "results"
+        self.assertEqual((folder / "observations.csv").read_bytes(), data)
+        status = json.loads((folder / "status.json").read_bytes())
+        self.assertTrue(status["ok"])
+        self.assertEqual(status["last_accepted"], 4)
+        self.assertEqual(status["samples"], 5)
+        self.assertEqual(status["observations"], 7)
+        rows = list(csv.DictReader(data.decode().splitlines()))
+        self.assertEqual(len(rows), 120)
+        for n in range(5):
+            group = rows[24 * n : 24 * (n + 1)]
+            self.assertEqual({row["accepted"] for row in group}, {str(n)})
+            self.assertEqual({row["segment"] for row in group}, {"0"})
+            self.assertEqual({Fraction(row["time_s"]) for row in group}, {Fraction(n, 4)})
+            self.assertEqual(len({row["id"] for row in group}), 7)
+            for row in group:
+                self.assertEqual(row["status"], "computed")
+                if row["quantity"] != "position":
+                    self.assertLessEqual(abs(Fraction(row["center"])), Fraction(row["radius"]))
+        if binding:
+            other = self.install("start-zero", "transient-python")
+            result = uvlas.run(
+                uvlas.load_case(other).value,
+                si_requirements=self.si,
+                wake_age_step_seconds="0.25",
+                wake_age_intervals=2,
+            )
+            if not result.ok:
+                self.fail(result.failure.operation)
+            self.assertTrue(result.value == data, "CLI and Python transient bytes differ")
+            self.assertEqual((other.parent / "results/observations.csv").read_bytes(), data)
+
+    def test_transient_admission(self):
+        for label, age, code in (
+            ("start-zero", "0.5", 2),
+            ("start-steps", "0.25", 5),
+            ("start-rows", "0.25", 5),
+        ):
+            model = self.install(label, label)
+            self.command(model, age, code, 2)
+            folder = model.parent / "results"
+            status = json.loads((folder / "status.json").read_bytes())
+            self.assertFalse(status["ok"])
+            self.assertIsNone(status["last_accepted"])
+            self.assertFalse((folder / "observations.csv").exists())
+
     def test_equilibrium(self):
         for name, sign in [("zero", 0), ("plus", 1), ("minus", -1)]:
             with self.subTest(case=name):

@@ -27,16 +27,12 @@ std::string hex(const SourceDigest& digest) {
     }
     return result;
 }
-std::string csv(const StaticObservations& result) {
+void append(std::ostringstream& out, const StaticObservations& result, std::uint64_t accepted) {
     constexpr std::array names{"position", "displacement", "reaction",
                                "force",    "moment",       "force_coefficient"};
     constexpr std::array sides{"left", "right", "both"};
     constexpr std::array depths{"none", "interior", "lower", "upper"};
     using Kind = StaticQuantity;
-    std::ostringstream out;
-    out.imbue(std::locale::classic());
-    out << "id,owner,quantity,basis,axis,unit,time_s,accepted,segment,side,depth_side,location_1,"
-           "location_2,location_3,status,center,radius\n";
     for (const auto& row : result.rows) {
         for (std::size_t i = 0;
              i < (row.status == ValueStatus::ZeroDynamicPressure ? 3 : row.components.size());
@@ -48,7 +44,7 @@ std::string csv(const StaticObservations& result) {
                                                                               : "N";
             out << row.id << ',' << row.owner << ',' << names.at(static_cast<unsigned>(q))
                 << ",world,"
-                << "xyz"[i % 3] << ',' << unit << ',' << row.time << ",0,0,"
+                << "xyz"[i % 3] << ',' << unit << ',' << row.time << "," << accepted << ",0,"
                 << sides.at(static_cast<unsigned>(row.side)) << ','
                 << depths.at(static_cast<unsigned>(row.depth_side));
             for (const auto& x : row.location)
@@ -60,9 +56,18 @@ std::string csv(const StaticObservations& result) {
                     << row.components.at(i).radius << '\n';
         }
     }
+}
+std::string csv(const StaticObservations& result, std::span<const TimedSample> subsequent = {}) {
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << "id,owner,quantity,basis,axis,unit,time_s,accepted,segment,side,depth_side,location_1,"
+           "location_2,location_3,status,center,radius\n";
+    append(out, result, 0);
+    for (const auto& sample : subsequent)
+        append(out, sample.values, sample.accepted);
     if (!out)
         throw Code::ResourceExceeded;
-    return out.str();
+    return std::move(out).str();
 }
 } // namespace
 numeric::Result<std::string> static_destination(const ReferenceInput& source) noexcept try {
@@ -112,15 +117,20 @@ numeric::Result<std::string> publish_static(const ReferenceInput& source,
                  std::to_string(run->execution.spent.iterations) +
                  ",\"observations\":" + std::to_string(run->observations.rows.size()) +
                  ",\"file\":\"observations.csv\"";
+        if (!run->subsequent.empty())
+            status += ",\"last_accepted\":" + std::to_string(run->subsequent.back().accepted) +
+                      ",\"samples\":" + std::to_string(1 + run->subsequent.size());
         if (run->comparison)
             status += ",\"comparison_input\":\"comparison-input.csv\"";
         status += "}\n";
     } else {
-        status = "{\"ok\":false,\"last_accepted\":null,\"code\":" +
-                 std::to_string(static_cast<unsigned>(run.error().code)) + ",\"operation\":\"" +
-                 run.error().operation.data() + "\"}\n";
+        const auto last = run.error().accepted ? std::to_string(run.error().accepted->value)
+                                               : std::string("null");
+        status = "{\"ok\":false,\"last_accepted\":" + last +
+                 ",\"code\":" + std::to_string(static_cast<unsigned>(run.error().code)) +
+                 ",\"operation\":\"" + run.error().operation.data() + "\"}\n";
     }
-    std::string data = run ? csv(run->observations) : std::string{};
+    std::string data = run ? csv(run->observations, run->subsequent) : std::string{};
     const std::array<std::string, 5> names{"resolved-case.json", "provenance.json", "status.json",
                                            "observations.csv", "comparison-input.csv"};
     static std::atomic<std::uint64_t> count{};
