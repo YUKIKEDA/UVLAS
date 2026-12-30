@@ -13,6 +13,8 @@ namespace uvlas::io::checkpoint_detail {
 struct DirectoryLimits {
     ManifestLimits manifest;
     std::uint64_t entries, candidates, storage, transferred;
+    // Sum of file lengths in one staging directory, excluding filesystem metadata.
+    std::uint64_t temporary_bytes = UINT64_MAX;
 };
 struct SavedDirectory {
     std::uint64_t number;

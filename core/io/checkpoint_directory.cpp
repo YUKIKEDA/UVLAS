@@ -246,6 +246,10 @@ numeric::Result<SavedDirectory> commit(const std::filesystem::path& path, U numb
         const auto manifest = take(encode_manifest(ids, chunks, limits.manifest, stop));
         const auto bytes = std::as_bytes(std::span(manifest));
         const auto specs = take(decode_manifest(ids, bytes, limits.manifest, stop));
+        auto remaining = limits.temporary_bytes;
+        ref::debit(remaining, bytes.size());
+        for (const auto& chunk : chunks)
+            ref::debit(remaining, chunk.bytes.size());
         const SavedDirectory result{number, ctx.digest(bytes)};
         const auto destination = final_name(number);
         static std::atomic<U> count{};
