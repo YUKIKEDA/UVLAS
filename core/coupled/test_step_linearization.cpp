@@ -366,8 +366,8 @@ NonlinearResponse perturbed_step(const Trial& t, const j1::TransientInput& x,
     }
     FAIL("Nonlinear fixed-age reference did not converge");
 }
-TEST_CASE("A loaded free age equilibrium holds its closed material window for one J1 step",
-          "[J1-D04][J1-D05][UW-D04]") {
+template <class F>
+void loaded_window(F run) {
     TestStep s(flow::Transport::Free);
     auto& t = s.t;
     auto& model = t.model;
@@ -452,85 +452,123 @@ TEST_CASE("A loaded free age equilibrium holds its closed material window for on
                          positions,
                          t.wind,
                          {}};
-    // Perturb the previous position of the surviving material point.
-    // At the new tail BDF2 contributes -1/3 times this increment plus
-    // the response of the full induced velocity and structural solve.
-    const auto material = 12 * t.r.size() + 2;
-    std::vector<W> input(material + 4 * 6 + 2);
-    REQUIRE(take(j1::history_dimension(model, parent)) == input.size());
-    const Q epsilon(1, 512);
-    const auto flat_plate = predictor(t, c);
-    const auto plus = perturbed_step(t, x, c, flat_plate, epsilon / 512);
-    const auto minus = perturbed_step(t, x, c, flat_plate, -epsilon / 512);
-    const Q dx = (plus.position - minus.position) / (2 * epsilon);
-    const Q dv = (plus.velocity - minus.velocity) / (2 * epsilon);
-    REQUIRE(dx.convert_to<double>() < 0);
-    REQUIRE(abs(dv).convert_to<double>() > 1e-12);
-    // Use distinct scales on the surviving point and destination age.
-    // Keep the source perturbation exactly 1/512 m in the BDF2 check.
-    std::vector<double> diagonal(input.size(), 1);
-    const auto source = material + 2 * 6 + 3;
-    diagonal[source] = .25;
-    diagonal[material] = 2;
-    input[source].hi = 0x1p-7;
-    const j1::HistoryScaling policy{diagonal, 3, width, width, width, cap};
-    const auto mapped = take(j1::apply_scaled_history(model, x, {2}, input, policy, c));
-    const auto& product = mapped.physical;
-    REQUIRE(mapped.input_gap == 0);
-    REQUIRE(mapped.output_gap <= width);
-    REQUIRE(mapped.values.size() == input.size());
-    const auto response = mapped.values[material];
-    const auto native = product.values.at(material);
-    REQUIRE(abs((Q(response.hi) + Q(response.lo)) * 6 - Q(native.hi) - Q(native.lo)) <= 6 * width);
-    // Compare in the scaled coordinate as well, using the original
-    // physical error allowance transformed by the same diagonal.
-    REQUIRE(abs(6 * (Q(response.hi) + Q(response.lo)) - dx) <= Q(1, 10000000000LL));
-    uvlas::numeric::EigenStamp stamp{x.key.model, x.key.trial, x.key.generation, 1, 2, 3, 4, 5};
-    const j1::HistoryView view{model, x, {2}, policy, c, stamp, nullptr};
-    const j1::RitzHistory op(view, 1e-12);
-    REQUIRE(op.order() == input.size());
-    std::vector<double> direction(op.order()), candidate(op.order(), -9);
-    direction[source] = input[source].hi;
-    ++stamp.scales;
-    const auto stale = op.apply(direction, candidate, {});
-    REQUIRE_FALSE(stale);
-    REQUIRE(stale.error().code == Code::StaleGeneration);
-    --stamp.scales;
-    std::stop_source cancel;
-    cancel.request_stop();
-    REQUIRE_FALSE(op.apply(direction, candidate, cancel.get_token()));
-    REQUIRE_FALSE(op.apply({}, candidate, {}));
-    direction.front() = std::numeric_limits<double>::infinity();
-    REQUIRE_FALSE(op.apply(direction, candidate, {}));
-    REQUIRE(std::ranges::all_of(candidate, [](double z) { return z == -9; }));
-    direction.front() = 0;
-    REQUIRE(op.apply(direction, candidate, {}));
-    for (std::size_t i = 0; i < candidate.size(); ++i)
-        REQUIRE(candidate[i] == total(mapped.values[i]));
-    REQUIRE(std::abs(6 * candidate[material] - dx.convert_to<double>()) <= 1e-10);
-    REQUIRE(product.values.size() == input.size());
-    REQUIRE(product.conversion <= width);
-    const auto& result = product.step;
-    REQUIRE(result.products > 0);
-    REQUIRE(result.maximum_scaled <= Q(c.linear_fraction));
-    const auto x_next = total(product.values[material]);
-    REQUIRE(product.values[material].hi == result.next.material[0].position[0].hi);
-    REQUIRE(product.values[material].lo == result.next.material[0].position[0].lo);
-    REQUIRE(total(product.values[material + 3]) == 0);
-    const auto vx = center(result.action.flow.transport[0].velocity[0]);
-    REQUIRE(x_next < 0);
-    REQUIRE(std::abs(x_next - dx.convert_to<double>()) <= 1e-10);
-    REQUIRE(std::abs(vx - dv.convert_to<double>()) <= 2e-10);
-    REQUIRE(std::abs(vx) > e.flow.growth.history_tolerance);
-    REQUIRE(std::abs((3 * x_next + 0x1p-9) / (2 * a.step.convert_to<double>()) - vx) <=
-            e.flow.growth.history_tolerance * c.linear_fraction);
-    REQUIRE(total(result.next.material[0].previous[0]) == 0);
-    REQUIRE(result.next.owner == parent);
-    REQUIRE(result.action.candidate->wake()->transport_converged());
-    REQUIRE(result.action.candidate->wake()->circulation().front().gamma.hi == fixed);
-    REQUIRE(result.action.candidate->current().position == eq.branch.free);
-    REQUIRE(result.action.candidate->wake()->bands().front().epoch.value == 1);
-    REQUIRE(result.action.candidate->wake()->rows().size() == 4);
+    run(t, model, parent, x, c, a, e);
+}
+TEST_CASE("First real Arnoldi cycle rejects incomplete coverage at the loaded equilibrium",
+          "[.][J1-D04][J1-D05][N4-07]") {
+    loaded_window([](const auto& t, const auto& model, const auto& parent, const auto& x,
+                     const auto& c, const auto&, const auto&) {
+        namespace num = uvlas::numeric;
+        const auto n = take(j1::history_dimension(model, parent));
+        const auto material = 12 * t.r.size() + 2;
+        const auto source = material + 15;
+        std::vector<double> direction(n), diagonal(n, 1);
+        direction[source] = 0x1p-7;
+        diagonal[source] = .25;
+        diagonal[material] = 2;
+        const j1::HistoryScaling policy{diagonal, 3, width, width, width, cap};
+        const num::EigenStamp stamp{x.key.model, x.key.trial, x.key.generation, 1, 2, 3, 4, 5};
+        const j1::RitzHistory op({model, x, {2}, policy, c, stamp, nullptr}, 1e-12);
+        const num::ArnoldiRequest request{stamp, 1, 3, 1, 1e-10, direction};
+        num::ActionQuota quota{12, 0};
+        auto found = num::largest_magnitude(op, request, {n, 2, 3, 1, 1 << 20, 1 << 22}, quota);
+        CAPTURE(n, quota.used);
+        REQUIRE_FALSE(found);
+        const auto& d = found.error();
+        CAPTURE(d.cause.operation.data(), static_cast<int>(d.cause.code), d.diagnostics.actions);
+        REQUIRE(d.cause.code == Code::EigenCoverageUnresolved);
+        REQUIRE(d.diagnostics.converged == 0);
+        REQUIRE(d.diagnostics.actions == quota.used);
+        REQUIRE(quota.used == 6);
+    });
+}
+TEST_CASE("A loaded free age equilibrium holds its closed material window for one J1 step",
+          "[J1-D04][J1-D05][UW-D04]") {
+    loaded_window([](const auto& t, const auto& model, const auto& parent, const auto& x,
+                     const auto& c, const j1::Conditions& a, const auto& e) {
+        // Perturb the previous position of the surviving material point.
+        // At the new tail BDF2 contributes -1/3 times this increment plus
+        // the response of the full induced velocity and structural solve.
+        const auto material = 12 * t.r.size() + 2;
+        std::vector<W> input(material + 4 * 6 + 2);
+        REQUIRE(take(j1::history_dimension(model, parent)) == input.size());
+        const Q epsilon(1, 512);
+        const auto flat_plate = predictor(t, c);
+        const auto plus = perturbed_step(t, x, c, flat_plate, epsilon / 512);
+        const auto minus = perturbed_step(t, x, c, flat_plate, -epsilon / 512);
+        const Q dx = (plus.position - minus.position) / (2 * epsilon);
+        const Q dv = (plus.velocity - minus.velocity) / (2 * epsilon);
+        REQUIRE(dx.convert_to<double>() < 0);
+        REQUIRE(abs(dv).convert_to<double>() > 1e-12);
+        // Use distinct scales on the surviving point and destination age.
+        // Keep the source perturbation exactly 1/512 m in the BDF2 check.
+        std::vector<double> diagonal(input.size(), 1);
+        const auto source = material + 2 * 6 + 3;
+        diagonal[source] = .25;
+        diagonal[material] = 2;
+        input[source].hi = 0x1p-7;
+        const j1::HistoryScaling policy{diagonal, 3, width, width, width, cap};
+        const auto mapped = take(j1::apply_scaled_history(model, x, {2}, input, policy, c));
+        const auto& product = mapped.physical;
+        REQUIRE(mapped.input_gap == 0);
+        REQUIRE(mapped.output_gap <= width);
+        REQUIRE(mapped.values.size() == input.size());
+        const auto response = mapped.values[material];
+        const auto native = product.values.at(material);
+        REQUIRE(abs((Q(response.hi) + Q(response.lo)) * 6 - Q(native.hi) - Q(native.lo)) <=
+                6 * width);
+        // Compare in the scaled coordinate as well, using the original
+        // physical error allowance transformed by the same diagonal.
+        REQUIRE(abs(6 * (Q(response.hi) + Q(response.lo)) - dx) <= Q(1, 10000000000LL));
+        uvlas::numeric::EigenStamp stamp{x.key.model, x.key.trial, x.key.generation, 1, 2, 3, 4, 5};
+        const j1::HistoryView view{model, x, {2}, policy, c, stamp, nullptr};
+        const j1::RitzHistory op(view, 1e-12);
+        REQUIRE(op.order() == input.size());
+        std::vector<double> direction(op.order()), candidate(op.order(), -9);
+        direction[source] = input[source].hi;
+        ++stamp.scales;
+        const auto stale = op.apply(direction, candidate, {});
+        REQUIRE_FALSE(stale);
+        REQUIRE(stale.error().code == Code::StaleGeneration);
+        --stamp.scales;
+        std::stop_source cancel;
+        cancel.request_stop();
+        REQUIRE_FALSE(op.apply(direction, candidate, cancel.get_token()));
+        REQUIRE_FALSE(op.apply({}, candidate, {}));
+        direction.front() = std::numeric_limits<double>::infinity();
+        REQUIRE_FALSE(op.apply(direction, candidate, {}));
+        REQUIRE(std::ranges::all_of(candidate, [](double z) { return z == -9; }));
+        direction.front() = 0;
+        REQUIRE(op.apply(direction, candidate, {}));
+        for (std::size_t i = 0; i < candidate.size(); ++i)
+            REQUIRE(candidate[i] == total(mapped.values[i]));
+        REQUIRE(std::abs(6 * candidate[material] - dx.convert_to<double>()) <= 1e-10);
+        REQUIRE(product.values.size() == input.size());
+        REQUIRE(product.conversion <= width);
+        const auto& result = product.step;
+        REQUIRE(result.products > 0);
+        REQUIRE(result.maximum_scaled <= Q(c.linear_fraction));
+        const auto x_next = total(product.values[material]);
+        REQUIRE(product.values[material].hi == result.next.material[0].position[0].hi);
+        REQUIRE(product.values[material].lo == result.next.material[0].position[0].lo);
+        REQUIRE(total(product.values[material + 3]) == 0);
+        const auto vx = center(result.action.flow.transport[0].velocity[0]);
+        REQUIRE(x_next < 0);
+        REQUIRE(std::abs(x_next - dx.convert_to<double>()) <= 1e-10);
+        REQUIRE(std::abs(vx - dv.convert_to<double>()) <= 2e-10);
+        REQUIRE(std::abs(vx) > e.flow.growth.history_tolerance);
+        REQUIRE(std::abs((3 * x_next + 0x1p-9) / (2 * a.step.convert_to<double>()) - vx) <=
+                e.flow.growth.history_tolerance * c.linear_fraction);
+        REQUIRE(total(result.next.material[0].previous[0]) == 0);
+        REQUIRE(result.next.owner == parent);
+        REQUIRE(result.action.candidate->wake()->transport_converged());
+        REQUIRE(result.action.candidate->wake()->circulation().front().gamma.hi ==
+                parent->wake()->circulation().front().gamma.hi);
+        REQUIRE(std::ranges::equal(result.action.candidate->current().position,
+                                   x.structure.position.values));
+        REQUIRE(result.action.candidate->wake()->bands().front().epoch.value == 1);
+        REQUIRE(result.action.candidate->wake()->rows().size() == 4);
+    });
 }
 TEST_CASE("Fixed age retires a complete strip and shifts material history by birth ID",
           "[J1-D04][J1-D05][UW-D04]") {
