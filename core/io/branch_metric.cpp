@@ -120,14 +120,17 @@ Rational component(const BranchDirection& d, std::size_t i) {
     return Rational(d.high[i]) + Rational(d.low[i]);
 }
 } // namespace
-BranchMetric::BranchMetric(const StaticScales& scales, Rational speed, std::size_t shell,
-                           std::size_t order, ExactLimits limits)
+BranchMetric::BranchMetric(const PlateFields& fields, const StaticScales& scales, Rational speed,
+                           std::size_t shell, std::size_t order, ExactLimits limits)
     : shell_(scales.shell_position),
       wake_(scales.aero->wake_position),
       speed_(std::move(speed)),
       shell_entries_(shell),
       order_(order),
-      limits_(limits) {}
+      limits_(limits),
+      source_(fields.source.digest),
+      requirements_(fields.requirements.digest),
+      branch_(fields.branch) {}
 numeric::Result<BranchMetric> BranchMetric::prepare(const StaticInput& input, ExactLimits limits,
                                                     const std::stop_token& stop) noexcept {
     return checked<BranchMetric>([&] {
@@ -142,34 +145,78 @@ numeric::Result<BranchMetric> BranchMetric::prepare(const StaticInput& input, Ex
         const auto width = std::size_t(data.spanwise) + 1;
         check(data.window->intervals > 0);
         admit(shell <= max && data.window->intervals <= (max - shell) / width);
-        return BranchMetric(scales, std::move(speed), 3 * shell,
+        return BranchMetric(data, scales, std::move(speed), 3 * shell,
                             3 * (shell + width * data.window->intervals), limits);
     });
+}
+template <class Component>
+Rational BranchMetric::project(const BranchDirection& a, const Rational& speed, Component value,
+                               const std::stop_token& stop) const {
+    Work work{limits_, stop};
+    work.tick();
+    check(a.high.size() == order_ && a.low.size() == order_);
+    // Leave room for the two divisions, product and final addition.
+    admit(limits_.bits > 1);
+    const auto bits = limits_.bits - 1;
+    auto term = [&](const Rational& x, const Rational& y, const Rational& scale) -> Rational {
+        bound(x, bits / 8);
+        bound(y, bits / 8);
+        bound(scale, bits / 8);
+        return (x / scale) * (y / scale);
+    };
+    Rational sum = term(a.speed, speed, speed_);
+    for (std::size_t i = 0; i < order_; ++i) {
+        work.tick();
+        const auto& scale = (i < shell_entries_ ? shell_ : wake_)[i % 3];
+        sum += term(component(a, i), value(i), scale);
+        bound(sum, bits / 2);
+    }
+    return sum;
 }
 numeric::Result<Rational> BranchMetric::product(const BranchDirection& a, const BranchDirection& b,
                                                 const std::stop_token& stop) const noexcept {
     return checked<Rational>([&] {
-        Work work{limits_, stop};
-        work.tick();
-        for (auto* d : {&a, &b})
-            check(d->high.size() == order_ && d->low.size() == order_);
-        // Leave room for the two divisions, product and final addition.
-        admit(limits_.bits > 1);
-        const auto bits = limits_.bits - 1;
-        auto term = [&](const Rational& x, const Rational& y, const Rational& scale) -> Rational {
-            bound(x, bits / 8);
-            bound(y, bits / 8);
-            bound(scale, bits / 8);
-            return (x / scale) * (y / scale);
-        };
-        Rational sum = term(a.speed, b.speed, speed_);
-        for (std::size_t i = 0; i < order_; ++i) {
-            work.tick();
-            const auto& scale = (i < shell_entries_ ? shell_ : wake_)[i % 3];
-            sum += term(component(a, i), component(b, i), scale);
-            bound(sum, bits / 2);
+        check(b.high.size() == order_ && b.low.size() == order_);
+        return project(a, b.speed, [&](std::size_t i) { return component(b, i); }, stop);
+    });
+}
+numeric::Result<Rational> BranchMetric::offset(const BranchDirection& a, const BranchPoint& point,
+                                               const BranchPoint& prediction,
+                                               const std::stop_token& stop) const noexcept {
+    return checked<Rational>([&] {
+        const auto& fields = point.input.plate().input().data();
+        const auto& base = prediction.input.plate().input().data();
+        if (fields.source.digest != source_ || fields.requirements.digest != requirements_ ||
+            fields.branch != branch_ || fields.source.digest != base.source.digest ||
+            fields.requirements.digest != base.requirements.digest ||
+            fields.branch != base.branch || point.free.id != prediction.free.id)
+            throw Code::StaleGeneration;
+        for (auto* p : {&point, &prediction}) {
+            check(p->free.values.size() == shell_entries_ / 3 &&
+                  p->wake.size() == (order_ - shell_entries_) / 3);
+            if (p->free.id != p->input.plate().seed().id)
+                throw Code::StaleGeneration;
         }
-        return sum;
+        auto coordinate = [&](const BranchPoint& p, std::size_t i) -> Rational {
+            if (i < shell_entries_) {
+                const auto& x = p.free.values[i / 3][i % 3];
+                bound(x, limits_.bits / 2);
+                return x;
+            }
+            const auto j = (i - shell_entries_) / 3;
+            if (point.wake[j].id != prediction.wake[j].id)
+                throw Code::StaleGeneration;
+            const auto x = p.wake[j].current[i % 3];
+            if (!std::isfinite(x.hi) || !std::isfinite(x.lo))
+                throw Code::Nonfinite;
+            return Rational(x.hi) + Rational(x.lo);
+        };
+        return project(
+            a, fields.speed - base.speed,
+            [&](std::size_t i) -> Rational {
+                return coordinate(point, i) - coordinate(prediction, i);
+            },
+            stop);
     });
 }
 } // namespace uvlas::io

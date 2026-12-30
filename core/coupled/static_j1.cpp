@@ -134,7 +134,8 @@ aero::detail::WingTangent wing_derivative(const shell::PlateTrial& trial, const 
                                           Work& work, Variations& v,
                                           aero::detail::CirculationMode circulation,
                                           transfer::Widths& conversion, WakeTrial wake = {},
-                                          std::span<const AgePoint> change = {}) {
+                                          std::span<const AgePoint> change = {},
+                                          const aero::Position& delta_wind = {}) {
     const auto& limits = budget.value;
     const auto& stop = work.stop;
 
@@ -145,7 +146,8 @@ aero::detail::WingTangent wing_derivative(const shell::PlateTrial& trial, const 
         prepared.contact, prepared.kinematics, prepared.stations, {}, a.wind,
         a.origin,         a.core_radius,       a.density};
     const aero::detail::WingDirection delta{
-        prepared.contact, prepared.kinematics, v.points, v.stations, {}, {}, {}, {}, circulation};
+        prepared.contact, prepared.kinematics, v.points, v.stations, delta_wind, {}, {}, {},
+        circulation};
     return take(aero::detail::linearize_wing(
         input, delta, {limits.wing, budget.induction, budget.residual_scale, budget.output_width},
         stop));
@@ -231,12 +233,11 @@ numeric::Result<FreeCandidate> evaluate_free(const structure::shell::PlateTrial&
 }
 
 namespace {
-numeric::Result<Linearization> linearize_impl(WakeTrial wake, std::span<const AgePoint> change,
-                                              AgeBalance* age,
-                                              const structure::shell::PlateTrial& trial,
-                                              structure::PgChartInput position, Direction direction,
-                                              const Conditions& a, const TangentLimits& budget,
-                                              const std::stop_token& stop) noexcept try {
+numeric::Result<Linearization>
+linearize_impl(WakeTrial wake, std::span<const AgePoint> change, AgeBalance* age,
+               const structure::shell::PlateTrial& trial, structure::PgChartInput position,
+               Direction direction, const Conditions& a, const TangentLimits& budget,
+               const std::stop_token& stop, const aero::Position& delta_wind) noexcept try {
     const auto& limits = budget.value;
     Work work{limits.actions, stop};
     work.tick();
@@ -246,10 +247,12 @@ numeric::Result<Linearization> linearize_impl(WakeTrial wake, std::span<const Ag
     base.structure_action = take(
         structure::shell::plate_action(trial, position, direction.free, {}, limits.plate, stop));
     Variations v{base.structure_action.direction, {}, {}, {}};
-    auto response = wing_derivative(trial, base.structure_action.position, a, budget, work, v,
-                                    direction.circulation, base.conversion, wake, change);
+    auto response =
+        wing_derivative(trial, base.structure_action.position, a, budget, work, v,
+                        direction.circulation, base.conversion, wake, change, delta_wind);
     if (age)
-        *age = take(detail::age_action(response.value, a, budget, v.points, response.rows, stop));
+        *age = take(detail::age_action(response.value, a, budget, v.points, response.rows, stop,
+                                       delta_wind));
     out.direction_error = v.error;
     base.wing = std::move(response.value);
     out.rows = std::move(response.rows);
@@ -273,16 +276,17 @@ numeric::Result<Linearization> linearize(const structure::shell::PlateTrial& tri
                                          structure::PgChartInput position, Direction direction,
                                          const Conditions& a, const TangentLimits& budget,
                                          const std::stop_token& stop) noexcept {
-    return linearize_impl({}, {}, nullptr, trial, position, direction, a, budget, stop);
+    return linearize_impl({}, {}, nullptr, trial, position, direction, a, budget, stop, {});
 }
 numeric::Result<FreeAction> linearize_free(const structure::shell::PlateTrial& trial,
                                            structure::PgChartInput position, Direction direction,
                                            const Conditions& a, std::span<const AgePoint> wake,
                                            std::span<const AgePoint> change,
-                                           const TangentLimits& budget,
-                                           const std::stop_token& stop) noexcept {
+                                           const TangentLimits& budget, const std::stop_token& stop,
+                                           const aero::Position& delta_wind) noexcept {
     AgeBalance age{};
-    auto result = linearize_impl(wake, change, &age, trial, position, direction, a, budget, stop);
+    auto result =
+        linearize_impl(wake, change, &age, trial, position, direction, a, budget, stop, delta_wind);
     if (!result)
         return std::unexpected(result.error());
     return FreeAction{std::move(*result), std::move(age)};
