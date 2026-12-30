@@ -88,9 +88,9 @@ numeric::Result<std::string> static_destination(const ReferenceInput& source) no
     return std::unexpected(Failure(Code::InvalidInput, "run.output_policy"));
 }
 numeric::Result<std::string> publish_static(const ReferenceInput& source,
-                                            const std::string& destination, const Rational& step,
+                                            const std::string& destination, const Rational* step,
                                             const StaticNumerics* policy,
-                                            const numeric::Result<StaticRun>& run,
+                                            const numeric::Result<Publication>& run,
                                             const std::stop_token& stop) noexcept try {
     const auto& root = ref::RestartAccess::root(source);
     const auto info = build_info();
@@ -98,9 +98,10 @@ numeric::Result<std::string> publish_static(const ReferenceInput& source,
         return std::unexpected(info.error());
     const auto& doc = Access::document(source.catalog());
     const auto raw = doc.snapshot();
-    std::string provenance = "{\"case_sha256\":\"" + hex(doc.identity()->digest) +
-                             "\",\"wake_age_step_seconds\":\"" + step.str() +
-                             "\",\"build\":" + info->json;
+    std::string provenance = "{\"case_sha256\":\"" + hex(doc.identity()->digest) + "\"";
+    if (step)
+        provenance += ",\"wake_age_step_seconds\":\"" + step->str() + "\"";
+    provenance += ",\"build\":" + info->json;
     if (policy)
         provenance += ",\"si_sha256\":\"" + hex(policy->requirements.digest) + "\"";
     provenance += "}\n";
@@ -109,15 +110,18 @@ numeric::Result<std::string> publish_static(const ReferenceInput& source,
         status = "{\"ok\":true,\"reason\":\"converged\",\"iterations\":" +
                  std::to_string(run->execution.spent.iterations) +
                  ",\"observations\":" + std::to_string(run->observations.rows.size()) +
-                 ",\"file\":\"observations.csv\"}\n";
+                 ",\"file\":\"observations.csv\"";
+        if (run->comparison)
+            status += ",\"comparison_input\":\"comparison-input.csv\"";
+        status += "}\n";
     } else {
         status = "{\"ok\":false,\"last_accepted\":null,\"code\":" +
                  std::to_string(static_cast<unsigned>(run.error().code)) + ",\"operation\":\"" +
                  run.error().operation.data() + "\"}\n";
     }
     std::string data = run ? csv(run->observations) : std::string{};
-    const std::array<std::string, 4> names{"resolved-case.json", "provenance.json", "status.json",
-                                           "observations.csv"};
+    const std::array<std::string, 5> names{"resolved-case.json", "provenance.json", "status.json",
+                                           "observations.csv", "comparison-input.csv"};
     static std::atomic<std::uint64_t> count{};
     const auto temp = ".uvlas-stage-" +
                       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
@@ -133,6 +137,10 @@ numeric::Result<std::string> publish_static(const ReferenceInput& source,
         write(std::as_bytes(std::span(status)));
         if (run)
             write(std::as_bytes(std::span(data)));
+        if (run && run->comparison) {
+            const auto comparison = csv(*run->comparison);
+            write(std::as_bytes(std::span(comparison)));
+        }
         ref::active(stop);
         native::publish(root, stage, temp, destination);
     } catch (...) {

@@ -40,18 +40,21 @@ int run(int argc, Char** argv, std::basic_string_view<Char> command,
             return failure("--build-info", result.error());
         return std::puts(result->json.c_str()) < 0 || std::fflush(stdout) != 0 ? 1 : 0;
     }
-    if (argc == 7 && View(argv[1]) == solve &&
-        ((View(argv[3]) == si && View(argv[5]) == age) ||
-         (View(argv[5]) == si && View(argv[3]) == age))) {
+    if ((argc == 5 && View(argv[1]) == solve && View(argv[3]) == si) ||
+        (argc == 7 && View(argv[1]) == solve &&
+         ((View(argv[3]) == si && View(argv[5]) == age) ||
+          (View(argv[5]) == si && View(argv[3]) == age)))) {
         const bool first = View(argv[3]) == si;
         std::string seconds;
-        for (auto c : View(argv[first ? 6 : 4])) {
-            if (static_cast<unsigned>(c) > 127 || seconds.size() >= 1024)
-                return 2;
-            seconds.push_back(static_cast<char>(c));
-        }
-        auto answer = uvlas::app::run_static(std::filesystem::path(argv[2]),
-                                             std::filesystem::path(argv[first ? 4 : 6]), seconds);
+        if (argc == 7)
+            for (auto c : View(argv[first ? 6 : 4])) {
+                if (static_cast<unsigned>(c) > 127 || seconds.size() >= 1024)
+                    return 2;
+                seconds.push_back(static_cast<char>(c));
+            }
+        auto answer = uvlas::app::run_static(
+            std::filesystem::path(argv[2]), std::filesystem::path(argv[first ? 4 : 6]),
+            argc == 5 ? std::nullopt : std::optional<std::string_view>(seconds));
         if (!answer)
             return failure("run", answer.error());
 #ifdef _WIN32
@@ -74,7 +77,7 @@ int run(int argc, Char** argv, std::basic_string_view<Char> command,
         std::fputs("usage: uvlas --build-info | uvlas si-catalog case.json | uvlas prepare "
                    "case.json --si-requirements "
                    "requirements.json | uvlas run case.json --si-requirements requirements.json "
-                   "--wake-age-step-seconds S\n",
+                   "[--wake-age-step-seconds S]\n",
                    stderr);
         return 2;
     }

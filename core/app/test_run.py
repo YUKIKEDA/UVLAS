@@ -89,6 +89,79 @@ class StaticRun(unittest.TestCase):
                     self.assertTrue(data == answer.value, "CLI and Python observation bytes differ")
         self.assertFalse((self.root / "results").exists())
 
+    def install_traction(self, route, name, iterations=1000):
+        fixtures = Path(__file__).resolve().parents[2] / "tests/io/fixtures/r05-dead-traction-v1"
+        model = shutil.copytree(fixtures / route, self.root / name) / "case.json"
+        # Debug and sanitizer runs check correctness, not the Release wall-time gate.
+        raw = model.read_bytes().replace(
+            b'"maximum_wall_seconds":10,', b'"maximum_wall_seconds":900,'
+        )
+        raw = raw.replace(
+            b'"maximum_total_iterations":1000,',
+            f'"maximum_total_iterations":{iterations},'.encode(),
+        )
+        model.write_bytes(raw)
+        requirements = inputs.parent / "schema-inputs" / f"{route}.request"
+        rows = json.loads(requirements.read_bytes())
+        rows.update(source_byte_count=len(raw), source_sha256=hashlib.sha256(raw).hexdigest())
+        self.si.write_bytes(json.dumps(rows).encode())
+        return model
+
+    def read_traction(self, model, result):
+        folder = model.parent / "results"
+        status = json.loads((folder / "status.json").read_bytes())
+        self.assertTrue(status["ok"])
+        self.assertEqual(status["observations"], 1)
+        self.assertTrue(0 < status["iterations"] <= 20)
+        self.assertNotIn(
+            "wake_age_step_seconds", json.loads((folder / "provenance.json").read_bytes())
+        )
+        self.assertEqual(result, (folder / "observations.csv").read_bytes())
+        self.assertEqual([r["id"] for r in csv.DictReader(result.decode().splitlines())], ["1"] * 3)
+        raw = (folder / status["comparison_input"]).read_bytes()
+        values = list(csv.DictReader(raw.decode().splitlines()))
+        self.assertEqual(len(values), 9)
+        # Independent finite strain solution, applied reference area 2*0.00254.
+        stretch = Fraction(1025, 1024)
+        force = 10**11 * stretch * (stretch**2 - 1) * 2 * Fraction(127, 50000)
+        expected = (0, Fraction(1, 512), 0, 0, -force, 0, force, 0, force)
+        for index, (row, target) in enumerate(zip(values, expected, strict=True)):
+            self.assertEqual(row["axis"], "xyz"[index % 3])
+            self.assertEqual(row["unit"], ("m", "N", "N m")[index // 3])
+            self.assertEqual(row["id"], "1" if index < 3 else "2")
+            self.assertEqual(row["status"], "computed")
+            self.assertEqual(Fraction(row["radius"]), 0)
+            self.assertLessEqual(abs(Fraction(row["center"]) - target), Fraction(2, 10**12))
+        return status, raw
+
+    def test_traction_equilibrium(self):
+        for route in ("parametric", "gmsh", "nastran"):
+            with self.subTest(route=route):
+                model = self.install_traction(route, route)
+                self.command(model, "0.5", 2)
+                self.assertFalse((model.parent / "results").exists())
+                cli_data = self.command(model, None, 0)
+                expected = self.read_traction(model, cli_data)
+                if binding:
+                    other = self.install_traction(route, route + "-python")
+                    case = uvlas.load_case(other).value
+                    (other.parent / "observations.json").write_bytes(b"{}")
+                    answer = uvlas.run(case, si_requirements=self.si)
+                    if not answer.ok:
+                        self.fail(answer.failure.operation)
+                    self.assertEqual(answer.value, cli_data)
+                    self.assertEqual(self.read_traction(other, answer.value), expected)
+
+    def test_traction_iteration_budget(self):
+        model = self.install_traction("parametric", "budget", iterations=1)
+        self.command(model, None, 5)
+        folder = model.parent / "results"
+        status = json.loads((folder / "status.json").read_bytes())
+        self.assertFalse(status["ok"])
+        self.assertEqual(status["operation"], "execution.budget")
+        for name in ("observations.csv", "comparison-input.csv"):
+            self.assertFalse((folder / name).exists())
+
     def test_invalid_and_conflicting_output(self):
         model = self.install("zero", "input")
         folder = model.parent / "results"

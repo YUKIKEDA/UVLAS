@@ -69,6 +69,7 @@ add_library(uvlas_operators STATIC
     io/static_policy.cpp
     coupled/static_criteria.cpp
     io/static_execution.cpp
+    io/traction_execution.cpp
     io/static_plate.cpp
     io/plate_surface.cpp
     io/prepare_static_plate.cpp
@@ -125,6 +126,7 @@ add_library(uvlas_operators STATIC
     structure/pg_history.cpp
     structure/pg_plate_integration.cpp
     structure/pg_equilibrium.cpp
+    structure/pg_static_llt.cpp
     structure/pg_stiffness.cpp
     structure/pg_positive.cpp
     structure/pg_stiffness_prepare.cpp

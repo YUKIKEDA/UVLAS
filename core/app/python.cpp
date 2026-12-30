@@ -57,6 +57,8 @@ Reply with_path(py::handle item, Function run) {
 }
 template <class Source>
 Reply execute(const Source& source, const std::filesystem::path& si, py::handle age) {
+    if (age.is_none())
+        return invoke([&] { return app::run_static(source, si, std::nullopt); });
     const auto seconds = app::snapshot_wake_step(age);
     if (!seconds)
         return {seconds.error()};
@@ -165,12 +167,11 @@ PYBIND11_MODULE(uvlas, m) {
     m.def(
         "run",
         [](const io::CheckedCase& source, py::handle si, py::handle age) {
-            return with_path(si, [&](const auto& requirements) {
-                return execute(source.input(), requirements, age);
-            });
+            return with_path(
+                si, [&](const auto& requirements) { return execute(source, requirements, age); });
         },
         py::arg("case").none(false), py::kw_only(), py::arg("si_requirements"),
-        py::arg("wake_age_step_seconds"));
+        py::arg("wake_age_step_seconds") = py::none());
     m.def(
         "run",
         [](py::handle path, py::handle si, py::handle age) {
@@ -181,5 +182,5 @@ PYBIND11_MODULE(uvlas, m) {
             });
         },
         py::arg("path"), py::kw_only(), py::arg("si_requirements"),
-        py::arg("wake_age_step_seconds"));
+        py::arg("wake_age_step_seconds") = py::none());
 }
