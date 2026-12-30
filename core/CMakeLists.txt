@@ -37,6 +37,7 @@ add_library(uvlas_operators STATIC
     aero/wing.cpp
     aero/wing_tangent.cpp
     aero/wake.cpp
+    aero/material_birth.cpp
     aero/wake_history.cpp
     aero/unsteady.cpp
     aero/unsteady_tangent.cpp
@@ -305,6 +306,7 @@ operator_test(execution numeric/test_execution.cpp)
 operator_test(gmres numeric/test_gmres.cpp)
 operator_test(pg_stiffness structure/test_pg_stiffness.cpp)
 operator_test(wake_growth aero/test_wake.cpp)
+operator_test(material_birth aero/test_material_birth.cpp)
 operator_test(static_plate io/test_static_plate.cpp)
 set(static_plate_inputs "${CMAKE_CURRENT_BINARY_DIR}/plate-inputs")
 add_custom_target(static_plate_fixtures
