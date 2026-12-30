@@ -10,6 +10,8 @@
 
 最大常駐量は変更前71,200 KiB、変更後71,128 KiB。束縛輪郭10,000枚、近接33枚、遠方567枚を毎回評価し、実際に数えた局所演算は324,331,935から280,931,487に減った。3軸の速度、方向微分、強度・位置・核半径の転置作用、中心両語、半径、指数、分岐、辺の除外、求積差を16進表記で比較した。6回とも7,163,570 Bが全て一致した。SHA-256は `481a3a4e75545122fc0c03d393b76274bf0a6d30f33fe4c3f32762b62e32c752`。
 
+経過時間のばらつきが大きいため、別プロセスで各版を1回ずつ単独で実行した。照会は[変更前](air-linux/far-check-before.csv)の65.868秒から[変更後](air-linux/far-check-after.csv)の59.224秒になり、出力は上記と全バイト一致した。初期化と後流の準備を含む全体は115.683秒と115.938秒だった。短縮を確認したのは照会部分に限る。
+
 **全探索の12時間以内の完走は確認できていない。** [3軸を共用した照会数](air-linux.md)で初期14速度の各1評価だけに12時間を割り当てても、1回に使える平均時間は $43200/(14\times20972)=0.1471$ 秒になる。今回の1点の測定から全点の平均は求められない。全履歴、全点の速度更新、反復、線形化、再試行はこの計測に含まない。
 
 ## 変更した計算
@@ -67,4 +69,9 @@ done
 cmp "$work/c478aa14.fields" "$work/108e3228.fields"
 python3 -B benchmarks/g5/compare_far.py "$work/build-c478aa14/g5_air" \
     "$work/build-108e3228/g5_air" "$work/pairs" --cpu 10
+for rev in c478aa14 108e3228; do
+    taskset -c 10 "$work/build-$rev/g5_air" station-shared \
+        > "$work/$rev.check.csv" 2> "$work/$rev.check.fields"
+done
+cmp "$work/c478aa14.check.fields" "$work/108e3228.check.fields"
 ```
