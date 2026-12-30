@@ -157,4 +157,45 @@ TEST_CASE("PG tension refuses incompatible loading and invalid controls before p
     failure(cancelled, Code::Cancelled);
     REQUIRE_FALSE(cancelled.error().last_trial.has_value());
 }
+TEST_CASE("Sparse PG LLT solves every coordinate and certifies the perturbed tangent",
+          "[pg][N4-05][SH-D05]") {
+    // L = [[2], [1,3], [0,2,1]].  K*[1,-2,3] = [0,0,3].
+    PlateSystem system{};
+    system.order = 3;
+    system.scale = 1;
+    system.tangent = {4, 2, 10, 0, 6, 5};
+    const Q tol(1, 1000000000000LL);
+    const PlateLinear policy{tol, tol, tol, 1000000};
+    const PgValues g{{0, 0, -3}};
+    const auto solved = take(plate_correction(system, g, policy, cap));
+    REQUIRE(solved.nonzeros == 5);
+    REQUIRE(solved.residual <= tol);
+    REQUIRE(solved.backward <= tol);
+    // The normalized second row contains -2/3, so division on the
+    // 192-bit grid truncates; rescaling the last two rows predicts these errors.
+    const Q unit(1, PlateInteger(1) << 192);
+    REQUIRE(solved.values == PgValues{{1 - unit, -2 + 2 * unit, 3}});
+    auto exact = policy;
+    exact.backward = 0;
+    auto unconverged = plate_correction(system, g, exact, cap);
+    REQUIRE_FALSE(unconverged);
+    REQUIRE(unconverged.error().code == Code::LinearUnconverged);
+    REQUIRE(take(plate_correction(system, PgValues(1), policy, cap)).values == PgValues(1));
+    auto tiny = policy;
+    tiny.bytes = solved.bytes - 1;
+    auto denied = plate_correction(system, g, tiny, cap);
+    REQUIRE_FALSE(denied);
+    REQUIRE(denied.error().code == Code::ResourceExceeded);
+    system.tangent_error = 1;
+    auto ambiguous = plate_correction(system, g, policy, cap);
+    REQUIRE_FALSE(ambiguous);
+    REQUIRE(ambiguous.error().code == Code::FactorizationFailed);
+    system.tangent_error = 0;
+    system.tangent.back() = 4;
+    REQUIRE_FALSE(plate_correction(system, g, policy, cap));
+    system.tangent.back() = 3;
+    REQUIRE_FALSE(plate_correction(system, g, policy, cap));
+    system.tangent.pop_back();
+    REQUIRE_FALSE(plate_correction(system, g, policy, cap));
+}
 } // namespace

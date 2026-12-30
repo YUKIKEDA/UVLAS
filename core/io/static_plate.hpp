@@ -22,6 +22,7 @@ struct PlateFields {
     Rational young, poisson, density;
     structure::shell::Isotropic law; // Checked projection used by PlateTrial.
     unsigned chordwise, spanwise;
+    std::uint64_t wake_capacity;
     Rational speed, fluid_density, core_radius;
     structure::PgTriple wind, transport, moment_origin;
     Rational reference_density, reference_speed, area, chord, span;
@@ -50,7 +51,8 @@ public:
     // The steady age increment is explicitly supplied, never inferred from
     // the row capacity or from a physical retention window.
     [[nodiscard]] numeric::Result<coupled::j1::Conditions>
-    conditions(coupled::transfer::Key key, const Rational& age_step) const noexcept;
+    conditions(coupled::transfer::Key key, const Rational& age_step,
+               unsigned intervals = 1) const noexcept;
 };
 [[nodiscard]] numeric::Result<StaticPlate>
 read_static_plate(const FieldCatalog&, const InputDocument& requirements, StaticPlateLimits,
