@@ -106,6 +106,40 @@ class StaticRun(unittest.TestCase):
         self.assertFalse(list(model.parent.glob(".uvlas-stage-*")))
 
     @unittest.skipUnless(binding, "Python binding")
+    def test_bad_step_conversion(self):
+        model = self.install("zero", "input")
+        case = uvlas.load_case(model).value
+        for source in (model, case):
+            for age in ("\ud800", "1\0", "1" * 1025, 10**1024, 10**5000, True, object()):
+                result = uvlas.run(source, si_requirements=self.si, wake_age_step_seconds=age)
+                self.assertFalse(result.ok)
+                self.assertEqual(result.failure.code, uvlas.FailureCode.InvalidInput)
+                self.assertEqual(result.failure.operation, "run.wake_age_step_seconds")
+        self.assertFalse((model.parent / "results").exists())
+
+    @unittest.skipUnless(binding, "Python binding")
+    def test_bad_path_conversion(self):
+        model = self.install("zero", "input")
+        case = uvlas.load_case(model).value
+        for path in ("bad\0name", b"bad\0name", Path("bad\0name")):
+            for result in (
+                uvlas.load_case(path),
+                uvlas.case_from_dict({}, reference_root=path),
+                uvlas.prepare(path, si_requirements=self.si),
+                uvlas.prepare(case, si_requirements=path),
+                uvlas.run(path, si_requirements=self.si, wake_age_step_seconds=1),
+                uvlas.run(model, si_requirements=path, wake_age_step_seconds=1),
+                uvlas.run(case, si_requirements=path, wake_age_step_seconds=1),
+            ):
+                self.assertFalse(result.ok)
+                self.assertEqual(result.failure.code, uvlas.FailureCode.InvalidInput)
+                self.assertEqual(result.failure.operation, "python.path")
+        self.assertFalse((model.parent / "results").exists())
+        with self.assertRaises(TypeError):
+            uvlas.load_case(1)
+        self.assertTrue(uvlas.load_case(model).ok)
+
+    @unittest.skipUnless(binding, "Python binding")
     def test_dictionary(self):
         model = self.install("zero", "input")
         doc = json.loads(model.read_bytes(), parse_float=Decimal)

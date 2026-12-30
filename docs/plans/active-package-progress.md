@@ -151,7 +151,7 @@ G2では梁の独立検証、G4では既知の全根との照合を終えた。G
 | ID | 先行 | 状態 | 完了の証拠 |
 |---|---|---|---|
 | 6.1 | — | [完了 #737](https://github.com/YUKIKEDA/UVLAS/actions/runs/50849339547) | S10の測定、同期、校正、入力不確かさを審査し、不足資料と取得作業を特定。[5候補21行](../verification/G6/README.md)を照合し、実験認定は保留 |
-| 6.2a | 1.7c | 作業中 | [Windows Debugの6時間超過](https://github.com/YUKIKEDA/UVLAS/actions/runs/50854517911/job/156966014237)はgeometry_packet開始後。11試験を別プロセスに分け、各300秒で失敗を記録する。Linux Releaseは11件合格。Windowsで停止した試験と原因を特定し、修正後に再確認 |
+| 6.2a | 1.7c | 作業中 | [Windows Debugの6時間超過](https://github.com/YUKIKEDA/UVLAS/actions/runs/50854517911/job/156966014237)はgeometry_packet開始後。[別の実行](https://github.com/YUKIKEDA/UVLAS/actions/runs/50869489325/job/157018660141)では直前のinductionとp1_queryがスタック不足で停止。MSVC Debugの実行ファイルで16 MiBを予約し、geometry_packetは11件に分離。Linux Releaseは11件合格。Windowsで両障害の再現有無を確認する |
 | 6.2 | 1.12、4.4、6.2a | 待ち | Windows・Linuxの新規環境でCLI・wheel・ソース導入と再開を確認し、ライセンス通知を照合 |
 | 6.3 | 4.5、6.1 | 待ち | 認定済み実験と比較し、不確かさを含む妥当性を評価。参照未認定では完了にしない |
 | 6.4 | 5.4、6.2、6.3 | 待ち | 37要求とA5全19ケースを証拠に結び、QA-09の審査結果と適用限界を記録 |
