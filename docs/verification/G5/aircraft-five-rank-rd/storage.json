@@ -1,0 +1,39 @@
+{
+  "dofs": 98937,
+  "rank": 17470,
+  "extra": [
+    4442,
+    4442,
+    4442
+  ],
+  "overlap": [
+    2250,
+    2250,
+    2250,
+    2250,
+    2250,
+    2250
+  ],
+  "main": 84051,
+  "layouts": {
+    "coupled": {
+      "bytes": 12639344,
+      "sha256": "387f5c28a951d4df923882a3aed6ff44d43907f87072ae8971cd7893577ab081",
+      "max_width": 171,
+      "min_scaled": 2.2504011759446322e-26,
+      "dense": 1635373728
+    },
+    "tail": {
+      "bytes": 4651280,
+      "sha256": "8c5583d4b4e4ae596fed8c00e9cfe9b49cd6b2f5ab5072bb166d7204c6b8c33e",
+      "max_width": 171,
+      "min_scaled": 6.220734131796484e-27,
+      "dense": 443205840
+    }
+  },
+  "auxiliary": 215448,
+  "vertical": 78848,
+  "bytes": 17584920,
+  "vector": 791496,
+  "square": 78308239752
+}

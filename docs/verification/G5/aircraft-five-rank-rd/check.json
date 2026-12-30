@@ -1,0 +1,33 @@
+{
+  "geometry": {
+    "prime": 65003,
+    "width": 4636,
+    "irreducible": 3,
+    "non_square": [
+      63827,
+      4,
+      52083
+    ],
+    "points": 160
+  },
+  "fixed": {
+    "volume": 63,
+    "pg_upper": 45,
+    "pg_plus_span_powers": 45,
+    "lower": {
+      "pg": 45,
+      "z": 28,
+      "combined": 69
+    }
+  },
+  "open": {
+    "volume": 63,
+    "pg_upper": 45,
+    "pg_plus_span_powers": 45,
+    "lower": {
+      "pg": 45,
+      "z": 28,
+      "combined": 69
+    }
+  }
+}
