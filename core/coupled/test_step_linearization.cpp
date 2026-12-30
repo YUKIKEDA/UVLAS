@@ -14,6 +14,7 @@
 #include <Eigen/Cholesky>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <bit>
 #include <cmath>
 #include <complex>
 #include <iomanip>
@@ -858,6 +859,53 @@ void check_history_equations(const j1::HistoryProduct& product, const j1::Transi
     enclosure(mutated[432], equation.residual);
     equation.residual.radius = -1;
     reject(j1::history_residuals(model, altered, row_cap), Code::PrecisionUnresolved);
+}
+TEST_CASE("Final GMRES action preserves both words and all original history rows",
+          "[.history-replay][J1-D04][J1-D05][N4-05]") {
+    loaded_window([](const auto& t, const auto& model, const auto& parent, const auto& x,
+                     const auto& c, const auto&, const auto& e) {
+        const auto material = 12 * t.r.size() + 2;
+        std::vector<W> direction(take(j1::history_dimension(model, parent)));
+        direction.at(material + 12).hi = -0x1p-10;
+        direction.at(material + 15) = {0x1p-9, 0x1p-64};
+        const auto cold = take(j1::apply_history_vector(model, x, {2}, direction, width, c));
+        j1::FixedAgeWorkspace workspace;
+        const auto apply = [&](const auto& v, const auto& cfg) {
+            return j1::apply_history_vector(model, x, {2}, v, width, cfg, {}, nullptr, &workspace);
+        };
+        auto limited = c;
+        limited.linear.actions = 1;
+        const auto shortfall = apply(direction, limited);
+        REQUIRE_FALSE(shortfall);
+        REQUIRE(shortfall.error().code == Code::ResourceExceeded);
+        const auto hot = take(apply(direction, c));
+        REQUIRE(hot.step.products == cold.step.products);
+        REQUIRE(hot.step.products > 1);
+        REQUIRE(hot.step.maximum_scaled == cold.step.maximum_scaled);
+        REQUIRE(hot.conversion == cold.conversion);
+        REQUIRE(hot.component_error == cold.component_error);
+        REQUIRE(hot.values.size() == cold.values.size());
+        auto bits = [](double y) { return std::bit_cast<std::uint64_t>(y); };
+        for (std::size_t i = 0; i < cold.values.size(); ++i) {
+            REQUIRE(bits(hot.values[i].hi) == bits(cold.values[i].hi));
+            REQUIRE(bits(hot.values[i].lo) == bits(cold.values[i].lo));
+        }
+        const auto reference = take(j1::history_residuals(model, cold.step, e.plate.integration));
+        const auto rows = take(j1::history_residuals(model, hot.step, e.plate.integration));
+        REQUIRE(rows.size() == reference.size());
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            REQUIRE(rows[i].center == reference[i].center);
+            REQUIRE(rows[i].radius == reference[i].radius);
+        }
+        // No nonzero candidate in GMRES: the last step's action cannot
+        // replace the zero correction, even at the same equilibrium.
+        const auto zero = take(apply(std::vector<W>(direction.size()), c));
+        REQUIRE(zero.step.products == 1);
+        for (const auto& y : zero.values) {
+            REQUIRE(y.hi == 0);
+            REQUIRE(y.lo == 0);
+        }
+    });
 }
 TEST_CASE("A loaded free age equilibrium holds its closed material window for one J1 step",
           "[J1-D04][J1-D05][UW-D04]") {

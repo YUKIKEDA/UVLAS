@@ -8,6 +8,7 @@
 #include <Eigen/SparseLU>
 
 #include <array>
+#include <bit>
 #include <cmath>
 #include <limits>
 
@@ -182,6 +183,19 @@ System collect(const TransientAction& a, const TransientControls& c, bool tangen
     }
     return out;
 }
+// One GMRES call, one immutable endpoint and one history direction.
+// Never publish trial corrections in the reusable fixed-age workspace.
+struct EvaluatedCorrection {
+    Vector high, low;
+    std::optional<TransientAction> evaluated;
+    bool matches(const numeric::Correction& result) const {
+        const auto same = [](double x, double y) {
+            return std::bit_cast<std::uint64_t>(x) == std::bit_cast<std::uint64_t>(y);
+        };
+        return evaluated && std::ranges::equal(high, result.value, same) &&
+               std::ranges::equal(low, result.low, same);
+    }
+};
 struct Linear final : numeric::KrylovOperator {
     const Problem& p;
     const State& y;
@@ -190,6 +204,7 @@ struct Linear final : numeric::KrylovOperator {
     TransientPoint& point;
     std::shared_ptr<const step_detail::Factorization> factorization;
     const step_detail::MappedHistory* history;
+    EvaluatedCorrection* candidate;
     // Fixed structural right preconditioner for this Newton point only.
     // M acts independently in the three Cartesian components. Apply three
     // distinct scalar columns per pass and retain all K couplings. The
@@ -250,18 +265,22 @@ struct Linear final : numeric::KrylovOperator {
     }
     Linear(const Problem& problem, const State& state, const System& system, Rows r,
            TransientPoint& local, std::shared_ptr<const step_detail::Factorization> retained = {},
-           const step_detail::MappedHistory* variation = nullptr)
+           const step_detail::MappedHistory* variation = nullptr,
+           EvaluatedCorrection* last = nullptr)
         : p(problem),
           y(state),
           base(system),
           rows(r),
           point(local),
           factorization(std::move(retained)),
-          history(variation) {
+          history(variation),
+          candidate(last) {
         if (!factorization)
             factor();
     }
     numeric::Result<Vector> precondition(Plane x, const std::stop_token&) const override {
+        if (candidate)
+            candidate->evaluated.reset();
         Vector z(x.begin(), x.end());
         const Eigen::Map<const Eigen::VectorXd> rhs(x.data(),
                                                     static_cast<Eigen::Index>(3 * y.r.size()));
@@ -289,9 +308,18 @@ struct Linear final : numeric::KrylovOperator {
         return attempt([&] {
             p.check();
             System d;
+            if (candidate)
+                candidate->evaluated.reset();
             if (std::ranges::any_of(high, [](double v) { return v != 0; }) ||
-                std::ranges::any_of(low, [](double v) { return v != 0; }))
-                d = collect(p.evaluate(y, point, high, low, history), p.c, true);
+                std::ranges::any_of(low, [](double v) { return v != 0; })) {
+                auto action = p.evaluate(y, point, high, low, history);
+                d = collect(action, p.c, true);
+                if (candidate) {
+                    candidate->high.assign(high.begin(), high.end());
+                    candidate->low.assign(low.begin(), low.end());
+                    candidate->evaluated.emplace(std::move(action));
+                }
+            }
             Vector z;
             for (std::size_t i = 0; i < base.residual.size(); ++i) {
                 Q v = -base.residual[i], radius = base.width[i];
@@ -653,11 +681,24 @@ apply_linearization(const TransientModel& m, const TransientInput& x, const Step
         for (const auto& row : rows)
             y.x.push_back({row.id, row.position});
         const auto rhs = collect(source, c, true);
+        EvaluatedCorrection last;
+        // Retain the action already evaluated for the original GMRES
+        // residual, plus two words per unknown if the budget allows it.
+        const bool reuse = retained && work.cap.actions - work.actions > rows.size() &&
+                           rhs.scales.size() <= (work.cap.bytes - work.bytes) / sizeof(double) / 2;
+        if (reuse)
+            storage<double>(work, 2 * rhs.scales.size());
         const Linear op(problem, y, rhs, rows, local, retained ? retained->factor : nullptr,
-                        &history);
+                        &history, reuse ? &last : nullptr);
         const auto solution =
             take(numeric::gmres(op, rhs.scales, c.linear_fraction / 2, c.linear, stop));
-        auto action = problem.evaluate(y, local, solution.value, solution.low, &history);
+        // A zero correction may have been certified from the source
+        // without an action. Always preserve the original physical tests.
+        problem.check();
+        work.charge(0);
+        auto action = last.matches(solution)
+                          ? std::move(*last.evaluated)
+                          : problem.evaluate(y, local, solution.value, solution.low, &history);
         const auto residual = collect(action, c, true);
         if (!residual.zero_balanced || residual.merit > Q(c.linear_fraction) ||
             std::ranges::any_of(action.structure.derivative.kinematic,
