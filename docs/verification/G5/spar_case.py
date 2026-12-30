@@ -51,7 +51,9 @@ def length(i):
     return ((v - y) ** 2 * (1 + FRONT**2) + (w - z) ** 2).sqrt() * angle / (2 * trig(angle / 2)[1])
 
 
-def generate(root, shear):
+def generate(root):
+    # A5-04 only: docs/requirements/practical-acceptance-web-trim.md.
+    shear = [5 * WIDTH * DEPTH / 6] * 2
     case = json.loads((root / "wing.json").read_bytes())
     req = json.loads((root / "wing.si").read_bytes())
     fields = req["quantities"]
@@ -168,5 +170,4 @@ def generate(root, shear):
 
 
 if __name__ == "__main__":
-    # Explicit section choice for the fixture only.
-    generate(Path(sys.argv[1]), [5 * WIDTH * DEPTH / 6] * 2)
+    generate(Path(sys.argv[1]))
