@@ -1,3 +1,4 @@
+#include "coupled/measured_wing.hpp"
 #include "coupled/pg_motion.hpp"
 #include "coupled/test_j1_plate.hpp"
 #include "structure/pg_dynamics.hpp"
@@ -94,6 +95,143 @@ TEST_CASE("Physical PG grid samples the affine field and its tangent without a w
         close_point(d.span_tangent, {0, Q(1, 32), 0});
         close_point(d.surface_velocity, {-s / 5, t / 7, 0});
     }
+}
+TEST_CASE("PG field bounds retain each rounded row of an affine physical wing",
+          "[pg][J1-D05][N4-07]") {
+    const auto& p = example();
+    auto q = p.reference;
+    PgValues v(q.size()), dq(q.size()), dv(q.size());
+    p.mode(q, 0, 2, Q(2, 5));
+    p.mode(q, 1, 2, -Q(1, 7));
+    p.mode(v, 0, 0, Q(1, 3));
+    p.mode(v, 1, 1, -Q(1, 11));
+    p.mode(dq, 0, 1, -Q(1, 13));
+    p.mode(dq, 1, 2, Q(1, 17));
+    p.mode(dv, 0, 2, Q(1, 19));
+    p.mode(dv, 1, 1, Q(1, 23));
+    const j1::PlateGrid plan{key, 1, 2};
+    const auto state = physical(q, v);
+    auto direction = physical(dq, dv);
+    auto run = [&](const j1::MappingLimits& cap, std::stop_token stop = {}) {
+        return j1::mapping::measured_wing(p.trial().patch, plan, state, direction, cap, stop);
+    };
+    const auto plain = take(j1::moving_wing(p.trial().patch, plan, state, direction, budget));
+    const auto fields = take(run(budget));
+    REQUIRE(fields.motion.value.key == key);
+    REQUIRE(fields.points.size() == 6);
+    REQUIRE(fields.surface_velocity.size() == 6);
+    REQUIRE(fields.stations.size() == 2);
+    const auto jac = plain.value.kinematics->motion();
+    auto real = [](const Position& a) -> PgTriple {
+        return {words(a[0]), words(a[1]), words(a[2])};
+    };
+    auto check = [](const j1::mapping::Field& f, const PgTriple& expected,
+                    const PgTriple& increment, const PgTriple& packed, const PgTriple& variation) {
+        REQUIRE(f.value == packed);
+        Q base{}, gap{}, norm{};
+        for (unsigned k = 0; k < 3; ++k) {
+            base += abs(expected[k] - packed[k]);
+            gap += abs(increment[k] - variation[k]);
+            norm += abs(increment[k]);
+        }
+        REQUIRE(f.gap == base);
+        REQUIRE(f.direction_gap == gap);
+        REQUIRE(f.direction == norm);
+    };
+    auto surface = [&](const Q& s, const Q& t, const auto& position, const auto& velocity,
+                       const PgTriple& point, const PgTriple& speed, const PgTriple& dpoint,
+                       const PgTriple& dspeed) {
+        check(position, {s, t, 2 * s / 5 - t / 7}, {0, -s / 13, t / 17}, point, dpoint);
+        check(velocity, {s / 3, -t / 11, 0}, {0, t / 23, s / 19}, speed, dspeed);
+    };
+    const auto points = plain.value.contact->topology().input().points;
+    for (std::size_t i = 0; i < 6; ++i) {
+        PgTriple speed{}, dspeed{};
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            const auto row = i * 3 + axis;
+            const auto exact =
+                take(plain.value.kinematics->velocity(static_cast<uvlas::numeric::Index>(row)));
+            using Z = boost::multiprecision::cpp_int;
+            Z packed{};
+            for (std::size_t k = 0; k < exact.limbs.size(); ++k)
+                packed += Z(exact.limbs[k]) << (32 * (exact.first + k));
+            speed[axis] = Q(exact.sign * packed, Z(1) << 4296);
+            for (auto j = jac.offsets[row]; j < jac.offsets[row + 1]; ++j) {
+                const auto& term = jac.jacobian[static_cast<std::size_t>(j)];
+                dspeed[axis] +=
+                    words(term.coefficient) * words(plain.dofs.at(term.column.value).velocity);
+            }
+        }
+        surface(Q(i % 3, 2), i < 3 ? Q(3, 4) : Q(0), fields.points[i], fields.surface_velocity[i],
+                real(points[i].current), speed, real(plain.bound.at(i).location), dspeed);
+    }
+    for (std::size_t i = 0; i < 2; ++i) {
+        const auto& f = fields.stations[i];
+        const auto& a = plain.value.stations.at(i);
+        const auto& b = plain.stations.at(i);
+        surface(Q(2 * i + 1, 4), Q(1, 4), f.position, f.velocity, real(a.location),
+                real(a.surface_velocity), real(b.location), real(b.surface_velocity));
+        check(f.chord, {0, -1, Q(1, 7)}, {0, 0, -Q(1, 17)}, real(a.chord_tangent),
+              real(b.chord_tangent));
+        check(f.span, {1, 0, Q(2, 5)}, {0, -Q(1, 13), 0}, real(a.span_tangent),
+              real(b.span_tangent));
+        for (const auto* field : {&f.position, &f.velocity, &f.chord, &f.span}) {
+            REQUIRE(field->gap > 0);
+            REQUIRE(field->direction_gap > 0);
+        }
+    }
+    // Continue with two physical wake rows, a shared load edge and
+    // independent variations of bound and released circulation.
+    auto nodes = fields.points;
+    for (unsigned age : {2U, 1U})
+        for (unsigned k = 0; k < 3; ++k)
+            nodes.push_back({{Q(k, 2), -Q(3 * age, 2), Q(k, 5)}, Q(1, 31), 0, 0});
+    const std::array<j1::mapping::Facet, 12> facets{{{true, {0, 4, 1}},
+                                                     {true, {0, 3, 4}},
+                                                     {true, {1, 5, 2}},
+                                                     {true, {1, 4, 5}},
+                                                     {false, {9, 7, 10}},
+                                                     {false, {9, 6, 7}},
+                                                     {false, {10, 8, 11}},
+                                                     {false, {10, 7, 8}},
+                                                     {false, {3, 10, 4}},
+                                                     {false, {3, 9, 10}},
+                                                     {false, {4, 11, 5}},
+                                                     {false, {4, 10, 11}}}};
+    const std::array<std::array<std::size_t, 2>, 5> edges{{{0, 1}, {1, 4}, {0, 3}, {1, 2}, {2, 5}}};
+    const auto radii = take(j1::mapping::propagate({Q(1, 100),
+                                                    Q(5, 4),
+                                                    {0, -8, 0},
+                                                    1,
+                                                    Q(1, 3),
+                                                    Q(1, 2),
+                                                    nodes,
+                                                    fields.surface_velocity,
+                                                    fields.stations,
+                                                    facets,
+                                                    edges},
+                                                   {2, 65536, 10000}));
+    REQUIRE(radii.material_speed.size() == 6);
+    REQUIRE(radii.normal_speed.size() == 2);
+    REQUIRE(radii.vertex_force.size() == 6);
+    for (const auto* values : {&radii.material_speed, &radii.normal_speed, &radii.vertex_force})
+        for (const auto& radius : *values)
+            REQUIRE(radius > 0);
+    ++direction.key.trial;
+    const auto stale = run(budget);
+    REQUIRE_FALSE(stale);
+    REQUIRE(stale.error().code == Code::StaleGeneration);
+    direction = physical(dq, dv);
+    std::stop_source stop;
+    stop.request_stop();
+    const auto stopped = run(budget, stop.get_token());
+    REQUIRE_FALSE(stopped);
+    REQUIRE(stopped.error().code == Code::Cancelled);
+    auto tiny = budget;
+    tiny.actions = 6 * 6 * q.size();
+    const auto exhausted = run(tiny);
+    REQUIRE_FALSE(exhausted);
+    REQUIRE(exhausted.error().code == Code::ResourceExceeded);
 }
 struct Trial {
     PgValues q, v, dq, dv;

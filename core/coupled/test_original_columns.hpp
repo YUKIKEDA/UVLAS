@@ -1,6 +1,7 @@
 #pragma once
 #include "coupled/force_assembly.hpp"
 #include "coupled/history_vector.hpp"
+#include "coupled/measured_wing.hpp"
 #include "coupled/pg_grid.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -324,9 +325,28 @@ void export_mapping(const auto& t, const j1::TransientInput& x, const j1::Transi
     const auto q = take(chart.position(x.structure.position, e.plate.chart));
     const auto v = take(chart.tangent(x.structure.velocity, e.plate.chart));
     REQUIRE(v == t.zero);
-    const auto motion = take(j1::moving_wing(trial.patch, grid, {x.key, q, v, {1}},
-                                             {x.key, dq, state.velocity, {1}}, e.mapping));
-    for (const auto& site : sample_gaps(mesh, motion, dq, state.velocity, true)) {
+    const auto measured = take(j1::mapping::measured_wing(
+        trial.patch, grid, {x.key, q, v, {1}}, {x.key, dq, state.velocity, {1}}, e.mapping));
+    const auto& motion = measured.motion;
+    const auto base = sample_gaps(mesh, motion, q, v, false);
+    const auto delta = sample_gaps(mesh, motion, dq, state.velocity, true);
+    auto check = [](const j1::mapping::Field& field, const PgTriple& value,
+                    const PgTriple& direction) {
+        REQUIRE(field.gap == abs(value[0]) + abs(value[1]) + abs(value[2]));
+        REQUIRE(field.direction_gap == abs(direction[0]) + abs(direction[1]) + abs(direction[2]));
+    };
+    for (std::size_t i = 0; i < delta.size(); ++i) {
+        const auto& site = delta[i];
+        if (i < vertices) {
+            check(measured.points.at(i), base[i].location, site.location);
+            check(measured.surface_velocity.at(i), base[i].speed, site.speed);
+        } else {
+            const auto& s = measured.stations.at(i - vertices);
+            check(s.position, base[i].location, site.location);
+            check(s.velocity, base[i].speed, site.speed);
+            check(s.chord, base[i].chord, site.chord);
+            check(s.span, base[i].span, site.span);
+        }
         std::cout << "map gap";
         for (const auto& field : {site.location, site.speed, site.chord, site.span})
             for (const auto& z : field)
