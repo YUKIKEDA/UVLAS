@@ -10,9 +10,11 @@ with TemporaryDirectory() as directory:
     command = [sys.argv[1], "[.prescribed-checkpoint]"]
     subprocess.run(command, cwd=root, check=True)
     for step in (2, 4):
-        assert (root / f"checkpoint-{step}" / "manifest.json").is_file()
+        if not (root / f"checkpoint-{step}" / "manifest.json").is_file():
+            raise AssertionError(f"missing checkpoint {step}")
     (root / "restart").touch()
     subprocess.run(command, cwd=root, check=True)
     for part in ("plate", "wake"):
         expected = (root / f"continuous.{part}").read_bytes()
-        assert expected and (root / f"resumed.{part}").read_bytes() == expected
+        if not expected or (root / f"resumed.{part}").read_bytes() != expected:
+            raise AssertionError(f"resumed {part} differs")

@@ -1,11 +1,15 @@
+#include "io/checkpoint_directory.hpp"
 #include "io/critical_chunk.hpp"
+#include "io/flutter_queue_chunk.hpp"
 
 #include <boost/hash2/sha2.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
+#include <fstream>
 #include <numbers>
 
 namespace {
@@ -26,7 +30,8 @@ void match(GrowthPoint& point, const Basis& prior, const Basis& current) {
 
 // The two exact oscillators have displacement axes R(0.03 U)e_j.
 // Supply the positive-frequency representatives of the conjugate pairs.
-GrowthPoint evaluate(const FlutterTrial& trial, Basis& prior) {
+GrowthPoint evaluate(const FlutterTrial& trial, Basis& prior,
+                     std::array<Multiplier, 2>* roots = nullptr) {
     const double u = trial.speed.convert_to<double>();
     const double c = std::cos(.03 * u), s = std::sin(.03 * u);
     Basis current{};
@@ -37,8 +42,10 @@ GrowthPoint evaluate(const FlutterTrial& trial, Basis& prior) {
         const double f = a ? 1 + .03 * u : 2 - .07 * u;
         const double phase = 2 * std::numbers::pi * f / 50;
         const double radius = std::exp(g / 50);
-        auto rates = multiplier_rates(
-            {{radius * std::cos(phase), 0}, {radius * std::sin(phase), 0}}, trial.step);
+        const Multiplier root{{radius * std::cos(phase), 0}, {radius * std::sin(phase), 0}};
+        if (roots)
+            roots->at(static_cast<std::size_t>(j)) = root;
+        auto rates = multiplier_rates(root, trial.step);
         REQUIRE(rates);
         point.roots.push_back({std::move(*rates), Q(1) / 10000, true});
         current[static_cast<std::size_t>(j)] = {Multiplier{{a ? c : -s, 0}, {}},
@@ -542,5 +549,137 @@ TEST_CASE("Critical chunk pads all final word lengths with only zero bytes", "[e
     }
     for (bool present : seen)
         REQUIRE(present);
+}
+
+// The payload below is specific to the two analytic oscillators. Only the
+// queue, interval codec and checkpoint container are production components.
+TEST_CASE("New process restores both rotating modes from the selected checkpoint",
+          "[.flutter-process][J1-D08][IO4-06]") {
+    namespace disk = uvlas::io::checkpoint_detail;
+    const auto root = std::filesystem::current_path();
+    constexpr ManifestLimits manifest{
+        {100000, 64, 10000, 10000, 4096, 128, 100000, Admission::EstimateAdmission, 1ULL << 30},
+        1ULL << 25,
+        10,
+        3,
+        bytes,
+        4 * bytes};
+    constexpr disk::DirectoryLimits plan{manifest, 32, 32, 1ULL << 26, 1ULL << 26};
+    Fingerprints ids{};
+    for (std::size_t i = 0; i < ids.size(); ++i)
+        ids[i].fill(static_cast<unsigned char>(i + 1));
+    auto search = manufactured_search();
+    auto queue = FlutterQueue::make(search, limits);
+    REQUIRE(queue);
+    std::vector<GrowthPoint> points;
+    Basis prior{};
+    CheckpointChunk samples{"oscillators", ChunkType::F64, {0, 9}, {}, {}};
+    auto save = [&](std::uint64_t number) {
+        auto schedule = flutter_queue_chunk(*queue, cap, bytes);
+        REQUIRE(schedule);
+        digest(samples);
+        std::vector<CheckpointChunk> blocks{*schedule, samples};
+        if (!points.empty()) {
+            auto result = critical_intervals(points, limits);
+            REQUIRE(result);
+            if (points.size() == 13) {
+                REQUIRE(result->intervals.size() == 2);
+                REQUIRE(result->intervals[0].lower.speed == 9);
+                REQUIRE(result->intervals[0].upper.speed == 11);
+                REQUIRE(result->intervals[1].lower.speed == 13);
+                REQUIRE(result->intervals[1].upper.speed == 15);
+            }
+            auto encoded = critical_chunk(points, *result, limits, cap, bytes);
+            REQUIRE(encoded);
+            blocks.push_back(std::move(*encoded));
+        }
+        REQUIRE(disk::commit(root, number, ids, blocks, plan));
+    };
+    std::ifstream restart(root / "restart");
+    const bool continuing = restart.is_open();
+    if (continuing) {
+        std::size_t n{};
+        REQUIRE(restart >> n);
+        REQUIRE(n <= 13);
+        auto loaded = disk::acquire_selected(root / ("checkpoint-" + std::to_string(n)), ids, plan);
+        REQUIRE(loaded);
+        REQUIRE(loaded->saved.number == n);
+        auto block = [&](std::string_view name) -> const CheckpointChunk& {
+            auto i = std::ranges::find(loaded->chunks, name, &CheckpointChunk::name);
+            REQUIRE(i != loaded->chunks.end());
+            return *i;
+        };
+        samples = block("oscillators");
+        REQUIRE(samples.dtype == ChunkType::F64);
+        REQUIRE(samples.shape == std::vector<std::int64_t>{static_cast<std::int64_t>(n), 9});
+        REQUIRE(samples.bytes.size() == n * 72);
+        std::size_t cursor = 0;
+        auto read = [&] {
+            std::uint64_t v = 0;
+            for (unsigned k = 0; k < 64; k += 8)
+                v |= static_cast<std::uint64_t>(samples.bytes.at(cursor++)) << k;
+            return std::bit_cast<double>(v);
+        };
+        std::vector<FlutterTrial> keys;
+        for (std::size_t i = 0; i < n; ++i) {
+            const Q speed(read());
+            REQUIRE(speed == 6 + i);
+            FlutterTrial trial{{}, {}, search.step, 1, i + 1, i, {}, speed};
+            if (i)
+                trial.from = points.back().trial.speed;
+            keys.push_back(trial);
+            GrowthPoint point{trial, {}, {}};
+            Basis current{};
+            for (auto& axis : current) {
+                const Multiplier z{{read(), 0}, {read(), 0}};
+                auto rates = multiplier_rates(z, trial.step);
+                REQUIRE(rates);
+                point.roots.push_back({std::move(*rates), Q(1) / 10000, true});
+                for (auto& value : axis)
+                    value.real.hi = read();
+            }
+            if (i)
+                match(point, prior, current);
+            prior = current;
+            points.push_back(std::move(point));
+        }
+        queue = resume_flutter_queue(search, limits, keys, block("flutter_queue_v1"), cap, bytes);
+        REQUIRE(queue);
+        if (n)
+            REQUIRE(
+                restore_critical_chunk(block("flutter_critical_v1"), points, limits, cap, bytes));
+    } else
+        save(0);
+    std::ofstream visited(root / "visited");
+    auto put = [&](double x) {
+        auto v = std::bit_cast<std::uint64_t>(x);
+        for (unsigned k = 0; k < 64; k += 8)
+            samples.bytes.push_back(static_cast<unsigned char>((v >> k) & 255U));
+    };
+    for (;;) {
+        auto request = queue->next();
+        REQUIRE(request);
+        if (!*request)
+            break;
+        const auto& trial = **request;
+        visited << trial.speed << '\n';
+        REQUIRE(visited);
+        std::array<Multiplier, 2> roots{};
+        points.push_back(evaluate(trial, prior, &roots));
+        put(trial.speed.convert_to<double>());
+        for (std::size_t i = 0; i < 2; ++i) {
+            put(roots[i].real.hi);
+            put(roots[i].imag.hi);
+            for (auto& v : prior[i])
+                put(v.real.hi);
+        }
+        ++samples.shape[0];
+        REQUIRE(queue->submit(trial, trial.from ? FlutterReport::Corrected : FlutterReport::Seed));
+        if (!continuing)
+            save(points.size());
+    }
+    REQUIRE(points.size() == 13);
+    if (continuing)
+        save(100);
 }
 } // namespace
