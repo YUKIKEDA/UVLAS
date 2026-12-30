@@ -29,6 +29,19 @@
 
 **見通しを更新する条件**　現時点で製品完了日の根拠は不足している。1.11の両入口の比較試験は112.61秒。5.2の構造準備、5.3の全履歴での再計測、6.2aの再試験時間が揃ったら、残りの実装日数と計算待ちを別々に見積もる。各行は半日以内に最初の結果を記録し、予定を超えたら未解決点と次に判定できる作業へ分ける。完了率を残り日数へ比例換算しない。
 
+## 物質後流の始動と再開
+
+3.4hと3.5のうち、片持ち翼で解析経路を確認する順序を示す。各欄はLinuxでの検証結果で、上の77件に重ねて加算しない。
+
+| 検証する順序 | 指定移流 | 自由移流 |
+|---|---|---|
+| ① 構造・循環・後流が同時に平衡になる | [両入口で照合](https://github.com/YUKIKEDA/UVLAS/pull/891) | [残差](https://github.com/YUKIKEDA/UVLAS/pull/926)と[同時微分](https://github.com/YUKIKEDA/UVLAS/pull/928)を検査し、[迎角0度・±1度で収束](https://github.com/YUKIKEDA/UVLAS/pull/932) |
+| ② 平衡から後流点と循環を引き継ぐ | [初期後流を保持](https://github.com/YUKIKEDA/UVLAS/pull/893) | [迎角±1度の全座標と循環が一致](https://github.com/YUKIKEDA/UVLAS/pull/934) |
+| ③ 初期加速度と循環の時間微分を求める | [過渡Caseで支持反力まで照合](https://github.com/YUKIKEDA/UVLAS/pull/895) | 統合版で誘導速度を全6点で平衡と照合。右微分の独立比較が残る |
+| ④ 第1刻みを受理し、後流の強度を保持する | [第1刻みを保存](https://github.com/YUKIKEDA/UVLAS/pull/899) | [空力単独で2列から4列へ成長](https://github.com/YUKIKEDA/UVLAS/pull/935)。構造と連成した第1刻みを検証中 |
+| ⑤ CLIとPythonで4刻みを完走する | [迎角+1度の120成分が一致](../verification/G3/loaded-interval-linux.md) | ④の後にCaseから両入口に接続 |
+| ⑥ 第2刻みから別プロセスで再開する | [両入口で残り48成分が一致](../verification/G3/loaded-interval-linux.md) | ⑤の連続実行に対してCSVと全履歴を照合 |
+
 ## 現在の作業
 
 | 対象 | 検証できたこと | 次の判定 |
@@ -122,7 +135,7 @@ G2では梁の独立検証、G4では既知の全根との照合を終えた。G
 | 3.4e | 1.1d、1.6 | [作業中 #865](https://github.com/YUKIKEDA/UVLAS/issues/865) | [シェル初期場](../../core/structure/test_pg_initial.cpp)の全係数、[固定支持と接合](../../core/structure/test_pg_chart.cpp)、[指定点](https://github.com/YUKIKEDA/UVLAS/pull/868)を照合。2シェルの順序変更、欠落、重複を検査。CI未合格 |
 | 3.4f | 1.11、3.4e | [作業中 #869](https://github.com/YUKIKEDA/UVLAS/issues/869) | [指定後流1区間](../../core/coupled/test_static_newton.cpp)で迎角0度・±1度の平衡から循環を引き継ぐ。後縁と下流端の位置、摂動後の非貫通、判定不能と入力矛盾の区別を照合。CI未合格 |
 | 3.4g | 3.3e、3.4f | 作業中 | [指定後流の2区間](../../core/coupled/test_static_j1.cpp)で全長を保った分割後の合力と方向微分を照合。[3区間](../../core/coupled/test_static_newton.cpp)で定常時の速度ゼロ、摂動後の付着点速度と年齢差分を検証。[先頭区間の微分](https://github.com/YUKIKEDA/UVLAS/pull/879)と[継承した循環による荷重](https://github.com/YUKIKEDA/UVLAS/pull/884)を照合。[2区間の初期加速度・循環微分・反力](https://github.com/YUKIKEDA/UVLAS/pull/886)を独立積分と照合。静荷重時の循環と支持反力も確認。始動誤差、Caseへの接続が残る |
-| 3.4h | 3.2、3.3e、3.4e | 作業中 | [誕生区間の右微分](https://github.com/YUKIKEDA/UVLAS/pull/887)を2翼4辺で独立積分と照合し、最大差は2.4×10⁻¹⁶。[旧後流を保存した指定移流](https://github.com/YUKIKEDA/UVLAS/pull/893)で初期加速度・循環微分と支持反力を照合。[過渡Caseからの始動](https://github.com/YUKIKEDA/UVLAS/pull/895)で迎角+1度の鉛直反力は−1.45963694 N。[指定移流の最初の受理刻み](https://github.com/YUKIKEDA/UVLAS/pull/899)から再開し、2刻み後の構造と後流がバイト単位で一致。[初期・受理・再開時の観測](https://github.com/YUKIKEDA/UVLAS/pull/906)で物理反力を確認。[初回の保存データ](https://github.com/YUKIKEDA/UVLAS/pull/902)をチャンクから復元し、第2刻みを照合。[1面試験体の別プロセス再開](https://github.com/YUKIKEDA/UVLAS/pull/903)は118チャンクを復元し、2刻み後の連続実行と一致。[過渡Caseの4刻み](https://github.com/YUKIKEDA/UVLAS/pull/905)は初期の6点から18点まで全後流を保持。[自由移流の年齢方向の残差](https://github.com/YUKIKEDA/UVLAS/pull/920)を独立に照合。[構造・後流の残差](https://github.com/YUKIKEDA/UVLAS/pull/926)と[同時微分](https://github.com/YUKIKEDA/UVLAS/pull/928)を迎角1度・3区間で照合。[自由移流の同時求解](https://github.com/YUKIKEDA/UVLAS/pull/932)は迎角0度・±1度、後流2区間で構造と移流の残差を確認。この平衡からの始動が残る |
+| 3.4h | 3.2、3.3e、3.4e | 作業中 | [指定・自由移流の始動と再開](#物質後流の始動と再開)。指定移流は両入口の再開まで一致。自由移流は平衡と初期状態の引き継ぎまで照合 |
 | 3.4 | 1.1、3.4a、3.4d、3.4g、3.4h | [作業中 #825](https://github.com/YUKIKEDA/UVLAS/issues/825) | [ファイルCase](../../core/io/test_case_restart.cpp)と[Python辞書](../../core/app/test_case_restart.py)で取得時の根から指定番号を読み、宣言とチャンクを照合。[過渡Caseの残り時間・反復数と環境](../../core/io/j1_checkpoint.cpp)を照合し、別に準備した連成入力から再開。[元のCaseと移動した保存先](../../core/coupled/test_endpoint_history.cpp)でも次の時刻が連続実行と一致。[2列の翼の過渡Case](https://github.com/YUKIKEDA/UVLAS/pull/912)を別プロセスで第2刻みから再開。第4刻みの構造と後流が連続実行とバイト単位で一致。保存世代の削除と異環境の検証が残る |
 | 3.5 | 3.3、3.4 | 作業中 | [Linuxの再開](https://github.com/YUKIKEDA/UVLAS/pull/917)で第2刻み以降のCSVを連続実行と照合。迎角+1度の初回GMRESは[構造計算の再利用](https://github.com/YUKIKEDA/UVLAS/pull/911)で500.03秒から70.90秒に短縮（並行負荷あり）。[慣性の有理数演算](https://github.com/YUKIKEDA/UVLAS/pull/915)は初回109行が一致しCPU時間22.77秒から1.61秒に短縮。[非ゼロ応答の保存量](https://github.com/YUKIKEDA/UVLAS/pull/925)は第2刻みで最低36,938,455バイト。1 MiBの一時領域には収まらず、[上限と復元処理の修正後](https://github.com/YUKIKEDA/UVLAS/pull/922)に別試験で512 MiBを与え、第2・第4刻みを保存。[128 MiBのCase](https://github.com/YUKIKEDA/UVLAS/pull/930)でも第1刻みを保存。16 MiBでの最大常駐量は[構造準備前の判定](https://github.com/YUKIKEDA/UVLAS/pull/933)で42,016 KiBから6,092 KiB以下に低下。[迎角+1度の再開](../verification/G3/loaded-interval-linux.md)で両入口のCSVは104,713バイト一致。自由移流、試行棄却時の全履歴と出力が未照合 |
 | 3.6 | 2.7、3.5 | 待ち | 時間、空間、後流長を独立に細分し、散逸・仕事と時系列誤差を判定 |
