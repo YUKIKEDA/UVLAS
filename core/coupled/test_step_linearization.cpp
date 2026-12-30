@@ -482,6 +482,39 @@ TEST_CASE("First real Arnoldi cycle rejects incomplete coverage at the loaded eq
         REQUIRE(quota.used == 6);
     });
 }
+void check_history_bounds(const j1::HistoryProduct& product, std::size_t columns) {
+    const std::size_t current = 6 * columns;
+    const auto material = 2 * current + 2;
+    const auto& errors = product.component_error;
+    REQUIRE(errors.size() == material + 26);
+    REQUIRE(errors.size() == product.values.size());
+    std::size_t shifts{}, births{}, unresolved{};
+    for (std::size_t i = 0; i < errors.size(); ++i) {
+        CAPTURE(i);
+        const bool old_position = i >= material && i < material + 24 && (i - material) % 6 >= 3;
+        if (old_position && i >= material + 12) {
+            ++births;
+            REQUIRE(errors[i].has_value());
+            const auto& gap = product.step.parent_mapping_error.metres;
+            REQUIRE(Q(*errors[i]) >= gap);
+            if (*errors[i] > 0)
+                REQUIRE(Q(std::nextafter(*errors[i], 0.)) < gap);
+        } else if ((i >= current && i < 2 * current) || i == material - 1 || old_position ||
+                   i >= material + 24) {
+            ++shifts;
+            REQUIRE(errors[i] == 0.);
+        } else {
+            ++unresolved;
+            REQUIRE_FALSE(errors[i].has_value());
+        }
+    }
+    REQUIRE(shifts == current + 9);
+    REQUIRE(births == 6);
+    REQUIRE(unresolved == current + 13);
+    const auto qualified = product.require_complete();
+    REQUIRE_FALSE(qualified);
+    REQUIRE(qualified.error().code == Code::PrecisionUnresolved);
+}
 TEST_CASE("A loaded free age equilibrium holds its closed material window for one J1 step",
           "[J1-D04][J1-D05][UW-D04]") {
     loaded_window([](auto& t, const auto& model, const auto& parent, const auto& x, const auto& c,
@@ -510,6 +543,8 @@ TEST_CASE("A loaded free age equilibrium holds its closed material window for on
         const j1::HistoryScaling policy{diagonal, 3, width, width, width, cap};
         const auto mapped = take(j1::apply_scaled_history(model, x, {2}, input, policy, c));
         const auto& product = mapped.physical;
+        REQUIRE(product.values.size() == 892);
+        check_history_bounds(product, t.r.size());
         REQUIRE(mapped.input_gap == 0);
         REQUIRE(mapped.output_gap <= width);
         REQUIRE(mapped.values.size() == input.size());
@@ -722,15 +757,52 @@ TEST_CASE("Fixed age retires a complete strip and shifts material history by bir
     const auto n = 3 * t.r.size();
     active[0] = {0x1p-24, 0x1p-90};
     active[n + 1].hi = -0x1p-23;
-    active[plate].hi = 0x1p-22;
+    active[plate] = {0x1p-22, -0x1p-88};
     active[plate + 1].hi = -0x1p-21;
-    active.back().hi = 0x1p-20;
+    active.back() = {0x1p-20, 0x1p-87};
     const auto advanced = take(product(active));
-    REQUIRE(advanced.values[2 * n].hi == active[0].hi);
-    REQUIRE(advanced.values[2 * n].lo == active[0].lo);
-    REQUIRE(advanced.values[3 * n + 1].hi == active[n + 1].hi);
-    REQUIRE(advanced.values[plate + 1].hi == active[plate].hi);
-    REQUIRE(advanced.values[size - 2].hi == active.back().hi);
+    check_history_bounds(advanced, t.r.size());
+    CAPTURE(advanced.step.parent_mapping_error.metres);
+    REQUIRE(advanced.step.parent_mapping_error.metres > 0);
+    const auto exact = [](W word) -> Q { return Q(word.hi) + Q(word.lo); };
+    for (std::size_t i = 0; i < 2 * n; ++i)
+        REQUIRE(exact(advanced.values[2 * n + i]) == exact(active[i]));
+    REQUIRE(exact(advanced.values[plate + 1]) == exact(active[plate]));
+    for (std::size_t i = 0; i < 2; ++i)
+        for (std::size_t k = 0; k < 3; ++k)
+            REQUIRE(exact(advanced.values[material + 6 * i + 3 + k]) ==
+                    exact(active[material + 6 * (i + 2) + k]));
+    REQUIRE(exact(advanced.values[size - 2]) == exact(active.back()));
+    const auto& edge = p->wake()->geometry()->topology().trailing().front();
+    REQUIRE(exact(advanced.values.back()) == edge.transfer * exact(active[plate]));
+    // Apply the rational PG rows directly, bypassing the two-word map,
+    // to bound the previous position of each newly released point.
+    const auto& trial = t.model.plate.trial;
+    const auto& mapping = c.endpoint.mapping;
+    const std::stop_token token;
+    j1::grid::Work work{mapping.actions, token};
+    const auto mesh = j1::grid::build(trial.patch, p->grid(), 0, mapping, work);
+    const auto field = take(
+        trial.chart.tangent({t.id, advanced.step.next.earlier.position}, c.endpoint.plate.chart));
+    for (std::size_t i = 2; i < 4; ++i) {
+        const auto id = advanced.step.next.material[i].id.point;
+        const auto it = std::ranges::find_if(mesh.sites, [&](const auto& site) {
+            return site.kind == uvlas::coupled::transfer::Kind::Vertex && site.id == id.value;
+        });
+        REQUIRE(it != mesh.sites.end());
+        const auto site = static_cast<std::size_t>(it - mesh.sites.begin());
+        REQUIRE(mesh.rows.geometry.at(site).g == 1);
+        for (std::size_t k = 0; k < 3; ++k) {
+            Q value{};
+            for (std::size_t j = 0; j < field.size(); ++j) {
+                const auto& basis = mesh.rows.shapes.at(site * field.size() + j).value;
+                value += (basis.a + basis.b) * field[j][k];
+            }
+            const auto row = material + 6 * i + 3 + k;
+            REQUIRE(abs(value - exact(advanced.values[row])) <=
+                    Q(advanced.component_error.at(row).value()));
+        }
+    }
     std::stop_source cancelled;
     cancelled.request_stop();
     const auto interrupted = product(input, cancelled.get_token());
