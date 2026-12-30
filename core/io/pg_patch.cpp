@@ -166,6 +166,40 @@ struct Local {
         }
         return m;
     }
+    structure::shell::WingTile tile(U id) {
+        auto model = field(ExternalAccess::root(catalog), "model");
+        const auto shell = find(field(model, "shells"), id);
+        const auto pg = find(field(model, "geometry"), identifier(shell, "geometry"));
+        supported(tag(pg) == "pg");
+        auto physical = frame(pg);
+        auto g = graph(pg);
+        const auto domain = points(field(pg, "domain"));
+        const auto m = mesh(pg, shell);
+        supported(domain.size() == 4 && domain == m.nodes && m.thickness.size() == 4 &&
+                  domain[0] == PgPoint{0, 0} && domain[1] == PgPoint{1, 0} && domain[2].t == 1 &&
+                  domain[2].s > 0 && domain[2].s <= 1 && domain[3] == PgPoint{0, 1} &&
+                  m.triangles.size() == 2 && m.triangles[0] == std::array<Size, 3>{0, 1, 2} &&
+                  m.triangles[1] == std::array<Size, 3>{0, 2, 3});
+        for (const auto& t : m.thickness)
+            supported(t == m.thickness.front());
+        Rational density{}, lower = -1;
+        const auto layers = field(shell, "layers");
+        Size index = 0;
+        for (auto l = layers.first(); l; l = l->next(), ++index) {
+            const auto& layer = m.layers[index];
+            check(layer.lower == lower && layer.upper > lower && layer.upper <= 1);
+            lower = layer.upper;
+            const auto material = find(field(model, "materials"), identifier(*l, "material"));
+            const auto rho = value(field(material, "density"));
+            check(rho > 0);
+            if (index == 0)
+                density = rho;
+            supported(density == rho);
+        }
+        check(lower == 1);
+        return {std::move(physical), std::move(g), domain[2].s, m.thickness.front(),
+                std::move(density)};
+    }
     PgCasePatch prepare(U id, InputDocument::Identity request) {
         auto model = field(ExternalAccess::root(catalog), "model");
         const auto shell = find(field(model, "shells"), id);
@@ -206,5 +240,23 @@ numeric::Result<PgCasePatch> prepare_pg_patch(const FieldCatalog& catalog,
     return std::unexpected(numeric::Failure{numeric::Code::ResourceExceeded, "pg.case"});
 } catch (...) {
     return std::unexpected(numeric::Failure{numeric::Code::InvalidInput, "pg.case"});
+}
+numeric::Result<structure::shell::WingTile>
+read_wing_tile(const FieldCatalog& catalog, const InputDocument& requirements, U shell,
+               PgPatchLimits limits, DocumentBudget& budget, std::stop_token stop,
+               std::optional<PgPatchIssue>& issue) noexcept try {
+    auto& report = issue.emplace();
+    auto rows = take(catalog.match(requirements, limits.match, budget, stop, report.requirements));
+    auto result = Local{catalog, rows, limits, budget, stop, report}.tile(shell);
+    issue.reset();
+    return result;
+} catch (const numeric::Failure& f) {
+    return std::unexpected(f);
+} catch (numeric::Code code) {
+    return std::unexpected(numeric::Failure{code, "pg.tile"});
+} catch (const std::bad_alloc&) {
+    return std::unexpected(numeric::Failure{numeric::Code::ResourceExceeded, "pg.tile"});
+} catch (...) {
+    return std::unexpected(numeric::Failure{numeric::Code::InvalidInput, "pg.tile"});
 }
 } // namespace uvlas::io
