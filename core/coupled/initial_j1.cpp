@@ -5,6 +5,7 @@
 #include "coupled/fixed_start.hpp"
 #include "coupled/force_assembly.hpp"
 #include "coupled/initial_mass.hpp"
+#include "coupled/material_parent.hpp"
 #include "coupled/material_start.hpp"
 #include "coupled/pg_grid.hpp"
 #include "structure/pg_chart_detail.hpp"
@@ -127,12 +128,6 @@ Detachment detach(MaterialStart& out, const MovingWing& wing, const TransientMod
         strengths[i].value.real = {row.circulation, 0};
         gamma.push_back({row.station.face, strengths[i].value.real});
     }
-    // This local frame evaluates only the instant's prescribed fluid
-    // velocity and signed trace at the TE. It is not a restart parent.
-    result.line = take(flow::WakeGrowth::start(
-        model.growth,
-        {wing.value.contact, gamma, velocity, {0}, model.growth.id, model.growth.input_revision},
-        limits.transient.flow.growth, work.stop));
     result.old_motion.reserve(points.size());
     result.structural.reserve(width);
     for (std::size_t i = 0; i < points.size(); ++i) {
@@ -165,7 +160,6 @@ Detachment detach(MaterialStart& out, const MovingWing& wing, const TransientMod
     // Its derivative is zero including the old, now detaching front.
     result.old_traces.reserve(faces.size());
     result.old_traces.insert(result.old_traces.end(), bound_traces.begin(), bound_traces.end());
-    const auto bands = result.line->bands();
     out.detached.reserve(points.size() - start);
     out.frozen.reserve(band_count);
     for (std::size_t epoch = 0; epoch <= a.intervals; ++epoch) {
@@ -175,12 +169,20 @@ Detachment detach(MaterialStart& out, const MovingWing& wing, const TransientMod
             out.detached.push_back(
                 {{top.attached()[j].point, {epoch}}, points[start + age * width + j].current});
         }
-        for (std::size_t j = 0; j < span; ++j) {
-            work.charge();
-            const auto& band = bands[j];
-            out.frozen.push_back({band.trailing, {epoch}, band.mu});
-        }
     }
+    // The newest line is still attached at the initial instant. Exactly
+    // one copy of it will be released by the first trial.
+    result.line = take(flow::WakeGrowth::start_prescribed(
+        model.growth,
+        {wing.value.contact, gamma, a.wind, {0}, model.growth.id, model.growth.input_revision},
+        {a.intervals, velocity},
+        std::span<const flow::MaterialPosition>(out.detached).first(out.detached.size() - width),
+        limits.transient.flow.growth, work.stop));
+    for (const auto& band : result.line->bands()) {
+        work.charge();
+        out.frozen.push_back({band.trailing, band.epoch, band.mu});
+    }
+    const auto bands = result.line->bands().last(span);
     for (std::size_t i = m; i < faces.size(); ++i) {
         work.charge();
         const auto j = (i - m) % span;
@@ -197,7 +199,7 @@ Detachment detach(MaterialStart& out, const MovingWing& wing, const TransientMod
 std::vector<Equation> equations(const TransientModel& model, const InitialForcing& initial,
                                 const MovingWing& wing, const InitialLimits& limits,
                                 flow::P1Usage& usage, Work& w, const InheritedFlow* retained,
-                                MaterialStart* material) {
+                                MaterialStart* material, flow::WakeGrowth::Owner& seeded) {
     const auto& config = limits.transient;
     const auto& info = config.mapping;
     grid::Work work{info.actions, w.stop};
@@ -229,8 +231,10 @@ std::vector<Equation> equations(const TransientModel& model, const InitialForcin
     for (const auto& p : raw.points)
         motions.push_back({p.id, {}});
     std::optional<Detachment> detachment;
-    if (material)
+    if (material) {
         detachment = detach(*material, wing, model, limits, w, strengths, motions, traces);
+        seeded = detachment->line;
+    }
     std::vector<Equation> rows(m);
     for (std::size_t i = 0; i < m; ++i) {
         w.charge();
@@ -492,7 +496,9 @@ Output initialize(const TransientModel& model, const InitialForcing& input,
     MaterialStart* material = nullptr;
     if constexpr (std::is_same_v<Output, MaterialStart>)
         material = &out;
-    const auto rows = equations(model, input, wing, limits, out.usage, work, retained, material);
+    flow::WakeGrowth::Owner seeded;
+    const auto rows =
+        equations(model, input, wing, limits, out.usage, work, retained, material, seeded);
     auto mass = take(initial::assemble_mass(model.plate, limits.linear, limits.work, stop));
     if constexpr (!std::is_same_v<Output, InitialSolution>) {
         force_detail::cap(config.value, work);
@@ -569,6 +575,9 @@ Output initialize(const TransientModel& model, const InitialForcing& input,
         p1::combine(out.usage, out.parent->wake()->usage());
     } else
         out.rates = std::move(derivative);
+    if constexpr (std::is_same_v<Output, MaterialStart>)
+        out.parent = take(
+            initial::material_parent(model, std::move(seeded), out.plate, out.rates, config, stop));
     return out;
 }
 template <class Output>

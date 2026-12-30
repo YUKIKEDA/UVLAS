@@ -54,8 +54,8 @@ StepPrediction predict(const TransientModel& m, const AdvanceInput& x, const Adv
     const auto cap = c.solve.endpoint.flow.growth.material_points;
     auto key = p.grid().key;
     if (key.trial == std::numeric_limits<std::uint64_t>::max() ||
-        wake.epoch().value == std::numeric_limits<std::uint64_t>::max() || rows.size() > cap ||
-        front.size() > cap - rows.size() ||
+        wake.material_epoch().value == std::numeric_limits<std::uint64_t>::max() ||
+        rows.size() > cap || front.size() > cap - rows.size() ||
         front.size() > std::numeric_limits<std::size_t>::max() - rows.size())
         throw Code::ResourceExceeded;
     ++key.trial;
@@ -82,7 +82,7 @@ StepPrediction predict(const TransientModel& m, const AdvanceInput& x, const Adv
             work.charge();
             const Rational here = exact(position[k]);
             const Rational u = grid::read(speed[k]).first;
-            const Rational v = prescribed ? exact(x.wind[k]) : u;
+            const Rational v = prescribed && !wake.prescribed_sheet() ? exact(x.wind[k]) : u;
             Rational value;
             if (prior)
                 value = here + (here - exact((*prior)[k]) + 2 * h * v) / 3;
@@ -94,9 +94,10 @@ StepPrediction predict(const TransientModel& m, const AdvanceInput& x, const Adv
         out.positions.push_back({id, next});
     };
     for (const auto& row : rows)
-        point(row.id, row.position, row.velocity, &row.parent);
+        point(row.id, row.position, row.velocity,
+              row.stencil == flow::Stencil::Initial ? nullptr : &row.parent);
     for (const auto& node : front)
-        point({node.id.point, wake.epoch()}, node.position, node.velocity, nullptr);
+        point({node.id.point, wake.material_epoch()}, node.position, node.velocity, nullptr);
     work.charge();
     return out;
 }

@@ -68,7 +68,7 @@ numeric::Result<TransportVector> material_birth_rate(const WakeGrowth& parent, P
     for (std::size_t i = 0; i < edges.size(); ++i) {
         p1::check(stop);
         const auto& te = edges[i];
-        require(te.wake_source.id == trace[i].trailing && parent.epoch() == trace[i].epoch,
+        require(te.wake_source.id == trace[i].trailing && parent.material_epoch() == trace[i].epoch,
                 Code::StaleGeneration);
         const auto a = static_cast<std::size_t>(te.owners[0]);
         const auto b = static_cast<std::size_t>(te.owners[1]);

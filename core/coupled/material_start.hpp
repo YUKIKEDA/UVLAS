@@ -10,6 +10,9 @@ struct FrozenBand {
     numeric::WordPair strength;
 };
 struct MaterialStart {
+    // Qualified physical state at t=0. Its old material rows and bound
+    // rate are ready for predict_transient and advance_transient.
+    TransientParent::Owner parent;
     InheritedFlow inherited;
     // The static parent has age rows, not a BDF history. Label its
     // material points oldest first (tail = 0, detached TE = intervals).

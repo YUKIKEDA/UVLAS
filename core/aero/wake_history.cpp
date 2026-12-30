@@ -17,6 +17,9 @@ using numeric::WordPair;
 using Bytes = std::span<const unsigned char>;
 using Hash = std::array<unsigned char, 32>;
 constexpr U magic = 0x0131454b41575655ULL;
+// Preserve the original wire format for empty starts. A prescribed
+// initial sheet also owns its row offset and transport velocity.
+constexpr U sheet_magic = 0x0231454b41575655ULL;
 constexpr auto incompatible = Code::CheckpointIncompatible;
 constexpr auto stale = Code::StaleGeneration;
 constexpr auto corrupt = Code::CheckpointCorrupt;
@@ -220,7 +223,7 @@ std::vector<BoundStrength> columns(Reader& in, const Topology& top, bool present
 struct WakeHistoryCodec {
     static void encode(Writer& out, const WakeGrowth& s, numeric::Generation generation) {
         const auto& model = s.model_;
-        out.word(magic);
+        out.word(s.sheet_ ? sheet_magic : magic);
         out.word(generation.value);
         out.word(model.id.value);
         out.word(model.input_revision);
@@ -229,6 +232,10 @@ struct WakeHistoryCodec {
         out.pair(model.step);
         out.pair(model.radius);
         out.point(s.wind_);
+        if (s.sheet_) {
+            out.word(s.sheet_->intervals);
+            out.point(s.sheet_->velocity);
+        }
         columns(out, s.gamma_);
         columns(out, s.prior_);
         out.word(s.bands_.size());
@@ -268,7 +275,8 @@ struct WakeHistoryCodec {
         Reader in{bytes, stop};
         const auto& model = key.model;
         const auto epoch = key.epoch.value;
-        check(in.word() == magic, incompatible);
+        const auto version = in.word();
+        check(version == magic || version == sheet_magic, incompatible);
         check(in.word() == key.generation.value && in.word() == model.id.value &&
                   in.word() == model.input_revision && in.word() == epoch,
               stale);
@@ -276,14 +284,21 @@ struct WakeHistoryCodec {
                   same(in.pair(), model.radius),
               incompatible);
         const auto wind = in.point();
+        std::optional<PrescribedSheet> sheet;
+        if (version == sheet_magic) {
+            check(model.transport == Transport::Prescribed, incompatible);
+            sheet = PrescribedSheet{in.word(), in.point()};
+            check(sheet->intervals > 0);
+        }
+        const auto released = p1::checked_add(epoch, sheet ? sheet->intervals : 0);
         const auto& top = bound->topology();
         auto gamma = columns(in, top, true);
         auto prior = columns(in, top, epoch != 0);
         const U n = top.attached().size(), m = top.trailing().size();
         check(n && m, incompatible);
-        const auto count = p1::checked_product(epoch, n);
+        const auto count = p1::checked_product(released, n);
         check(count <= limits.material_points, limit);
-        const auto strips = p1::checked_product(epoch, m);
+        const auto strips = p1::checked_product(released, m);
         in.count(p1::checked_add(strips, m), 32);
         std::vector<BandValue> bands;
         bands.reserve(strips);
@@ -296,7 +311,9 @@ struct WakeHistoryCodec {
             auto mu = in.pair();
             if (i >= strips)
                 continue; // signed current columns are regenerated below
-            if (i / m == epoch - 1) {
+            if (sheet && i / m && i / m <= sheet->intervals)
+                check(same(bands[i % m].mu, mu));
+            if (epoch && i / m == released - 1) {
                 auto x = old.at(edge.bound_face);
                 if (edge.transfer < 0)
                     x = {-x.hi, -x.lo};
@@ -319,15 +336,19 @@ struct WakeHistoryCodec {
             (void)in.word(); // snapshot-local vertex is regenerated and checked
             proposal.push_back({id, in.point()});
             const auto parent = in.point();
-            if (i / n + 1 == epoch) {
+            if (!epoch) {
+                check(in.word() == static_cast<U>(Stencil::Initial));
+            } else if (i / n + 1 == released) {
                 check(in.word() == static_cast<U>(Stencil::Birth));
                 front.push_back({{id.point}, parent, {}});
             } else {
-                check(in.word() == static_cast<U>(Stencil::Bdf2));
+                const bool restart = sheet && epoch == 1;
+                check(in.word() == static_cast<U>(restart ? Stencil::Trapezoid : Stencil::Bdf2));
                 TransportRow row{};
                 row.id = id;
                 row.position = parent;
-                row.parent = in.point();
+                if (!restart)
+                    row.parent = in.point();
                 previous.push_back(row);
             }
         }
@@ -341,7 +362,7 @@ struct WakeHistoryCodec {
         auto rebuilt =
             WakeGrowth::evaluate(epoch ? &history : nullptr, model,
                                  {bound, gamma, wind, key.epoch, model.id, model.input_revision},
-                                 proposal, limits, stop);
+                                 proposal, limits, stop, sheet);
         if (!rebuilt) {
             const auto code = rebuilt.error().code;
             throw code == limit || code == Code::Cancelled || code == Code::Unsupported ? code

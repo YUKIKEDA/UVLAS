@@ -12,6 +12,50 @@ WakeBytes save_block(const WakeGrowth& w) {
     REQUIRE(result);
     return std::move(*result);
 }
+TEST_CASE("Inherited signed strengths stay attached to their material rows",
+          "[aero][IO4-06][UW-D03][J1-D03]") {
+    Frame a(0, true), b(1, true);
+    const auto empty = value(WakeGrowth::start(model(), a.input(), budget));
+    std::vector<MaterialPosition> old;
+    for (const auto& n : empty->front()) {
+        auto point = n.position;
+        point[0].hi += 1;
+        old.push_back({{n.id.point, {0}}, point});
+    }
+    const PrescribedSheet sheet{1, xyz(1, 0, 0)};
+    REQUIRE_FALSE(
+        WakeGrowth::start_prescribed(model(Transport::Free), a.input(), sheet, old, budget));
+    REQUIRE_FALSE(
+        WakeGrowth::start_prescribed(model(), a.input(), {0, sheet.velocity}, old, budget));
+    old.front().id.epoch.value = 1;
+    REQUIRE_FALSE(WakeGrowth::start_prescribed(model(), a.input(), sheet, old, budget));
+    old.front().id.epoch.value = 0;
+    auto seed = value(WakeGrowth::start_prescribed(model(), a.input(), sheet, old, budget));
+    auto restored =
+        value(restore_wake_history({model(), {0}, {42}}, a.bound, save_block(*seed), history_cap));
+    auto proposal1 = old;
+    for (auto& node : proposal1)
+        node.position[0].hi += 1;
+    for (auto node : old) {
+        node.id.epoch.value = 1;
+        proposal1.push_back(node);
+    }
+    auto first = value(restored->trial(b.input(), proposal1, budget));
+    REQUIRE(first->transport_converged());
+    REQUIRE(first->bands().size() == 12);
+    for (Ord i = 0; i < 12; ++i) {
+        const auto& band = first->bands()[i];
+        const auto edge = i % 4;
+        const auto wing = edge / 2;
+        REQUIRE(band.epoch.value == i / 4);
+        REQUIRE(band.mu.hi == (wing ? -1. : 1.) * strength(i / 4 == 2 ? 1 : 0, wing, edge % 2));
+    }
+    auto bytes = save_block(*first);
+    REQUIRE(save_block(*value(
+                restore_wake_history({model(), {1}, {42}}, b.bound, bytes, history_cap))) == bytes);
+    proposal1[0].position[0].hi += .125;
+    REQUIRE_FALSE(value(restored->trial(b.input(), proposal1, budget))->transport_converged());
+}
 TEST_CASE("Restored wake continues the birth and BDF2 stencils without its original owner",
           "[aero][IO4-06][UW-D03][UW-D04][J1-D08]") {
     Frame a(0, true), b(1, true), c(2, true);
