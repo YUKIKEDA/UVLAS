@@ -19,6 +19,29 @@ struct Equilibrium {
     TransientPoint point;
     std::shared_ptr<const Factorization> factor;
 };
+double search_residual(const structure::Rational& center, const structure::Rational& radius,
+                       double scale, double linear_fraction) {
+    using Q = structure::Rational;
+    using numeric::Code;
+    using numeric::Failure;
+    const Q bound = abs(center);
+    double value = bound.convert_to<double>();
+    if (!std::isfinite(value))
+        throw Code::PrecisionUnresolved;
+    if (Q(value) < bound)
+        value = std::nextafter(value, std::numeric_limits<double>::infinity());
+    if (!std::isfinite(value))
+        throw Code::PrecisionUnresolved;
+    const Q budget = Q(scale) * Q(linear_fraction) / 2;
+    if (radius > budget)
+        throw Failure(Code::PrecisionUnresolved, "j1.dynamic.width");
+    // Match the stopping comparison in gmres, including its division rounding.
+    // Far from convergence a large RHS can lose more than the absolute
+    // tolerance in conversion alone. Never use it as a converged residual.
+    if (value / scale <= linear_fraction / 2 && radius + abs(Q(value) - bound) > budget)
+        throw Failure(Code::PrecisionUnresolved, "j1.dynamic.width");
+    return center < 0 ? -value : value;
+}
 } // namespace step_detail
 namespace {
 using namespace structure;
@@ -273,18 +296,8 @@ struct Linear final : numeric::KrylovOperator {
                     v -= d.residual.at(i);
                     radius += d.width.at(i);
                 }
-                // Do not inject enclosure widths into the Arnoldi basis.
-                // Reserve half of each linear tolerance for propagation and conversion.
-                const Q bound = abs(v);
-                double value = bound.convert_to<double>();
-                if (!std::isfinite(value))
-                    throw Code::PrecisionUnresolved;
-                if (Q(value) < bound)
-                    value = std::nextafter(value, std::numeric_limits<double>::infinity());
-                if (2 * (radius + abs(Q(value) - bound)) >
-                    Q(base.scales[i]) * Q(p.c.linear_fraction))
-                    throw Failure(Code::PrecisionUnresolved, "j1.dynamic.width");
-                z.push_back(v < 0 ? -value : value);
+                z.push_back(
+                    step_detail::search_residual(v, radius, base.scales[i], p.c.linear_fraction));
             }
             return z;
         });
