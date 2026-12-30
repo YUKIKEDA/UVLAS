@@ -19,6 +19,9 @@ using uvlas::numeric::Code;
 TEST_CASE("Clamped plate input owns the quantity evidence", "[CS-03]") {
     STATIC_REQUIRE(!std::is_copy_constructible_v<StaticPlate>);
     STATIC_REQUIRE(std::is_nothrow_move_constructible_v<StaticPlate>);
+    STATIC_REQUIRE(!std::is_aggregate_v<PrescribedInput>);
+    STATIC_REQUIRE(!std::is_copy_constructible_v<PrescribedInput>);
+    STATIC_REQUIRE(std::is_nothrow_move_constructible_v<PrescribedInput>);
 }
 #if (defined(_GLIBCXX_RELEASE) && _GLIBCXX_RELEASE == 14 &&                                        \
      (__GLIBCXX__ == 20240801 || __GLIBCXX__ == 20240908) && _GLIBCXX_USE_CXX11_ABI == 1 &&        \
@@ -634,22 +637,22 @@ TEST_CASE("Prescribed transient input checks time partition and branch before th
     auto source = prescribed_case("solve-start");
     if (!source)
         FAIL(source.error().operation.data() << " code " << static_cast<int>(source.error().code));
-    REQUIRE(source->interval.step == Rational(1, 4));
-    REQUIRE(source->interval.end == 1);
-    REQUIRE(source->perturbation.fields.size() == 1);
-    REQUIRE_FALSE(source->interval.physical);
+    REQUIRE(source->interval().step == Rational(1, 4));
+    REQUIRE(source->interval().end == 1);
+    REQUIRE(source->perturbation().fields.size() == 1);
+    REQUIRE_FALSE(source->interval().physical);
     const auto physical = prescribed_case("solve-start-physical");
     if (!physical)
         FAIL(physical.error().operation.data()
              << " code " << static_cast<int>(physical.error().code));
-    REQUIRE(physical->interval.physical);
-    const auto& changes = physical->perturbation;
+    REQUIRE(physical->interval().physical);
+    const auto& changes = physical->perturbation();
     REQUIRE(changes.points.size() == 2);
     REQUIRE(changes.points[0].value[2] == Rational(1, 100));
     REQUIRE(changes.points[1].value[2] == Rational(1, 50));
     REQUIRE(changes.fields.size() == 1);
     const auto& field = changes.fields[0].field;
-    REQUIRE(field.displacement != source->perturbation.fields[0].field.displacement);
+    REQUIRE(field.displacement != source->perturbation().fields[0].field.displacement);
     REQUIRE(field.velocity.size() == field.displacement.size());
     for (std::size_t i = 0; i < field.velocity.size(); ++i)
         for (unsigned k = 0; k < 3; ++k)
@@ -660,7 +663,7 @@ TEST_CASE("Case equilibrium feeds a prescribed two-strip J1 initial frame",
     auto source = prescribed_case("solve-start");
     if (!source)
         FAIL(source.error().operation.data() << " code " << static_cast<int>(source.error().code));
-    const auto& plate = source->equilibrium.plate();
+    const auto& plate = source->equilibrium().plate();
     const uvlas::coupled::transfer::Key key{3, 4, plate.input().data().shell, 5, 6};
     auto cfg = run_limits();
     const auto& steady = cfg.solver.tangent.value;
@@ -691,8 +694,8 @@ TEST_CASE("Case equilibrium feeds a prescribed two-strip J1 initial frame",
     if (!result)
         FAIL(result.error().operation.data() << " code " << static_cast<int>(result.error().code));
     const auto& frame = result->initial;
-    REQUIRE(frame.plate.auxiliary.time == -source->interval.step);
-    REQUIRE(frame.inherited.conditions.step == source->interval.step);
+    REQUIRE(frame.plate.auxiliary.time == -source->interval().step);
+    REQUIRE(frame.inherited.conditions.step == source->interval().step);
     REQUIRE(result->execution.spent.iterations == result->steady.execution.spent.iterations);
     REQUIRE(result->execution.spent.nanoseconds > result->steady.execution.spent.nanoseconds);
     const auto& wing = result->steady.equilibrium.solution.wing;

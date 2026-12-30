@@ -68,9 +68,9 @@ numeric::Result<StaticRun> run_static_plate(const StaticInput& input, coupled::t
 numeric::Result<PrescribedStart> start_prescribed_plate(
     const PrescribedInput& source, coupled::transfer::Key key, const StaticRunLimits& limits,
     const coupled::j1::InitialLimits& initial_limits, const std::stop_token& stop) noexcept {
-    const auto& input = source.equilibrium;
-    const auto& perturbation = source.perturbation;
-    const auto& age_step = source.interval.step;
+    const auto& input = source.equilibrium();
+    const auto& perturbation = source.perturbation();
+    const auto& age_step = source.interval().step;
     return execute<PrescribedStart>(input, limits, stop, [&](auto& execution) {
         if (limits.wake_intervals == 0 || age_step <= 0)
             throw Failure(Code::InvalidInput, "initial.age");

@@ -4,6 +4,7 @@
 #include "io/static_numerics.hpp"
 
 #include <chrono>
+#include <utility>
 
 namespace uvlas::io {
 struct StaticInputLimits {
@@ -53,10 +54,34 @@ prepare_static_input(std::span<const std::byte> case_bytes, std::span<const std:
                      const StaticInputLimits&, const std::stop_token& stop = {}) noexcept;
 // A transient Case owns its equilibrium inputs and SI-converted initial fields.
 // This adapter admits only the first fixed interval, without a restart.
-struct PrescribedInput {
-    StaticInput equilibrium;
-    InitialInterval interval;
-    InitialShellInput perturbation;
+class PrescribedInput final {
+    StaticInput equilibrium_;
+    InitialInterval interval_;
+    InitialShellInput perturbation_;
+    PrescribedInput(StaticInput&& equilibrium, InitialInterval&& interval,
+                    InitialShellInput&& perturbation) noexcept
+        : equilibrium_(std::move(equilibrium)),
+          interval_(std::move(interval)),
+          perturbation_(std::move(perturbation)) {}
+    friend numeric::Result<PrescribedInput>
+    prepare_prescribed_input(std::span<const std::byte>, std::span<const std::byte>,
+                             const StaticInputLimits&, const std::stop_token&) noexcept;
+
+public:
+    PrescribedInput(PrescribedInput&&) noexcept = default;
+    PrescribedInput& operator=(PrescribedInput&&) noexcept = default;
+    const StaticInput& equilibrium() const& noexcept {
+        return equilibrium_;
+    }
+    const InitialInterval& interval() const& noexcept {
+        return interval_;
+    }
+    const InitialShellInput& perturbation() const& noexcept {
+        return perturbation_;
+    }
+    const StaticInput& equilibrium() const&& = delete;
+    const InitialInterval& interval() const&& = delete;
+    const InitialShellInput& perturbation() const&& = delete;
 };
 [[nodiscard]] numeric::Result<PrescribedInput>
 prepare_prescribed_input(std::span<const std::byte> case_bytes, std::span<const std::byte> si_bytes,
