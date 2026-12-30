@@ -659,7 +659,7 @@ TEST_CASE("Prescribed transient input checks time partition and branch before th
         for (unsigned k = 0; k < 3; ++k)
             REQUIRE(field.velocity[i][k] == 2 * field.displacement[i][k]);
 }
-j1::InitialLimits observation_start_limits(const StaticRunLimits& cfg) {
+j1::InitialLimits prescribed_limits(const StaticRunLimits& cfg) {
     const auto& steady = cfg.solver.tangent.value;
     auto exact = trace;
     exact.integer_bits = 131072;
@@ -688,7 +688,7 @@ TEST_CASE("Transient observations sample the accepted physical time and recovere
     const auto& plate = source->equilibrium().plate();
     auto cfg = run_limits();
     cfg.wake_intervals = 2;
-    const auto initial = observation_start_limits(cfg);
+    const auto initial = prescribed_limits(cfg);
     const auto result =
         start_prescribed_plate(*source, {3, 4, plate.input().data().shell, 5, 6}, cfg, initial);
     if (!result)
@@ -747,6 +747,109 @@ TEST_CASE("Transient observations sample the accepted physical time and recovere
     REQUIRE_FALSE(stopped);
     REQUIRE(stopped.error().code == Code::Cancelled);
 }
+TEST_CASE("Loaded interval advances the inherited sheet under nonzero incidence",
+          "[.loaded-interval][CS-02][UW-D03][J1-D03]") {
+    auto cfg = run_limits();
+    cfg.wake_intervals = 2;
+    const auto initial = prescribed_limits(cfg);
+    j1::AdvanceLimits controls{{initial.transient, {1ULL << 26, 90, 100}, 1e-12, .25, 8, 10},
+                               4096,
+                               initial.work,
+                               Rational(1, 1000)};
+
+    // The auxiliary history contains the exact constrained mass solve.
+    // Keep its integer width through the first dynamic residual. The
+    // projection grid stays at 256 bits, independent of the input cap.
+    controls.solve.endpoint.projection = initial.work;
+    controls.solve.endpoint.projection->bytes = 24ULL << 30;
+    controls.solve.endpoint.plate.integration.bytes = 24ULL << 30;
+    // Split half of the linear residual allowance between the residual
+    // and the Jacobian action, reserving space for scalar conversion.
+    const Rational allowance =
+        Rational(controls.solve.force_tolerance) * Rational(controls.solve.linear_fraction) / 8;
+    controls.solve.endpoint.value.reduced = allowance;
+    controls.solve.endpoint.derivative.reduced = allowance;
+    const auto source = prescribed_case("solve-start");
+    REQUIRE(source);
+    const auto& plate = source->equilibrium().plate();
+    const uvlas::coupled::transfer::Key key{3, 4, plate.input().data().shell, 5, 6};
+    const auto run = run_prescribed_plate(*source, key, cfg, initial, controls);
+    if (!run)
+        FAIL(run.error().operation.data() << " code " << static_cast<int>(run.error().code));
+    const auto& end = run->last.recovered.candidate;
+    REQUIRE(end->current().time == 1);
+    REQUIRE(end->wake()->epoch().value == 4);
+    REQUIRE(end->wake()->material_epoch().value == 6);
+    REQUIRE(end->wake()->rows().size() == 18);
+    REQUIRE(end->current().position != run->start.initial.parent->current().position);
+    REQUIRE(end->current().velocity != run->start.initial.parent->current().velocity);
+    REQUIRE(run->execution.spent.iterations > run->start.execution.spent.iterations);
+}
+struct AcceptedFrames final : PrescribedRecorder {
+    std::array<std::size_t, 5> rows{};
+    unsigned count{};
+    std::uint64_t elapsed{};
+    uvlas::numeric::Result<void> begin(const j1::TransientModel&,
+                                       const PrescribedStart& start) noexcept override {
+        rows[0] = start.initial.parent->wake()->rows().size();
+        elapsed = start.execution.spent.nanoseconds;
+        count = 1;
+        return {};
+    }
+    uvlas::numeric::Result<void>
+    accept(const j1::TransientModel&, const j1::AcceptedStep& step,
+           const uvlas::numeric::ExecutionRecord& execution) noexcept override {
+        if (count >= rows.size() || step.recovered.candidate->wake()->epoch().value != count ||
+            step.step.endpoint.parent->wake()->epoch().value != count - 1 ||
+            execution.spent.nanoseconds <= elapsed)
+            return std::unexpected(uvlas::numeric::Failure(Code::StaleGeneration, "test.sequence"));
+        elapsed = execution.spent.nanoseconds;
+        rows[count++] = step.recovered.candidate->wake()->rows().size();
+        return {};
+    }
+};
+TEST_CASE("Full interval retains all material rows and honors both Case limits",
+          "[CS-02][J1-D03][UW-D03][IO4-05]") {
+    auto cfg = run_limits();
+    cfg.wake_intervals = 2;
+    const auto initial = prescribed_limits(cfg);
+    const j1::AdvanceLimits controls{{initial.transient, {1ULL << 26, 90, 100}, 1e-12, .25, 8, 10},
+                                     4096,
+                                     initial.work,
+                                     Rational(1, 1000)};
+    for (auto name : {"solve-start-steps", "solve-start-rows", "solve-start-zero"}) {
+        CAPTURE(name);
+        const auto source = prescribed_case(name);
+        REQUIRE(source);
+        const auto& plate = source->equilibrium().plate();
+        const uvlas::coupled::transfer::Key key{3, 4, plate.input().data().shell, 5, 6};
+        AcceptedFrames frames;
+        const auto run = run_prescribed_plate(*source, key, cfg, initial, controls, {}, &frames);
+        if (std::string_view(name) != "solve-start-zero") {
+            REQUIRE(frames.count == 0);
+            REQUIRE_FALSE(run);
+            REQUIRE(run.error().code == Code::ResourceExceeded);
+            REQUIRE(std::string_view(run.error().operation.data()) ==
+                    (std::string_view(name) == "solve-start-steps" ? "interval.steps"
+                                                                   : "interval.wake_rows"));
+            continue;
+        }
+        if (!run)
+            FAIL(run.error().operation.data() << " code " << static_cast<int>(run.error().code));
+        const auto& end = run->last.recovered.candidate;
+        REQUIRE(end->current().time == 1);
+        REQUIRE(frames.count == 5);
+        REQUIRE(frames.rows == (std::array<std::size_t, 5>{6, 9, 12, 15, 18}));
+        REQUIRE(end->earlier().time == Rational(3, 4));
+        REQUIRE(end->wake()->epoch().value == 4);
+        REQUIRE(end->wake()->material_epoch().value == 6);
+        REQUIRE(end->wake()->rows().size() == 18);
+        REQUIRE(end->current().position == run->start.initial.parent->current().position);
+        REQUIRE(end->current().velocity == run->start.initial.parent->current().velocity);
+        REQUIRE(run->execution.spent.nanoseconds > run->start.execution.spent.nanoseconds);
+        REQUIRE(run->execution.spent.iterations == run->start.execution.spent.iterations);
+    }
+}
 TEST_CASE("Case equilibrium feeds a prescribed two-strip J1 initial frame",
           "[CS-02][J1-D03][SH-D03][UW-D03]") {
     auto source = prescribed_case("solve-start");
@@ -755,7 +858,7 @@ TEST_CASE("Case equilibrium feeds a prescribed two-strip J1 initial frame",
     const auto& plate = source->equilibrium().plate();
     const uvlas::coupled::transfer::Key key{3, 4, plate.input().data().shell, 5, 6};
     auto cfg = run_limits();
-    const auto initial = observation_start_limits(cfg);
+    const auto initial = prescribed_limits(cfg);
     cfg.wake_intervals = 0;
     const auto missing = start_prescribed_plate(*source, key, cfg, initial);
     REQUIRE_FALSE(missing);

@@ -239,18 +239,18 @@ transient_action(const TransientModel& model, const TransientInput& x, const Tra
         auto flow_result = take(flow::linearize_unsteady(input, direction, limits.flow,
                                                          limits.tangent_residual_scale, stop));
         auto loads = take(plate_forces(motion, flow_result, limits.mapping.actions, stop));
-        auto f = assemble(chart, state.load, loads.value, limits.value, work);
-        auto df = assemble(chart, delta.load, loads.derivative, limits.derivative, work);
+        auto f = assemble(chart, state.load, loads.value, limits.value, work, 0, &bound);
+        auto df = assemble(chart, delta.load, loads.derivative, limits.derivative, work, 0, &bound);
         auto structure_result = take(plate_bdf2(
             model.plate, x.time, {state.position, state.velocity, {chart.data().id, f.total}},
             {delta.position, delta.velocity, {chart.data().id, df.total}},
             {parent.current(), parent.earlier()}, {}, limits.plate, stop, limits.projection));
         if (limits.projection) {
             f.width = assemble(chart, state.load, loads.value, limits.value, work,
-                               structure_result.internal_width)
+                               structure_result.internal_width, &bound)
                           .width;
             df.width = assemble(chart, delta.load, loads.derivative, limits.derivative, work,
-                                structure_result.derivative_width)
+                                structure_result.derivative_width, &bound)
                            .width;
         }
         const auto& endpoint = structure_result.value.endpoint;

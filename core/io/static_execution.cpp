@@ -1,5 +1,6 @@
 #include "io/static_execution.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <new>
@@ -65,13 +66,16 @@ numeric::Result<StaticRun> run_static_plate(const StaticInput& input, coupled::t
         return solve_plate(input, key, age_step, limits, execution, stop);
     });
 }
-numeric::Result<PrescribedStart> start_prescribed_plate(
-    const PrescribedInput& source, coupled::transfer::Key key, const StaticRunLimits& limits,
-    const coupled::j1::InitialLimits& initial_limits, const std::stop_token& stop) noexcept {
+namespace {
+template <class T, class Finish>
+numeric::Result<T> with_initial(const PrescribedInput& source, coupled::transfer::Key key,
+                                const StaticRunLimits& limits,
+                                const coupled::j1::InitialLimits& initial_limits,
+                                const std::stop_token& stop, Finish finish) noexcept {
     const auto& input = source.equilibrium();
     const auto& perturbation = source.perturbation();
     const auto& age_step = source.interval().step;
-    return execute<PrescribedStart>(input, limits, stop, [&](auto& execution) {
+    return execute<T>(input, limits, stop, [&](auto& execution) {
         if (limits.wake_intervals == 0 || age_step <= 0)
             throw Failure(Code::InvalidInput, "initial.age");
         const auto hi = age_step.convert_to<double>();
@@ -102,8 +106,89 @@ numeric::Result<PrescribedStart> start_prescribed_plate(
         auto initial = take(coupled::j1::initialize_material(
             model, steady.equilibrium, perturbation.fields, perturbation.points,
             {plate.seed().id, load}, {}, options.tangent.value, initial_limits, stop));
-        return PrescribedStart{std::move(steady), std::move(initial),
-                               take(execution.inspect(stop))};
+        return finish(
+            PrescribedStart{std::move(steady), std::move(initial), take(execution.inspect(stop))},
+            model, load, execution);
     });
+}
+} // namespace
+numeric::Result<PrescribedStart> start_prescribed_plate(
+    const PrescribedInput& source, coupled::transfer::Key key, const StaticRunLimits& limits,
+    const coupled::j1::InitialLimits& initial_limits, const std::stop_token& stop) noexcept {
+    return with_initial<PrescribedStart>(
+        source, key, limits, initial_limits, stop,
+        [](PrescribedStart start, const auto&, const auto&, auto&) { return start; });
+}
+numeric::Result<PrescribedRun> run_prescribed_plate(
+    const PrescribedInput& source, coupled::transfer::Key key, const StaticRunLimits& limits,
+    const coupled::j1::InitialLimits& initial_limits, const coupled::j1::AdvanceLimits& advance,
+    const std::stop_token& stop, PrescribedRecorder* recorder) noexcept try {
+    if (stop.stop_requested())
+        throw Failure(Code::Cancelled, "interval.start");
+    const auto& interval = source.interval();
+    const auto& input = source.equilibrium();
+    const auto capacity = input.plate().input().data().wake_capacity;
+    const Rational count = interval.end / interval.step;
+    if (count > interval.maximum_steps)
+        throw Failure(Code::ResourceExceeded, "interval.steps");
+    if (limits.wake_intervals > capacity || count > capacity - limits.wake_intervals)
+        throw Failure(Code::ResourceExceeded, "interval.wake_rows");
+    const auto steps = count.convert_to<std::uint64_t>();
+    return with_initial<PrescribedRun>(
+        source, key, limits, initial_limits, stop,
+        [&](PrescribedStart start, const auto& model, const auto& load, auto& clock) {
+            auto controls = advance;
+            auto& solve = controls.solve;
+            const auto& policy = input.numerics();
+            solve.iterations = std::min({solve.iterations, policy.maximum_iterations, 30U});
+            solve.line_trials = std::min({solve.line_trials, policy.maximum_line_searches, 12U});
+            Rational fraction = 1;
+            for (unsigned j = 1; j < solve.line_trials; ++j) {
+                fraction /= 2;
+                if (fraction < policy.minimum_step) {
+                    solve.line_trials = j;
+                    break;
+                }
+            }
+            const auto& a = start.steady.equilibrium.conditions;
+            coupled::j1::AdvanceInput x{
+                start.initial.parent, {input.plate().seed().id, load}, a.wind, a.origin};
+            if (recorder) {
+                auto status = recorder->begin(model, start);
+                if (!status)
+                    throw status.error();
+            }
+            std::optional<coupled::j1::AcceptedStep> last;
+            for (std::uint64_t n = 0; n < steps; ++n) {
+                auto next = coupled::j1::advance_transient(model, x, controls, stop, &clock);
+                if (!next) {
+                    auto failure = next.error();
+                    failure.accepted = numeric::AcceptedId{n};
+                    throw failure;
+                }
+                last.emplace(std::move(*next));
+                x.parent = last->recovered.candidate;
+                if (!x.parent || x.parent->current().time != interval.step * (n + 1) ||
+                    x.parent->wake()->epoch().value != n + 1 ||
+                    x.parent->wake()->material_epoch().value != limits.wake_intervals + n + 1)
+                    throw Failure(Code::StaleGeneration, "interval.epoch");
+                if (recorder) {
+                    auto status = recorder->accept(model, *last, take(clock.inspect(stop)));
+                    if (!status) {
+                        auto failure = status.error();
+                        failure.accepted = numeric::AcceptedId{n + 1};
+                        throw failure;
+                    }
+                }
+            }
+            return PrescribedRun{std::move(start), std::move(last.value()),
+                                 take(clock.inspect(stop))};
+        });
+} catch (const Failure& f) {
+    return std::unexpected(f);
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "interval.allocation"));
+} catch (...) {
+    return std::unexpected(Failure(Code::PrecisionUnresolved, "interval.arithmetic"));
 }
 } // namespace uvlas::io

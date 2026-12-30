@@ -141,7 +141,8 @@ Z elasticity(const Data& d, const Kernel& m, unsigned a, unsigned b, unsigned i,
     return value;
 }
 void assemble_cell(const Data& d, const Cell& cell, const std::vector<Field>& f,
-                   const std::vector<Kernel>& kernel, unsigned zero, PlateSystem& out, Work& work) {
+                   const std::vector<Kernel>& kernel, unsigned zero, PlateSystem& out,
+                   std::span<Z> tmp, Work& work) {
     // First Piola against each gradient monomial. The same contraction
     // yields 4W = (F^T F - I):S for the StVK energy.
     Z energy = 0;
@@ -165,8 +166,6 @@ void assemble_cell(const Data& d, const Cell& cell, const std::vector<Field>& f,
     // Contract A_(ai,bj) = delta_ab S_ij + lambda F_ai F_bj
     //     + mu F_aj F_bi + mu delta_ij (F F^T)_ab.
     // Share the inner contraction over all nonzero coefficients of a row.
-    storage<Z>(work, d.n, 1);
-    std::vector<Z> tmp(d.n);
     for (unsigned a = 0; a < 3; ++a)
         for (unsigned b = a; b < 3; ++b)
             for (const auto& row : cell) {
@@ -237,19 +236,29 @@ numeric::Result<PlateSystem> PlateStiffness::assemble(PgChartInput q, PgTraceLim
             throw Code::InvalidInput;
         const auto zero = static_cast<unsigned>(it - d.pairs.begin());
         unsigned splits = d.determinant_splits;
+        // The polynomial index sets are global. Only the force, energy
+        // and tangent in out survive a cell; workspace never escapes.
+        storage<Field>(work, d.powers.size(), 9);
+        storage<Products>(work, d.pairs.size(), 45);
+        storage<Kernel>(work, d.pairs.size(), 63);
+        storage<Z>(work, d.n, 1);
+        std::vector<Field> f(d.powers.size());
+        std::vector<Products> ff(d.pairs.size());
+        std::vector<Kernel> k(d.pairs.size());
+        std::vector<Z> tmp(d.n);
         for (const auto& cell : d.cells) {
-            storage<Field>(work, d.powers.size(), 9);
-            storage<Products>(work, d.pairs.size(), 45);
-            storage<Kernel>(work, d.pairs.size(), 63);
-            std::vector<Field> f(d.powers.size());
+            // A cell can omit powers present in its predecessor. Products
+            // and kernel moments also accumulate from zero on each cell.
+            work.charge(d.powers.size() + 2 * d.pairs.size());
+            std::ranges::fill(f, Field{});
+            std::ranges::fill(ff, Products{});
+            std::ranges::fill(k, Kernel{});
             const auto maximum = deformation(d, cell, state, f, work);
             state.maximum = std::max(state.maximum, maximum);
-            std::vector<Products> ff(d.pairs.size());
             products(d, f, ff, work);
             orientation(d, f, ff, state.delta, maximum, splits, work);
-            std::vector<Kernel> k(d.pairs.size());
             kernels(d, ff, zero, k, work);
-            assemble_cell(d, cell, f, k, zero, out, work);
+            assemble_cell(d, cell, f, k, zero, out, tmp, work);
         }
         for (const auto& x : out.force)
             inspect(x, work);
