@@ -1,0 +1,136 @@
+#include "io/flutter_track.hpp"
+
+#include "io/external_detail.hpp"
+#include "structure/pg_chart_detail.hpp"
+
+#include <algorithm>
+#include <utility>
+
+namespace uvlas::io {
+using numeric::Code;
+using numeric::Failure;
+numeric::Result<void> FlutterTrack::append(const FlutterSearch& search, const FlutterTrial& trial,
+                                           const CaseHistory& point, numeric::EigenStamp stamp,
+                                           std::size_t count, const Check& check,
+                                           const std::stop_token& stop) noexcept try {
+    if (const auto clock = point.execution(stop); !clock)
+        return std::unexpected(clock.error());
+    if (!count || !check || !point.anchor())
+        throw Code::InvalidInput;
+    const auto& data = point.input().plate().input().data();
+    const auto key = point.endpoint_key();
+    if (trial.source != search.source.digest || trial.requirements != search.requirements.digest ||
+        data.source.digest != trial.source || data.requirements.digest != trial.requirements ||
+        trial.step != search.step || point.model().plate.step != trial.step ||
+        trial.branch != data.branch || trial.speed != data.speed ||
+        std::ranges::find(search.covered_branches, trial.branch) == search.covered_branches.end() ||
+        !trial.attempt || trial.attempt != key.generation || stamp.generation != key.generation ||
+        stamp.model != key.model || stamp.trial != key.trial ||
+        bool(point.anchor()->tangent()) != trial.from.has_value() ||
+        (!points_.empty() && (trial.attempt <= points_.back().trial.attempt ||
+                              trial.source != points_.back().trial.source ||
+                              trial.requirements != points_.back().trial.requirements)))
+        throw Code::StaleGeneration;
+    if (points_.size() >= search.maximum_points || points_.size() >= cap_.rows ||
+        count > matching_.roots)
+        throw Code::ResourceExceeded;
+    if (std::ranges::none_of(search.intervals, [&](const auto& range) {
+            return range.lower <= trial.speed && trial.speed <= range.upper;
+        }))
+        throw Code::StaleGeneration;
+    const TrackedSpectrum* parent = nullptr;
+    if (trial.from) {
+        for (auto it = points_.rbegin(); it != points_.rend(); ++it) {
+            if (stop.stop_requested())
+                throw Code::Cancelled;
+            if (it->trial.branch == trial.branch) {
+                parent = &*it;
+                break;
+            }
+        }
+        if (!parent || parent->trial.attempt != trial.parent ||
+            parent->trial.speed != *trial.from || *trial.from >= trial.speed)
+            throw Code::StaleGeneration;
+        if (parent->roots.size() != count)
+            throw Code::EigenCoverageUnresolved;
+    } else if (trial.parent)
+        throw Code::StaleGeneration;
+    // Retained payload is distinct from each short-lived chart and eigensolver
+    // workspace. Admit every vector before invoking the expensive checker.
+    using namespace structure::chart_detail;
+    using namespace schema_detail;
+    const auto root = ExternalAccess::root(point.input().catalog());
+    const auto bytes = integer(field(field(root, "resources"), "maximum_memory_bytes"));
+    if (bytes <= 0 || retained_ > static_cast<std::uint64_t>(bytes))
+        throw Code::ResourceExceeded;
+    auto cap = cap_;
+    cap.bytes = std::min(cap.bytes, static_cast<std::uint64_t>(bytes));
+    Work work{cap, stop};
+    work.bytes = retained_;
+    work.check(trial.speed);
+    work.check(trial.step);
+    if (trial.from)
+        work.check(*trial.from);
+    storage<TrackedSpectrum>(work, 1, 3);
+    storage<numeric::CheckedRates>(work, count, 4);
+    storage<FlutterMode>(work, count, 2);
+    storage<numeric::RootGroup>(work, count);
+    storage<std::array<std::size_t, 2>>(work, count);
+    const auto columns = point.model().plate.trial.chart.equations().data().columns;
+    for (std::size_t i = 0; i < count; ++i) {
+        storage<numeric::Multiplier>(work, point.order());
+        storage<double>(work, point.order());
+        for (unsigned j = 0; j < 4; ++j)
+            storage<structure::PgTriple>(work, columns, 3);
+    }
+    TrackedSpectrum next{trial, {}, {}, {}};
+    next.roots.reserve(count);
+    next.modes.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        work.charge();
+        auto value = check(i);
+        if (!value)
+            return std::unexpected(value.error());
+        if (value->pair.requested.residual.scope != trial.branch ||
+            value->pair.requested.normalization.scope != trial.branch ||
+            (value->pair.requested.backward &&
+             value->pair.requested.backward->scope != trial.branch))
+            throw Code::StaleGeneration;
+        if (value->pair.diagonal.size() != point.order())
+            throw Code::InvalidInput;
+        if (const auto& rates = value->rates.principal) {
+            work.check(rates->growth.lower);
+            work.check(rates->growth.upper);
+            work.check(rates->angular_frequency.lower);
+            work.check(rates->angular_frequency.upper);
+        }
+        auto mode = FlutterMode::prepare(point, value->pair, stamp, cap, stop);
+        if (!mode)
+            return std::unexpected(mode.error());
+        next.modes.push_back(std::move(*mode));
+        next.roots.push_back(std::move(*value));
+    }
+    if (parent) {
+        auto groups = FlutterMode::match(parent->modes, next.modes, search, matching_,
+                                         cap.integer_bits, stop);
+        if (!groups)
+            return std::unexpected(groups.error());
+        next.from_parent = std::move(*groups);
+    }
+    if (const auto clock = point.execution(stop); !clock)
+        return std::unexpected(clock.error());
+    points_.push_back(std::move(next));
+    retained_ = work.bytes;
+    return {};
+} catch (const Failure& failure) {
+    return std::unexpected(failure);
+} catch (Code code) {
+    return std::unexpected(Failure(code, "flutter.track"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "flutter.track"));
+} catch (const std::length_error&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "flutter.track"));
+} catch (...) {
+    return std::unexpected(Failure(Code::PrecisionUnresolved, "flutter.track"));
+}
+} // namespace uvlas::io

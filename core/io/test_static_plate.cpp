@@ -8,6 +8,7 @@
 #include "io/flutter_extraction.hpp"
 #include "io/flutter_mode.hpp"
 #include "io/flutter_search.hpp"
+#include "io/flutter_track.hpp"
 #include "io/prepare_static_plate.hpp"
 #include "io/prescribed_checkpoint.hpp"
 #include "io/static_execution.hpp"
@@ -723,9 +724,10 @@ TEST_CASE("Flutter visits predicted and corrected points in speed and coverage o
         ExecutionBudget::Clock::time_point origin;
         bool fail{};
         Result<void> visit(const FlutterSearch& search, const FlutterBranch& branch,
-                           const FlutterInterval& interval, const Rational& speed,
+                           const FlutterInterval& interval, const FlutterTrial& trial,
                            CaseHistory::Owner owner,
                            const std::stop_token& stop) noexcept override {
+            const auto& speed = trial.speed;
             if (fail)
                 return std::unexpected(Failure(Code::RankUnresolved, "test.visit"));
             const auto& input = owner->input();
@@ -773,6 +775,14 @@ TEST_CASE("Flutter visits predicted and corrected points in speed and coverage o
         REQUIRE_FALSE(failed);
         REQUIRE(failed.error().code == Code::Cancelled);
         REQUIRE(visitor.seen == 0);
+        const auto directory = std::filesystem::path(UVLAS_PLATE_INPUTS);
+        auto checked = app::load_case(directory / "solve-flutter-visit-global-free-zero.json");
+        REQUIRE(checked);
+        auto tracked =
+            app::track_flutter(*checked, directory / "solve-flutter-visit-global-free-zero.si");
+        REQUIRE_FALSE(tracked);
+        REQUIRE(tracked.error().code == Code::ResourceExceeded);
+        REQUIRE(std::string_view(tracked.error().operation.data()) == "flutter.maximum_points");
     }
     SECTION("first visitor failure survives") {
         visitor.fail = true;
@@ -795,9 +805,10 @@ TEST_CASE("Flutter visits the upper endpoint only after two corrections on the s
     struct Single final : uvlas::app::FlutterVisitor {
         std::size_t seen{};
         uvlas::numeric::Result<void> visit(const FlutterSearch&, const FlutterBranch& branch,
-                                           const FlutterInterval& interval, const Rational& speed,
-                                           CaseHistory::Owner point,
+                                           const FlutterInterval& interval,
+                                           const FlutterTrial& trial, CaseHistory::Owner point,
                                            const std::stop_token&) noexcept override {
+            const auto& speed = trial.speed;
             const auto anchor = point->anchor();
             if (!anchor || branch.id != 1 || interval.lower != 6 || interval.upper != 8 ||
                 speed != 6 + seen || anchor->speed() != speed ||
@@ -1071,6 +1082,7 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
     const auto controls = history_controls(cfg);
     FlutterProgress progress;
     CaseHistory::Parent parent;
+    FlutterTrack track{trace, {2, 100000}};
     auto modes = [&](std::uint64_t speed) {
         auto input = flutter_point(label, 1, speed, progress);
         REQUIRE(input);
@@ -1094,6 +1106,10 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
         const auto& free = chart.data().free_columns;
         const auto& eq = chart.equations().data();
         std::vector<FlutterMode> result;
+        std::vector<num::CheckedRates> checks;
+        pair.requested.residual.scope = pair.requested.normalization.scope = 1;
+        pair.diagonal.assign((*point)->order(), 1.);
+        pair.eigenvalue.real.hi = 1.;
         for (unsigned i = 0; i < 2; ++i) {
             const unsigned axis = speed == 6 ? i : 1 - i;
             pair.vector.assign((*point)->order(), {});
@@ -1121,7 +1137,63 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
                 REQUIRE(sum == pg::PgTriple{});
             }
             result.push_back(std::move(*mode));
+            auto rated = num::with_rates(num::Result<num::PairCheck>(pair), search->step);
+            REQUIRE(rated);
+            checks.push_back(std::move(*rated));
         }
+        FlutterTrial trial{search->source.digest,
+                           search->requirements.digest,
+                           search->step,
+                           1,
+                           speed,
+                           0,
+                           {},
+                           speed};
+        unsigned calls = 0;
+        bool fail = false;
+        auto provide = [&](std::size_t i) -> num::Result<num::CheckedRates> {
+            ++calls;
+            if (fail && i == 1)
+                return std::unexpected(num::Failure(Code::PrecisionUnresolved, "test.second"));
+            return checks.at(i);
+        };
+        if (speed == 7) {
+            trial.from = 6;
+            trial.parent = 5;
+            auto stale_parent = track.append(*search, trial, **point, stamp, 2, provide);
+            REQUIRE_FALSE(stale_parent);
+            REQUIRE(stale_parent.error().code == Code::StaleGeneration);
+            REQUIRE(calls == 0);
+            trial.parent = 6;
+            fail = true;
+            auto incomplete = track.append(*search, trial, **point, stamp, 2, provide);
+            REQUIRE_FALSE(incomplete);
+            REQUIRE(incomplete.error().code == Code::PrecisionUnresolved);
+            REQUIRE(calls == 2);
+            REQUIRE(track.points().size() == 1);
+            fail = false;
+            ++checks[0].pair.requested.residual.scope;
+            auto mismatch = track.append(*search, trial, **point, stamp, 2, provide);
+            REQUIRE_FALSE(mismatch);
+            REQUIRE(mismatch.error().code == Code::StaleGeneration);
+            REQUIRE(track.points().size() == 1);
+            --checks[0].pair.requested.residual.scope;
+        } else {
+            auto tiny = trace;
+            tiny.bytes = 1;
+            FlutterTrack limited{tiny, {2, 100000}};
+            auto denied = limited.append(*search, trial, **point, stamp, 2, provide);
+            REQUIRE_FALSE(denied);
+            REQUIRE(denied.error().code == Code::ResourceExceeded);
+            REQUIRE(calls == 0);
+        }
+        auto appended = track.append(*search, trial, **point, stamp, 2, provide);
+        if (!appended)
+            FAIL(appended.error().operation.data()
+                 << " code " << static_cast<int>(appended.error().code));
+        auto duplicate = track.append(*search, trial, **point, stamp, 2, provide);
+        REQUIRE_FALSE(duplicate);
+        REQUIRE(duplicate.error().code == Code::StaleGeneration);
         auto wrong = stamp;
         ++wrong.layout;
         auto stale = FlutterMode::prepare(**point, pair, wrong, trace);
@@ -1140,6 +1212,16 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
     };
     auto first = modes(6);
     auto second = modes(7);
+    REQUIRE(track.points().size() == 2);
+    REQUIRE(track.points().front().from_parent.empty());
+    const auto& last = track.points().back();
+    REQUIRE(last.trial.parent == 6);
+    REQUIRE(last.from_parent.size() == 1);
+    REQUIRE(last.from_parent.front().reference.size() == 2);
+    REQUIRE(last.from_parent.front().observed.size() == 2);
+    REQUIRE(last.roots.size() == 2);
+    REQUIRE(last.roots.front().rates.at_static_boundary);
+    REQUIRE(last.roots.front().pair.vector.back().imag.hi == 1.);
     constexpr num::SearchLimits budget{2, 100000};
     // The actual Case admits all matches, even orthogonal ones.
     const auto tied = FlutterMode::match(first, second, *search, budget, trace.integer_bits);
