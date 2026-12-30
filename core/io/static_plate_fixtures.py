@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import sys
+from fractions import Fraction as Q
 from pathlib import Path
 
 D = (0, 0, 0, 0)
@@ -43,6 +44,8 @@ def dimensions(case):
     add(pg + "/reference_length", L)
     for name in ("x0", "skew", "width"):
         add(pg + "/" + name)
+    for i in range(len(case["model"]["geometry"][0]["coefficients"])):
+        add(pg + f"/coefficients/{i}/coefficient")
     for name in ("domain", "thickness/vertices"):
         add(pg + "/" + name, D, 4, 2)
     add(pg + "/thickness/values", L, 4)
@@ -53,15 +56,16 @@ def dimensions(case):
     add("/model/materials/0/young", (-1, 1, -2, 0))
     add("/model/materials/0/poisson")
     add("/model/materials/0/density", RHO)
-    layer = "/model/shells/0/layers/0"
-    for path, dim, n in (
-        ("interval", D, 2),
-        ("axis/direction/value", D, 3),
-        ("axis/angle/value", A, 1),
-        ("initial_green/value", D, 6),
-    ):
-        add(layer + "/" + path, dim, n)
-    add(layer + "/viscosity", (-1, 1, -1, 0), 6, 6)
+    for i in range(len(case["model"]["shells"][0]["layers"])):
+        layer = f"/model/shells/0/layers/{i}"
+        for path, dim, n in (
+            ("interval", D, 2),
+            ("axis/direction/value", D, 3),
+            ("axis/angle/value", A, 1),
+            ("initial_green/value", D, 6),
+        ):
+            add(layer + "/" + path, dim, n)
+        add(layer + "/viscosity", (-1, 1, -1, 0), 6, 6)
     surface = "/model/aero_surfaces/0"
     add(surface + "/chord", D, 2)
     add(surface + "/span", D, 3)
@@ -128,6 +132,67 @@ def dimensions(case):
     add(constraint + "/reaction_moment", M, 3)
     add("/resources/maximum_wall_seconds", T)
     return rows
+
+
+def rational(q):
+    return {"numerator": str(q.numerator), "denominator": str(q.denominator)}
+
+
+def skin(case, tail, i, j):
+    # A5-04 geometry in local (s,t), interpolated at six points of the
+    # polynomial extension. The input keeps x/y/z offsets in metres.
+    pg = case["model"]["geometry"][0]
+    dy = Q(1, 14) if tail else Q(3, 40)
+    y = i * dy
+    slope = Q(12, 125) if tail else Q(1, 6)
+    chord = (Q(4, 25) if tail else Q(2, 5)) - slope * y
+    shear = Q(float.fromhex("0x1.665a8349d55e1p-4" if tail else "0x1.74b49cf3902d4p-2"))
+
+    def position(s, t):
+        span = y + dy * t
+        c = chord - slope * dy * t
+        a = (j * c + s * chord) / 4
+        x = (Q(6, 5) if tail else 0) + shear * span + a
+        z = (Q(3, 20) if tail else span / 25) + a * (c - a) / (10 if tail else 5)
+        return x, span, z
+
+    origin = position(0, 0)
+
+    def height(s, t):
+        return (position(s, t)[2] - origin[2]) / dy
+
+    u, v = height(1, 0), height(0, 1)
+    a, b = (height(2, 0) - 2 * u) / 2, (height(0, 2) - 2 * v) / 2
+    terms = {(1, 0): u - a, (0, 1): v - b, (2, 0): a, (0, 2): b, (1, 1): height(1, 1) - u - v}
+    pg.update(
+        n=2,
+        degree=[2, 2],
+        width=rational(chord / (4 * dy)),
+        skew=rational((position(0, 1)[0] - origin[0]) / dy),
+        coefficients=[{"powers": p, "coefficient": rational(q)} for p, q in terms.items()],
+        reference_length=float(dy),
+    )
+    pg["frame"]["origin"] = list(map(float, origin))
+    tip = rational(1 - slope * dy / chord)
+    for line in [
+        pg["domain"],
+        pg["thickness"]["vertices"],
+        *[b["vertices"] for b in pg["boundaries"]],
+    ]:
+        for point in line:
+            if point == [rational(1), rational(1)]:
+                point[0] = tip
+    pg["thickness"]["values"] = [0.0006 if tail else 0.001] * 4
+    layers = case["model"]["shells"][0]["layers"]
+    template = layers.pop()
+    case["units"]["angle"] = "deg"
+    for k, angle in enumerate([0, 45, -45, 90, 90, -45, 45, 0]):
+        layer = copy.deepcopy(template)
+        layer["id"] = str(k + 1)
+        layer["axis"]["direction"]["value"] = [0, 1, 0]
+        layer["axis"]["angle"]["value"] = [angle]
+        layer["interval"] = [rational(Q(k - 4, 4)), rational(Q(k - 3, 4))]
+        layers.append(layer)
 
 
 def make(output, label):
@@ -283,6 +348,20 @@ def make(output, label):
         flow["events"] = [0]
     if label == "density":
         flow["density"] = 1.225
+    if label.startswith("skin-"):
+        _, wing, i, j = label.split("-")
+        skin(case, wing == "tail", int(i), int(j))
+    if label.startswith("patch-"):
+        skin(case, False, 0, 0)
+        pg["n"] = 1
+        if label == "patch-frame":
+            pg["frame"]["rotation"][0][0] = -1
+        if label == "patch-degree":
+            pg["degree"][0] = 1
+        if label == "patch-duplicate":
+            pg["coefficients"].append(pg["coefficients"][-2])
+        if label == "patch-index":
+            pg["thickness"]["triangles"][0][1] = 4
     raw = json.dumps(case, separators=(",", ":")).encode()
     rows = dimensions(case)
     if label == "core-tolerance":
@@ -301,6 +380,11 @@ def make(output, label):
 dest = Path(sys.argv[1])
 dest.mkdir(exist_ok=True, parents=True)
 for name in [
+    "patch-valid",
+    "patch-frame",
+    "patch-degree",
+    "patch-duplicate",
+    "patch-index",
     "zero",
     "plus",
     "minus",
@@ -332,3 +416,9 @@ for name in [
     "core-tolerance",
 ]:
     make(dest, name)
+
+if "--skins" in sys.argv[2:]:
+    for wing, rows in (("main", 16), ("tail", 7)):
+        for i in range(rows):
+            for j in range(4):
+                make(dest, f"skin-{wing}-{i}-{j}")

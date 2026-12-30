@@ -69,6 +69,7 @@ add_library(uvlas_operators STATIC
     coupled/static_criteria.cpp
     io/static_execution.cpp
     io/static_plate.cpp
+    io/pg_patch.cpp
     io/plate_surface.cpp
     io/prepare_static_plate.cpp
     io/static_observations.cpp
