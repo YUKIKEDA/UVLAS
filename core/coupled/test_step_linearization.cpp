@@ -4,6 +4,7 @@
 #include "coupled/history_vector.hpp"
 #include "coupled/initial_j1.hpp"
 #include "coupled/pg_grid.hpp"
+#include "coupled/ritz_history.hpp"
 #include "coupled/scaled_history.hpp"
 #include "coupled/steady_parent.hpp"
 #include "coupled/test_recovery_trial.hpp"
@@ -484,6 +485,29 @@ TEST_CASE("A loaded free age equilibrium holds its closed material window for on
     // Compare in the scaled coordinate as well, using the original
     // physical error allowance transformed by the same diagonal.
     REQUIRE(abs(6 * (Q(response.hi) + Q(response.lo)) - dx) <= Q(1, 10000000000LL));
+    uvlas::numeric::EigenStamp stamp{x.key.model, x.key.trial, x.key.generation, 1, 2, 3, 4, 5};
+    const j1::HistoryView view{model, x, {2}, policy, c, stamp, nullptr};
+    const j1::RitzHistory op(view, 1e-12);
+    REQUIRE(op.order() == input.size());
+    std::vector<double> direction(op.order()), candidate(op.order(), -9);
+    direction[source] = input[source].hi;
+    ++stamp.scales;
+    const auto stale = op.apply(direction, candidate, {});
+    REQUIRE_FALSE(stale);
+    REQUIRE(stale.error().code == Code::StaleGeneration);
+    --stamp.scales;
+    std::stop_source cancel;
+    cancel.request_stop();
+    REQUIRE_FALSE(op.apply(direction, candidate, cancel.get_token()));
+    REQUIRE_FALSE(op.apply({}, candidate, {}));
+    direction.front() = std::numeric_limits<double>::infinity();
+    REQUIRE_FALSE(op.apply(direction, candidate, {}));
+    REQUIRE(std::ranges::all_of(candidate, [](double z) { return z == -9; }));
+    direction.front() = 0;
+    REQUIRE(op.apply(direction, candidate, {}));
+    for (std::size_t i = 0; i < candidate.size(); ++i)
+        REQUIRE(candidate[i] == total(mapped.values[i]));
+    REQUIRE(std::abs(6 * candidate[material] - dx.convert_to<double>()) <= 1e-10);
     REQUIRE(product.values.size() == input.size());
     REQUIRE(product.conversion <= width);
     const auto& result = product.step;
