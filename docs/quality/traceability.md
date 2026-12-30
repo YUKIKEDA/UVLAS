@@ -66,8 +66,8 @@
 | BM-D07 | [beam-adopted-specification.md:15](../specs/structure/beam-adopted-specification.md) | 7 | 0 | 0 |
 | BM-D08 | [beam-adopted-specification.md:16](../specs/structure/beam-adopted-specification.md) | 7 | 0 | 0 |
 | BM-D09 | [beam-adopted-specification.md:17](../specs/structure/beam-adopted-specification.md) | 5 | 0 | 0 |
-| CN-D01 | [connection-adopted-specification.md:9](../specs/structure/connection-adopted-specification.md) | 28 | 2 | 0 |
-| CN-D02 | [connection-adopted-specification.md:10](../specs/structure/connection-adopted-specification.md) | 9 | 0 | 0 |
+| CN-D01 | [connection-adopted-specification.md:9](../specs/structure/connection-adopted-specification.md) | 29 | 2 | 0 |
+| CN-D02 | [connection-adopted-specification.md:10](../specs/structure/connection-adopted-specification.md) | 10 | 0 | 0 |
 | CN-D03 | [connection-adopted-specification.md:11](../specs/structure/connection-adopted-specification.md) | 38 | 1 | 0 |
 | CN-D04 | [connection-adopted-specification.md:12](../specs/structure/connection-adopted-specification.md) | 35 | 0 | 0 |
 | CN-D05 | [connection-adopted-specification.md:13](../specs/structure/connection-adopted-specification.md) | 7 | 0 | 0 |
@@ -204,7 +204,7 @@
 | A5-06 | [practical-acceptance-plan.md:97](../requirements/practical-acceptance-plan.md) | 0 | 0 | 0 |
 | A5-07 | [practical-acceptance-plan.md:111](../requirements/practical-acceptance-plan.md) | 0 | 0 | 0 |
 | P-CURVED-BOX | [practical-acceptance-plan.md:65](../requirements/practical-acceptance-plan.md) | 0 | 0 | 0 |
-| PERF-FL-01 | [case-status.md:29](../quality/case-status.md) | 0 | 0 | 0 |
+| PERF-FL-01 | [practical-acceptance-mesh.md:1](../requirements/practical-acceptance-mesh.md) | 0 | 0 | 0 |
 | V-AERO | [practical-acceptance-plan.md:36](../requirements/practical-acceptance-plan.md) | 20 | 17 | 0 |
 | V-BEAM | [practical-acceptance-plan.md:32](../requirements/practical-acceptance-plan.md) | 61 | 0 | 0 |
 | V-J1 | [practical-acceptance-plan.md:38](../requirements/practical-acceptance-plan.md) | 1 | 0 | 0 |
