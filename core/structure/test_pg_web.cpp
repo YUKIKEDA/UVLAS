@@ -1,5 +1,6 @@
 #include "structure/pg_partition.hpp"
 #include "structure/pg_web.hpp"
+#include "structure/pg_web_trim.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -76,6 +77,95 @@ void compare(const PgWebPosition& f, const PgWebSegment& line, const PgPoint& p)
     REQUIRE(std::abs(value(f.projected_jacobian) - det) < 1e-12);
     REQUIRE(std::abs(value(f.squared_area) - det * det * g) < 1e-12);
 }
+// Invert the horizontal projection using the independently specified A5
+// graph. The normal displacement is a contraction on these interior strips.
+struct Pullback {
+    PgPoint chart;
+    double inverse_jacobian;
+};
+Pullback pullback(double xp, double yp) {
+    const double k = real(sweep);
+    double x = xp, y = yp, gx = 0, gy = 0, g = 0, h = 0;
+    for (int j = 0; j < 10; ++j) {
+        const double a = x - k * y;
+        gx = (.4 - y / 6 - 2 * a) / 5;
+        gy = .04 - k * gx - a / 30;
+        g = 1 + gx * gx + gy * gy;
+        h = .0005 / std::sqrt(g);
+        x = xp - h * gx;
+        y = yp - h * gy;
+    }
+    const double xx = -.4, xy = .4 * k - 1. / 30, yy = k / 15 - .4 * k * k;
+    const double ax = (gx * xx + gy * xy) / g, ay = (gx * xy + gy * yy) / g;
+    const double determinant = .48 * ((1 + h * (xx - gx * ax)) * (1 + h * (yy - gy * ay)) -
+                                      h * h * (xy - gx * ay) * (xy - gy * ax));
+    return {{Q((x - k * y) / .4), Q(y / 1.2)}, 1 / determinant};
+}
+void integrate_intersections(const PgRank& rank, const PgPartition& partition) {
+    const Q width(1, 1250), depth(1, 40);
+    const PgVerticalMember web{1, {{Q(13, 20), 0}, {Q(13, 40), 1}, width}};
+    const double slope = real(sweep) - .65 / 6, w = real(width), d = real(depth);
+    const double hw = w * std::hypot(1., slope) / 2;
+    const double node = 1 / std::sqrt(3.);
+    for (unsigned rib = 1; rib <= 3; ++rib) {
+        CAPTURE(rib);
+        const Q t(rib, 4), span = 1 - t / 2;
+        const PgVerticalMember cross{rib + 1, {{span / 10, t}, {9 * span / 10, t}, width}};
+        const double cy = .3 * rib, c = .4 - cy / 6, le = cy * real(sweep);
+        std::array<double, 3> cut{}, retained{};
+        for (double eta : {-node, node}) {
+            const double y = cy + eta * w / 2;
+            const double center = .26 + slope * y;
+            const std::array edges{le + .1 * c, center - hw, center + hw, le + .9 * c};
+            for (unsigned sector = 0; sector < 3; ++sector) {
+                const double half = (edges[sector + 1] - edges[sector]) / 2;
+                REQUIRE(half > 0);
+                for (double xi : {-node, node}) {
+                    const double x = edges[sector] + half * (1 + xi);
+                    const auto target = pullback(x, y);
+                    const auto p = locate(partition, target.chart);
+                    // Reverse input order at half of the points. Ownership
+                    // must follow the web id even when it appears second.
+                    const auto bodies = xi < 0 ? std::array{web, cross} : std::array{cross, web};
+                    const auto trim = pg_trim_web(rank, frame, p.triangle, p.location, bodies,
+                                                  depth, web.id, limits);
+                    REQUIRE(trim);
+                    REQUIRE(trim->second);
+                    const auto& a = trim->first;
+                    const auto& b = *trim->second;
+                    const auto& kept = a.moments ? a : b;
+                    REQUIRE(bool(a.moments) != bool(b.moments));
+                    REQUIRE(kept.id == (sector == 1 ? web.id : cross.id));
+                    const double root = std::sqrt(real(trim->underside.g));
+                    const auto value = [&](const PgRadical& r) {
+                        return real(r.a) + real(r.b) * root;
+                    };
+                    REQUIRE(std::abs(value(trim->underside.position[0]) - x) < 1e-12);
+                    REQUIRE(std::abs(value(trim->underside.position[1]) - y) < 1e-12);
+                    REQUIRE(trim->bottom[2].a == trim->underside.position[2].a - depth);
+                    REQUIRE(trim->bottom[2].b == trim->underside.position[2].b);
+                    const auto& moments = *kept.moments;
+                    REQUIRE(value(trim->shared_volume) == (sector == 1 ? value(moments[0]) : 0.));
+                    for (unsigned i = 0; i < 3; ++i)
+                        (sector == 1 ? cut : retained)[i] +=
+                            w / 2 * half * target.inverse_jacobian * value(moments[i]);
+                }
+            }
+        }
+        // Projected crossing is a parallelogram. Integrate the vertical
+        // extrusion independently of the reference chart and cut samples.
+        const double overlap = w * w * std::hypot(1., slope);
+        double power = d;
+        for (unsigned i = 0; i < 3; ++i) {
+            const double all = .8 * c * w * power / (i + 1);
+            const double shared = overlap * power / (i + 1);
+            REQUIRE(std::abs(cut[i] / shared - 1) < 1e-10);
+            REQUIRE(std::abs(retained[i] / (all - shared) - 1) < 1e-10);
+            REQUIRE(std::abs((retained[i] + cut[i]) / all - 1) < 1e-10);
+            power *= d;
+        }
+    }
+}
 void check_all_members(unsigned n) {
     // A single background suffices for this geometric oracle; no global
     // basis size, skin-to-skin continuity or joint rank is inferred.
@@ -138,6 +228,13 @@ void check_all_members(unsigned n) {
                     REQUIRE(depth <= real(x->maximum_depth));
                 }
                 if (k == 0) {
+                    const std::array piece{PgVerticalMember{count, line}};
+                    const auto trim = pg_trim_web(rank, frame, sample.triangle, sample.location,
+                                                  piece, Q(1, 40), std::nullopt, limits);
+                    REQUIRE(trim);
+                    REQUIRE(trim->first.moments);
+                    REQUIRE(trim->bottom[2].a + Q(1, 40) == x->underside.position[2].a);
+                    REQUIRE(trim->bottom[2].b == x->underside.position[2].b);
                     const Q g = x->underside.g;
                     const Q d = x->depth.a;
                     const Q b = x->depth.b;
@@ -147,6 +244,7 @@ void check_all_members(unsigned n) {
         }
     }
     REQUIRE(count == 33);
+    integrate_intersections(rank, *partition);
 }
 TEST_CASE("A5 web and rib pieces meet the underside within their finite widths",
           "[CN-D01][SH-D07]") {
@@ -204,5 +302,58 @@ TEST_CASE("Finite end face distinguishes exact boundaries and refuses invalid pa
     REQUIRE_FALSE(cancelled);
     REQUIRE(cancelled.error().code == Code::Cancelled);
     REQUIRE(run(mid, line));
+}
+TEST_CASE("Vertical trims require unique ownership and preserve the supplied reference frame",
+          "[CN-D01][CN-D06][N4-08]") {
+    const std::array<PgPoint, 4> square{{{0, 0}, {1, 0}, {1, 1}, {0, 1}}};
+    auto rank = rank_for({1, 0, 1, 0, {}}, square);
+    const PgVolumeTriangle tri{
+        0, 0, {{{0, 0}, {Q(1, 2), 0}, {0, Q(1, 2)}}}, {Q(1, 100), Q(1, 100), Q(1, 100)}, -1, 1,
+        1, 1};
+    const PgFrame rotated{{{{0, 0, 1}, {0, 1, 0}, {-1, 0, 0}}}, {4, -5, 6}, 1};
+    const PgVerticalMember a{7, {{0, Q(1, 8)}, {1, Q(1, 8)}, Q(1, 8)}};
+    const PgVerticalMember b{9, {{Q(1, 8), 0}, {Q(1, 8), 1}, Q(1, 8)}};
+    const std::array bodies{a, b};
+    const PgVolumeLocation mid{Q(1, 4), Q(1, 4), 0};
+    const Q d(1, 40);
+    const auto run = [&](std::span<const PgVerticalMember> pair, std::optional<std::uint64_t> owner,
+                         PgReferenceLimits budget = limits, std::stop_token stop = {}) {
+        return pg_trim_web(rank, rotated, tri, mid, pair, d, owner, budget, stop);
+    };
+    const auto x = run(bodies, 9);
+    REQUIRE(x);
+    REQUIRE_FALSE(x->first.moments);
+    REQUIRE(x->second->moments);
+    REQUIRE(x->bottom[0].a + x->bottom[0].b == 4 - Q(1, 200) - d);
+    REQUIRE(x->bottom[1].a + x->bottom[1].b == Q(-39, 8));
+    REQUIRE(x->bottom[2].a + x->bottom[2].b == Q(47, 8));
+    const auto& m = *x->second->moments;
+    REQUIRE(m[0].a + m[0].b == d);
+    REQUIRE(m[1].a + m[1].b == d * d / 2);
+    REQUIRE(m[2].a + m[2].b == d * d * d / 3);
+    REQUIRE_FALSE(run({}, 7));
+    REQUIRE_FALSE(run(std::array{a, b, a}, 7));
+    REQUIRE_FALSE(run(std::array{a, a}, 7));
+    REQUIRE_FALSE(run(bodies, 8));
+    REQUIRE_FALSE(run(bodies, std::nullopt));
+    REQUIRE_FALSE(run(std::array{a}, 7));
+    REQUIRE_FALSE(pg_trim_web(rank, rotated, tri, mid, bodies, 0, 7, limits));
+    const auto single = run(std::array{b}, std::nullopt);
+    REQUIRE(single);
+    REQUIRE(single->first.moments);
+    REQUIRE_FALSE(single->second);
+    auto outside = pg_trim_web(rank, rotated, tri, {0, 0, 0}, bodies, d, std::nullopt, limits);
+    REQUIRE(outside);
+    REQUIRE_FALSE(outside->first.moments);
+    REQUIRE_FALSE(outside->second->moments);
+    auto low = run(bodies, 9, {x->underside.visits - 1, limits.integer_bits});
+    REQUIRE_FALSE(low);
+    REQUIRE(low.error().code == Code::ResourceExceeded);
+    std::stop_source cancel;
+    cancel.request_stop();
+    const auto stopped = run(bodies, 9, limits, cancel.get_token());
+    REQUIRE_FALSE(stopped);
+    REQUIRE(stopped.error().code == Code::Cancelled);
+    REQUIRE(run(bodies, 9));
 }
 } // namespace
