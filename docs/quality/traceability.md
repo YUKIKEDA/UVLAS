@@ -81,13 +81,13 @@
 | EIG-04 | [eigen-extraction-contract.md:81](../specs/foundation/eigen-extraction-contract.md) | 16 | 3 | 1 |
 | EIG-05 | [eigen-extraction-contract.md:95](../specs/foundation/eigen-extraction-contract.md) | 11 | 2 | 0 |
 | EIG-06 | [eigen-extraction-contract.md:117](../specs/foundation/eigen-extraction-contract.md) | 14 | 1 | 0 |
-| EIG-07 | [eigen-extraction-contract.md:132](../specs/foundation/eigen-extraction-contract.md) | 8 | 3 | 0 |
-| EIG-08 | [eigen-extraction-contract.md:142](../specs/foundation/eigen-extraction-contract.md) | 10 | 2 | 0 |
+| EIG-07 | [eigen-extraction-contract.md:132](../specs/foundation/eigen-extraction-contract.md) | 9 | 3 | 0 |
+| EIG-08 | [eigen-extraction-contract.md:142](../specs/foundation/eigen-extraction-contract.md) | 14 | 2 | 0 |
 | EIG-09 | [eigen-extraction-contract.md:158](../specs/foundation/eigen-extraction-contract.md) | 4 | 1 | 0 |
 | EIG-10 | [eigen-extraction-contract.md:166](../specs/foundation/eigen-extraction-contract.md) | 17 | 3 | 0 |
-| EIG-11 | [eigen-extraction-contract.md:176](../specs/foundation/eigen-extraction-contract.md) | 18 | 7 | 0 |
-| EIG-12 | [eigen-extraction-contract.md:192](../specs/foundation/eigen-extraction-contract.md) | 27 | 3 | 0 |
-| EIG-13 | [eigen-extraction-contract.md:215](../specs/foundation/eigen-extraction-contract.md) | 18 | 4 | 0 |
+| EIG-11 | [eigen-extraction-contract.md:176](../specs/foundation/eigen-extraction-contract.md) | 20 | 7 | 0 |
+| EIG-12 | [eigen-extraction-contract.md:192](../specs/foundation/eigen-extraction-contract.md) | 29 | 3 | 0 |
+| EIG-13 | [eigen-extraction-contract.md:215](../specs/foundation/eigen-extraction-contract.md) | 19 | 4 | 0 |
 | EIG-14 | [eigen-extraction-contract.md:235](../specs/foundation/eigen-extraction-contract.md) | 0 | 3 | 0 |
 | FD-01 | [case-schema-fields.md:7](../specs/foundation/case-schema-fields.md) | 11 | 0 | 0 |
 | FD-02 | [case-schema-fields.md:18](../specs/foundation/case-schema-fields.md) | 6 | 6 | 0 |
@@ -136,7 +136,7 @@
 | N4-04 | [numerical-foundation-adoption-specification.md:47](../specs/foundation/numerical-foundation-adoption-specification.md) | 40 | 14 | 0 |
 | N4-05 | [numerical-foundation-adoption-specification.md:57](../specs/foundation/numerical-foundation-adoption-specification.md) | 196 | 27 | 6 |
 | N4-06 | [numerical-foundation-adoption-specification.md:75](../specs/foundation/numerical-foundation-adoption-specification.md) | 248 | 96 | 0 |
-| N4-07 | [numerical-foundation-adoption-specification.md:85](../specs/foundation/numerical-foundation-adoption-specification.md) | 108 | 7 | 1 |
+| N4-07 | [numerical-foundation-adoption-specification.md:85](../specs/foundation/numerical-foundation-adoption-specification.md) | 109 | 7 | 1 |
 | N4-08 | [numerical-foundation-adoption-specification.md:100](../specs/foundation/numerical-foundation-adoption-specification.md) | 252 | 88 | 2 |
 | N4-09 | [numerical-foundation-adoption-specification.md:120](../specs/foundation/numerical-foundation-adoption-specification.md) | 93 | 49 | 1 |
 | N4-10 | [numerical-foundation-adoption-specification.md:130](../specs/foundation/numerical-foundation-adoption-specification.md) | 11 | 7 | 0 |
