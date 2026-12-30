@@ -1,6 +1,8 @@
 #include "aero/test_wake_support.hpp"
 #include "aero/unsteady_tangent.hpp"
 
+#include <bit>
+
 namespace {
 using namespace uvlas::aero::wake_test;
 using uvlas::aero::detail::Motion;
@@ -469,6 +471,69 @@ TEST_CASE("An implicit fixed window reuses only its own checked circulation fact
     const auto retry = apply();
     REQUIRE(retry);
     REQUIRE(retry->value.candidate == remapped->value.candidate);
+}
+TEST_CASE("Explicit fixed-window columns share only a matching primal reservation",
+          "[aero][UW-D08][J1-D04][J1-D05]") {
+    Problem p(0., 2, Transport::Free, true);
+    p.positions.erase(p.positions.begin(), p.positions.begin() + 2);
+    p.dp.erase(p.dp.begin(), p.dp.begin() + 2);
+    auto x = p.input();
+    x.window = FixedAge{1};
+    auto d = p.direction();
+    FixedTangentPoint point;
+    const auto apply = [&]() { return linearize_unsteady(x, d, cap, 10., {}, &point); };
+    auto implicit = apply();
+    REQUIRE(implicit);
+    std::array<CirculationVariation, 1> dg{{{face, {0., 0.}}}};
+    d.circulation = std::span<const CirculationVariation>(dg);
+    const auto first = apply();
+    REQUIRE(first);
+    REQUIRE(first->value.candidate != implicit->value.candidate);
+    REQUIRE_FALSE(first->value.usage.reservation == implicit->value.usage.reservation);
+    dg[0].delta = {1., 0x1p-60};
+    const auto fresh = linearize_unsteady(x, d, cap, 10.);
+    REQUIRE(fresh);
+    const auto next = apply();
+    REQUIRE(next);
+    REQUIRE(next->value.candidate == first->value.candidate);
+    REQUIRE(next->value.usage.reservation == fresh->value.usage.reservation);
+    REQUIRE(next->value.usage.steps < fresh->value.usage.steps);
+    REQUIRE(next->value.usage.steps > 0);
+    REQUIRE(Samples(*next).data != Samples(*first).data);
+    REQUIRE(Samples(*next).data == Samples(*fresh).data);
+    REQUIRE(Samples(next->value, 0).data == Samples(fresh->value, 0).data);
+    auto equal = [](const P1Enclosure& a, const P1Enclosure& b) {
+        auto bits = [](double y) { return std::bit_cast<std::uint64_t>(y); };
+        REQUIRE(bits(a.center.hi) == bits(b.center.hi));
+        REQUIRE(bits(a.center.lo) == bits(b.center.lo));
+        REQUIRE(bits(a.radius) == bits(b.radius));
+        REQUIRE(a.exponent == b.exponent);
+    };
+    equal(next->rows.at(0).equation.residual, fresh->rows.at(0).equation.residual);
+    equal(next->rows.at(0).rate, fresh->rows.at(0).rate);
+    REQUIRE(next->transport.size() == fresh->transport.size());
+    REQUIRE_FALSE(next->transport.empty());
+    for (std::size_t i = 0; i < next->transport.size(); ++i)
+        for (unsigned k = 0; k < 3; ++k)
+            equal(next->transport[i].residual[k], fresh->transport[i].residual[k]);
+    REQUIRE(next->generalized.size() == fresh->generalized.size());
+    for (std::size_t i = 0; i < next->generalized.size(); ++i)
+        equal(next->generalized[i].force, fresh->generalized[i].force);
+    auto low = cap;
+    low.growth.scatter.local.budget = P1Limits{first->value.usage.reservation, Admission::Estimate};
+    --low.growth.scatter.local.budget->capacity.steps;
+    const auto denied = linearize_unsteady(x, d, low, 10., {}, &point);
+    REQUIRE_FALSE(denied);
+    REQUIRE(denied.error().code == Code::ResourceExceeded);
+    const auto retry = apply();
+    REQUIRE(retry);
+    REQUIRE(retry->value.candidate == first->value.candidate);
+    d.circulation = EliminateCirculation{};
+    const auto resumed = apply();
+    REQUIRE(resumed);
+    REQUIRE(resumed->value.candidate != first->value.candidate);
+    REQUIRE(resumed->value.usage.steps == implicit->value.usage.steps);
+    REQUIRE(Samples(*resumed).data == Samples(*implicit).data);
 }
 TEST_CASE("A reversed trailing column induces the other wing through the same P1 trace",
           "[aero][UW-D03][UW-D06][J1-D04]") {
