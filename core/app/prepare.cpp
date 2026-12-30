@@ -118,7 +118,7 @@ io::StaticRunLimits run_limits() {
 } // namespace
 numeric::Result<std::string> run_static(const io::CheckedCase& checked,
                                         const std::filesystem::path& si,
-                                        std::optional<std::string_view> seconds,
+                                        std::optional<std::string_view> seconds, unsigned intervals,
                                         const std::stop_token& stop) noexcept try {
     const auto& source = checked.input();
     auto origin = source.check_origin(io::CaseUse::Run);
@@ -135,14 +135,14 @@ numeric::Result<std::string> run_static(const io::CheckedCase& checked,
             return std::unexpected(destination.error());
         auto input = io::prepare_traction_files(checked, si, files, stop);
         if (!input)
-            return publish_static(source, *destination, nullptr, nullptr,
+            return publish_static(source, *destination, nullptr, 0, nullptr,
                                   std::unexpected(input.error()), stop);
         const auto run = io::run_traction_plate(checked, *input, run_limits().observations,
                                                 basis.factor_bits, stop);
         if (!run)
-            return publish_static(source, *destination, nullptr, &input->numerics,
+            return publish_static(source, *destination, nullptr, 0, &input->numerics,
                                   std::unexpected(run.error()), stop);
-        return publish_static(source, *destination, nullptr, &input->numerics,
+        return publish_static(source, *destination, nullptr, 0, &input->numerics,
                               Publication{run->observations, run->execution, &run->comparison},
                               stop);
     }
@@ -158,19 +158,24 @@ numeric::Result<std::string> run_static(const io::CheckedCase& checked,
     if (*step <= 0)
         return std::unexpected(
             numeric::Failure(numeric::Code::InvalidInput, "run.wake_age_step_seconds"));
+    if (!intervals)
+        return std::unexpected(
+            numeric::Failure(numeric::Code::InvalidInput, "run.wake_age_intervals"));
     auto destination = static_destination(source);
     if (!destination)
         return std::unexpected(destination.error());
     auto model = io::prepare_static_files(source, si, files, stop);
     if (!model)
-        return publish_static(source, *destination, &*step, nullptr, std::unexpected(model.error()),
-                              stop);
+        return publish_static(source, *destination, &*step, intervals, nullptr,
+                              std::unexpected(model.error()), stop);
+    auto limits = run_limits();
+    limits.wake_intervals = intervals;
     auto result = io::run_static_plate(*model, {1, 1, model->plate().input().data().shell, 1, 1},
-                                       *step, run_limits(), stop);
+                                       *step, limits, stop);
     if (!result)
-        return publish_static(source, *destination, &*step, &model->numerics(),
+        return publish_static(source, *destination, &*step, intervals, &model->numerics(),
                               std::unexpected(result.error()), stop);
-    return publish_static(source, *destination, &*step, &model->numerics(),
+    return publish_static(source, *destination, &*step, intervals, &model->numerics(),
                           Publication{result->observations, result->execution, nullptr}, stop);
 } catch (const std::bad_alloc&) {
     return std::unexpected(numeric::Failure(numeric::Code::ResourceExceeded, "run.alloc"));
@@ -179,11 +184,11 @@ numeric::Result<std::string> run_static(const io::CheckedCase& checked,
 }
 numeric::Result<std::string> run_static(const std::filesystem::path& path,
                                         const std::filesystem::path& si,
-                                        std::optional<std::string_view> seconds,
+                                        std::optional<std::string_view> seconds, unsigned intervals,
                                         const std::stop_token& stop) noexcept {
     auto source = load_case(path, stop);
     if (!source)
         return std::unexpected(source.error());
-    return run_static(*source, si, seconds, stop);
+    return run_static(*source, si, seconds, intervals, stop);
 }
 } // namespace uvlas::app

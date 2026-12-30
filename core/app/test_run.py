@@ -34,8 +34,10 @@ class StaticRun(unittest.TestCase):
         shutil.copyfile(inputs / f"solve-{name}.si", self.si)
         return model
 
-    def command(self, model, age, code):
+    def command(self, model, age, code, intervals=None):
         options = [] if age is None else ["--wake-age-step-seconds", age]
+        if intervals is not None:
+            options[:0] = ["--wake-age-intervals", str(intervals)]
         result = subprocess.run(
             [cli, "run", model, *options, "--si-requirements", self.si],
             cwd=self.root,
@@ -47,7 +49,7 @@ class StaticRun(unittest.TestCase):
             self.assertEqual(result.stdout, b"")
         return result.stdout
 
-    def read(self, model, output, sign):
+    def read(self, model, output, sign, intervals=1):
         folder = model.parent / "results"
         self.assertEqual((folder / "observations.csv").read_bytes(), output)
         self.assertEqual((folder / "resolved-case.json").read_bytes(), model.read_bytes())
@@ -56,7 +58,8 @@ class StaticRun(unittest.TestCase):
         self.assertEqual(status["reason"], "converged")
         self.assertEqual(status["observations"], 7)
         provenance = json.loads((folder / "provenance.json").read_bytes())
-        self.assertEqual(provenance["wake_age_step_seconds"], "1/2")
+        self.assertEqual(provenance["wake_age_step_seconds"], str(Fraction(1, 2 * intervals)))
+        self.assertEqual(provenance["wake_age_intervals"], intervals)
         for key, path in [("case", model), ("si", self.si)]:
             self.assertEqual(
                 provenance[key + "_sha256"], hashlib.sha256(path.read_bytes()).hexdigest()
@@ -139,6 +142,16 @@ class StaticRun(unittest.TestCase):
             with self.subTest(route=route):
                 model = self.install_traction(route, route)
                 self.command(model, "0.5", 2)
+                self.command(model, None, 2, 1)
+                if binding:
+                    invalid = uvlas.run(
+                        model,
+                        si_requirements=self.si,
+                        wake_age_step_seconds=0.5,
+                        wake_age_intervals=2,
+                    )
+                    self.assertFalse(invalid.ok)
+                    self.assertEqual(invalid.failure.operation, "run.no_wake")
                 self.assertFalse((model.parent / "results").exists())
                 cli_data = self.command(model, None, 0)
                 expected = self.read_traction(model, cli_data)
@@ -161,6 +174,45 @@ class StaticRun(unittest.TestCase):
         self.assertEqual(status["operation"], "execution.budget")
         for name in ("observations.csv", "comparison-input.csv"):
             self.assertFalse((folder / name).exists())
+
+    def test_two_intervals_retain_wake_length(self):
+        model = self.install("plus", "strips")
+        data = self.command(model, "0.25", 0, 2)
+        status = self.read(model, data, 1, 2)
+        if binding:
+            other = self.install("plus", "strips-python")
+            answer = uvlas.run(
+                uvlas.load_case(other).value,
+                si_requirements=self.si,
+                wake_age_step_seconds=0.25,
+                wake_age_intervals=2,
+            )
+            if not answer.ok:
+                self.fail(answer.failure.operation)
+            self.assertEqual(self.read(other, answer.value, 1, 2), status)
+            self.assertEqual(data, answer.value)
+
+    def test_interval_limits(self):
+        model = self.install("zero", "capacity")
+        for bad in [0, -1, 2**32, "2.5", ""]:
+            self.command(model, "0.25", 2, bad)
+        if binding:
+            for count in [0, -1, 2**32, True, 1.5, "2", None]:
+                answer = uvlas.run(
+                    model,
+                    si_requirements=self.si,
+                    wake_age_step_seconds=0.25,
+                    wake_age_intervals=count,
+                )
+                self.assertFalse(answer.ok)
+                self.assertEqual(answer.failure.operation, "run.wake_age_intervals")
+        folder = model.parent / "results"
+        self.assertFalse(folder.exists())
+        self.command(model, "0.25", 5, 101)
+        self.assertFalse((folder / "observations.csv").exists())
+        self.assertEqual(
+            json.loads((folder / "status.json").read_bytes())["operation"], "plate.wake_rows"
+        )
 
     def test_invalid_and_conflicting_output(self):
         model = self.install("zero", "input")

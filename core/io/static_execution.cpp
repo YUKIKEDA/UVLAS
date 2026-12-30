@@ -29,7 +29,7 @@ numeric::Result<StaticRun> run_static_plate(const StaticInput& input, coupled::t
     auto execution = take(numeric::ExecutionBudget::start(input.validated_at(), policy.execution,
                                                           {}, limits.host_nanoseconds));
     (void)take(execution.inspect(stop));
-    auto flow = take(plate.input().conditions(key, age_step));
+    auto flow = take(plate.input().conditions(key, age_step, limits.wake_intervals));
     const auto options = take(apply_static_policy(policy, limits.solver));
     auto result =
         take(coupled::j1::solve(plate.trial(), plate.seed(), flow, options, stop, &execution));
