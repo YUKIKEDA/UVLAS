@@ -59,4 +59,11 @@ struct ArnoldiCandidates {
 [[nodiscard]] std::expected<ArnoldiCandidates, ArnoldiFailure>
 largest_magnitude(const ScaledAction&, const ArnoldiRequest&, ArnoldiLimits, ActionQuota&,
                   const std::stop_token& = {}) noexcept;
+// Restore phi = D z and lambda = s_lambda mu without dropping product tails.
+// Includes temporary physical coordinates in the pair storage limit.
+// Each candidate (including a completed conjugate) needs its own check.
+[[nodiscard]] Result<PairCheck>
+check_right_ritz(const PhysicalAction& op, const ArnoldiCandidates& batch, std::size_t index,
+                 std::span<const double> diagonal, double multiplier, PairAccuracy accuracy,
+                 PairLimits limits, ActionQuota& quota, const std::stop_token& stop = {}) noexcept;
 } // namespace uvlas::numeric
