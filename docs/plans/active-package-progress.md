@@ -145,10 +145,21 @@ G2では梁の独立検証を終えた。G4では既知の全根と照合し、[
 | ID | 先行 | 状態 | 完了の証拠 |
 |---|---|---|---|
 | 4.1 | — | [完了 #739](https://github.com/YUKIKEDA/UVLAS/actions/runs/50853397885) | 既知スペクトルで近接モード、静的分岐、探索漏れを検出。[既知の全根との比較](../../core/numeric/test_known_spectrum.cpp)で96根中24根しか返さない例を拒否 |
-| 4.2 | 3.3d、3.3f | 作業中 | [成長する後流の全履歴](https://github.com/YUKIKEDA/UVLAS/pull/882)を含む一歩を直接摂動と照合。循環の絶対差は6.521×10⁻⁷、変位・速度の相対差は1.430×10⁻⁶と1.792×10⁻⁶。[固定年齢窓](https://github.com/YUKIKEDA/UVLAS/pull/929)で閉端の退役と履歴の微分を照合。[全履歴のベクトル](https://github.com/YUKIKEDA/UVLAS/pull/946)で二歩の作用を確認。[鉛直力0.314 Nの定常点](https://github.com/YUKIKEDA/UVLAS/pull/948)で後流位置の微分がBDF2式と一致。[移動前後の成分尺度](https://github.com/YUKIKEDA/UVLAS/pull/951)を変えて[揚力のある定常点でも照合](https://github.com/YUKIKEDA/UVLAS/pull/955)。[非線形の中央差分](https://github.com/YUKIKEDA/UVLAS/pull/956)と[尺度変換後の応答](https://github.com/YUKIKEDA/UVLAS/pull/958)を照合。随伴作用、固有対の元残差と非貫通条件の検査が残る |
+| 4.2 | 3.3d、3.3f | 作業中 | [固定年齢窓の全履歴と固有対](#固定年齢窓の全履歴と固有対)で、非ゼロ揚力の一歩を中央差分と照合。固有対と物理モードの認定が残る |
 | 4.3 | 3.3、4.1、4.2 | 待ち | 平衡枝・部分空間を追跡し、交差区間と未解決域を分離 |
 | 4.4 | 3.5、4.3 | 待ち | 探索キューとモード対応を再開し、連続探索と比較 |
 | 4.5 | 3.6、4.4 | 待ち | 臨界速度、周波数、成長率を過渡で照合し、精度認定条件を固定 |
+
+### 固定年齢窓の全履歴と固有対
+
+4.2の検証を分けて示す。表の各行は上の77件に重ねて加算しない。
+
+| 確認すること | 到達点 | 残り |
+|---|---|---|
+| ① 後流の履歴を含む一歩を微分できるか | [成長する後流](https://github.com/YUKIKEDA/UVLAS/pull/882)を直接摂動と照合。循環の絶対差は6.521×10⁻⁷、変位・速度の相対差は1.430×10⁻⁶と1.792×10⁻⁶ | 過渡精度の認定は3.6 |
+| ② 同じ定常点で繰り返し作用させられるか | [閉端の退役と履歴の移動](https://github.com/YUKIKEDA/UVLAS/pull/929)、[全履歴の二歩](https://github.com/YUKIKEDA/UVLAS/pull/946)、[移動前後で異なる尺度](https://github.com/YUKIKEDA/UVLAS/pull/951)を検査 | 速度ごとの定常枝を接続 |
+| ③ 揚力のある翼で非線形計算と一致するか | [鉛直力0.314 N](https://github.com/YUKIKEDA/UVLAS/pull/948)の[全892成分](https://github.com/YUKIKEDA/UVLAS/pull/952)のうち一方向で、[中央差分](https://github.com/YUKIKEDA/UVLAS/pull/956)との変位差は約8.21×10⁻¹⁵ m。[尺度変換](https://github.com/YUKIKEDA/UVLAS/pull/955)を含めた[211項目](https://github.com/YUKIKEDA/UVLAS/pull/958)も合格 | 速度・刻みと方向を広げ、作用全体の成分別誤差を評価 |
+| ④ 固有対を元の物理量で検査できるか | [既知の小行列で左右の候補を検査](https://github.com/YUKIKEDA/UVLAS/pull/959)。5ケース94項目が合格 | J1の随伴作用、候補抽出、元残差と非貫通条件、モードの識別と探索範囲の認定 |
 
 ## G5　実務性能
 
