@@ -9,8 +9,4 @@ struct MappedHistory {
     aero::detail::HistoryVariation flow;
     std::span<const aero::detail::InitialRate> initial;
 };
-numeric::Result<TransientAction> evaluate(const TransientModel&, const TransientInput&,
-                                          const TransientDirection&, const MappedHistory*,
-                                          const TransientLimits&, const std::stop_token&,
-                                          std::optional<aero::detail::FixedAge> = {}) noexcept;
 } // namespace uvlas::coupled::j1::step_detail
