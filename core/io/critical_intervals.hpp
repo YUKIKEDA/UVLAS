@@ -34,6 +34,7 @@ struct CriticalScan {
     FlutterTrial seed;
     std::vector<CriticalInterval> intervals;
     std::vector<std::vector<numeric::GrowthSign>> signs; // same order as input
+    bool operator==(const CriticalScan&) const = default;
     bool interrupted{}; // unresolved physical eligibility or correspondence
 };
 // One increasing continuation chain of accepted points. Limits bound the
@@ -42,4 +43,12 @@ struct CriticalScan {
 [[nodiscard]] numeric::Result<CriticalScan>
 critical_intervals(std::span<const GrowthPoint>, FlutterQueueLimits,
                    const std::stop_token& = {}) noexcept;
+// The caller reconstructs the accepted chain from verified spectra, including
+// its MAC links, and validates pending trials separately with FlutterQueue.
+// Check a saved prefix before consuming any new observations. This never runs
+// the physical solver or uses a stored sign as an input to the decision.
+[[nodiscard]] numeric::Result<CriticalScan>
+resume_critical_intervals(std::span<const GrowthPoint> checked, std::span<const GrowthPoint> saved,
+                          const CriticalScan& prefix, FlutterQueueLimits,
+                          const std::stop_token& = {}) noexcept;
 } // namespace uvlas::io

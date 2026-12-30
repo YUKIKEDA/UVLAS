@@ -85,12 +85,40 @@ GrowthSign observe(const GrowthObservation& observation, const FlutterTrial& tri
     }
     return GrowthSign::Unresolved;
 }
-} // namespace
-
-numeric::Result<CriticalScan> critical_intervals(std::span<const GrowthPoint> points,
-                                                 FlutterQueueLimits limits,
-                                                 const std::stop_token& stop) noexcept try {
+void verify(bool same) {
+    if (!same)
+        throw Code::CheckpointCorrupt;
+}
+void compare(const GrowthPoint& point, const GrowthPoint& stored, const std::stop_token& stop) {
+    verify(point.trial == stored.trial && point.roots.size() == stored.roots.size() &&
+           point.from_parent.size() == stored.from_parent.size());
+    for (std::size_t i = 0; i < point.roots.size(); ++i) {
+        poll(stop);
+        const auto& a = point.roots[i];
+        const auto& b = stored.roots[i];
+        verify(a.uncertainty == b.uncertainty && a.eligible == b.eligible &&
+               a.rates.kind == b.rates.kind &&
+               a.rates.at_static_boundary == b.rates.at_static_boundary &&
+               a.rates.principal.has_value() == b.rates.principal.has_value());
+        if (a.rates.principal)
+            verify(a.rates.principal->growth == b.rates.principal->growth &&
+                   a.rates.principal->angular_frequency == b.rates.principal->angular_frequency);
+    }
+    for (std::size_t i = 0; i < point.from_parent.size(); ++i) {
+        poll(stop);
+        const auto& a = point.from_parent[i];
+        const auto& b = stored.from_parent[i];
+        verify(a.angle == b.angle && a.confirmed == b.confirmed &&
+               a.group.reference == b.group.reference && a.group.observed == b.group.observed);
+    }
+}
+numeric::Result<CriticalScan> scan(std::span<const GrowthPoint> points,
+                                   std::span<const GrowthPoint> saved, const CriticalScan* prefix,
+                                   FlutterQueueLimits limits, const std::stop_token& stop) noexcept
+    try {
     poll(stop);
+    if (prefix)
+        verify(!saved.empty() && saved.size() <= points.size());
     check(!points.empty());
     admit(points.size() <= limits.trials);
     Tracks previous;
@@ -125,6 +153,12 @@ numeric::Result<CriticalScan> critical_intervals(std::span<const GrowthPoint> po
             poll(stop);
             signs.push_back(observe(point.roots[j], trial, j, next[j], *result, limits.bits));
         }
+        if (!saved.empty()) {
+            compare(point, saved.front(), stop);
+            saved = saved.subspan(1);
+            if (saved.empty())
+                verify(*result == *prefix);
+        }
         previous = std::move(next);
         parent = &trial;
     }
@@ -137,5 +171,18 @@ numeric::Result<CriticalScan> critical_intervals(std::span<const GrowthPoint> po
     return std::unexpected(Failure(Code::ResourceExceeded, "flutter.intervals"));
 } catch (...) {
     return std::unexpected(Failure(Code::InvalidInput, "flutter.intervals"));
+}
+} // namespace
+numeric::Result<CriticalScan> critical_intervals(std::span<const GrowthPoint> points,
+                                                 FlutterQueueLimits limits,
+                                                 const std::stop_token& stop) noexcept {
+    return scan(points, {}, nullptr, limits, stop);
+}
+numeric::Result<CriticalScan> resume_critical_intervals(std::span<const GrowthPoint> checked,
+                                                        std::span<const GrowthPoint> saved,
+                                                        const CriticalScan& prefix,
+                                                        FlutterQueueLimits limits,
+                                                        const std::stop_token& stop) noexcept {
+    return scan(checked, saved, &prefix, limits, stop);
 }
 } // namespace uvlas::io
