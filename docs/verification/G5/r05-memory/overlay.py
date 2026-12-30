@@ -82,6 +82,20 @@ def generate(lib, out):
                 '::r05::record("parser"); ' + old,
             )
         (out / f"{stem}.cpp").write_text(f'#include "{HERE}/owned.hpp"\n' + source)
+    prep = (CORE / "io/prepare_static_plate.cpp").read_text()
+    for old, label in [
+        ("auto rank = [&]", "plate"),
+        ("return take(PgRank::make", "dictionary"),
+        ("auto partition = take", "rank"),
+        ("auto transform = [&]", "partition"),
+        ("return take(\n            std::move(gram)", "gram"),
+        ("auto chain = root(", "transform"),
+        ("auto equations = take(", "support"),
+        ("auto chart = take(", "constraints"),
+        ("auto state = seed(", "chart"),
+    ]:
+        prep = substitute(prep, old, f'::r05::record("{label}"); ' + old)
+    (out / "prepare_static_plate.cpp").write_text(prep)
     app = (CORE / "app/prepare.cpp").read_text()
     app = substitute(
         app,
@@ -120,10 +134,12 @@ def generate(lib, out):
 function(r05_probe)
     set(base "{out}")
     get_property(src TARGET uvlas_operators PROPERTY SOURCES)
-    list(REMOVE_ITEM src io/schema.cpp io/document.cpp io/si_map.cpp app/prepare.cpp
+    list(REMOVE_ITEM src io/prepare_static_plate.cpp
+        io/schema.cpp io/document.cpp io/si_map.cpp app/prepare.cpp
         structure/pg_equilibrium.cpp structure/pg_static_llt.cpp)
     set_property(TARGET uvlas_operators PROPERTY SOURCES "${{src}}")
-    target_sources(uvlas_operators PRIVATE "${{base}}/prepare.cpp"
+    target_sources(uvlas_operators PRIVATE
+        "${{base}}/prepare.cpp" "${{base}}/prepare_static_plate.cpp"
         "${{base}}/schema.cpp" "${{base}}/document.cpp" "${{base}}/si_map.cpp"
         "${{base}}/pg_equilibrium.cpp" "${{base}}/pg_static_llt.cpp")
     target_include_directories(uvlas_operators BEFORE PUBLIC "${{base}}")
