@@ -158,13 +158,13 @@ class Prepare(unittest.TestCase):
                         )
                         self.assertEqual(failure.operation, expected)
 
-    def test_flutter_run_visits_equilibrium_without_claiming_coverage(self):
+    def test_flutter_run_enforces_point_and_operator_limits(self):
         for label, expected, status in (
-            ("scales", "flutter.coverage_unresolved", 4),
-            ("visit-global", "flutter.maximum_points", 5),
-            ("visit-local", "flutter.branch_points", 5),
+            ("limited", "arnoldi.actions", 5),
+            ("visit-global-free-zero", "flutter.maximum_points", 5),
+            ("visit-local-free-zero", "flutter.branch_points", 5),
         ):
-            self.install(f"solve-flutter-{label}-free-zero")
+            self.install(f"solve-flutter-{label}")
             answer = subprocess.run(
                 [cli, "run", self.model, "--si-requirements", self.si],
                 cwd=self.root,
@@ -180,7 +180,7 @@ class Prepare(unittest.TestCase):
                 code = uvlas.FailureCode
                 self.assertEqual(
                     failure.code,
-                    code.EigenCoverageUnresolved if status == 4 else code.ResourceExceeded,
+                    code.ResourceExceeded,
                 )
                 self.assertEqual(failure.operation, expected)
             self.assertEqual(list(self.model.parent.iterdir()), [self.model])

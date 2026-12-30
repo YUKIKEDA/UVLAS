@@ -1,5 +1,8 @@
 #include "io/flutter_extraction.hpp"
 
+#include "io/external_detail.hpp"
+
+#include <algorithm>
 #include <cmath>
 #include <new>
 #include <utility>
@@ -26,6 +29,12 @@ FlutterExtraction::prepare(CaseHistory::Owner point, FlutterAdmission admission,
     if (work.stamp.model != key.model || work.stamp.trial != key.trial ||
         work.stamp.generation != key.generation)
         throw Code::StaleGeneration;
+    using namespace schema_detail;
+    const auto root = ExternalAccess::root(point->input().catalog());
+    const auto bytes = integer(field(field(root, "resources"), "maximum_memory_bytes"));
+    if (bytes <= 0)
+        throw Code::ResourceExceeded;
+    admission.bytes = std::min(admission.bytes, static_cast<std::uint64_t>(bytes));
     if (point->order() > admission.bytes / sizeof(double))
         throw Code::ResourceExceeded;
     auto diagonal = point->history_diagonal(admission.each, admission.bytes, stop);
@@ -37,6 +46,7 @@ FlutterExtraction::prepare(CaseHistory::Owner point, FlutterAdmission admission,
     auto policy = read_flutter_arnoldi(point->input(), point->order(), admission, stop);
     if (!policy)
         return std::unexpected(policy.error());
+    policy->limits.combined_bytes = policy->limits.bytes;
     if (policy->subspace)
         throw Code::Unsupported;
     if (auto check = point->execution(stop); !check)
