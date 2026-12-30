@@ -1,6 +1,7 @@
 #pragma once
 #include "io/schema.hpp"
 #include "structure/pg_partition.hpp"
+#include "structure/pg_spar.hpp"
 #include "structure/pg_wing_mass.hpp"
 
 namespace uvlas::io {
@@ -66,4 +67,24 @@ struct PgCaseSkins {
 read_wing_skins(const FieldCatalog&, const InputDocument& requirements,
                 std::span<const PgSkinLayout>, PgPatchLimits, DocumentBudget&, std::stop_token,
                 std::optional<PgPatchIssue>&) noexcept;
+struct PgSparLayout {
+    std::size_t skin;
+    std::span<const std::uint64_t> beams; // along positive material span
+    structure::shell::WingSkin profile;
+    structure::shell::WingSpar front;
+    structure::shell::Scalar density, coordinate_tolerance;
+};
+struct PgCaseSpar {
+    PgCaseSkins skins;
+    structure::shell::PgSparMesh mesh;
+    structure::beam::Rectangle rectangle;
+    std::vector<std::uint64_t> beams, welds; // in span order
+};
+// A single prismatic chain, connected end-to-start or equivalently
+// start-to-end with reversed targets. All joints are identity welds.
+// Initial strain, viscosity and residual energy must be zero.
+[[nodiscard]] numeric::Result<PgCaseSpar>
+read_wing_spar(const FieldCatalog&, const InputDocument& requirements,
+               std::span<const PgSkinLayout>, const PgSparLayout&, PgPatchLimits, DocumentBudget&,
+               std::stop_token, std::optional<PgPatchIssue>&) noexcept;
 } // namespace uvlas::io

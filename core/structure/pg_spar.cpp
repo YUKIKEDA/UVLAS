@@ -97,8 +97,10 @@ void verify(const WingSkin& s, const WingSpar& f, const S& density, const beam::
 numeric::Result<PgSparMesh> PgSparMesh::make(const WingSkin& s, WingGrid grid,
                                              const WingSpar& front, const S& density,
                                              const beam::Section& section,
-                                             const std::stop_token& stop) noexcept {
+                                             const std::stop_token& stop,
+                                             std::span<const SparReference> references) noexcept {
     return guard([&] {
+        check(references.empty() || references.size() == grid.rows);
         // Validate geometry and order before assigning contact chart IDs.
         take(pg_tiled_wing_mass(s, grid, std::nullopt, stop));
         verify(s, front, density, section);
@@ -111,8 +113,37 @@ numeric::Result<PgSparMesh> PgSparMesh::make(const WingSkin& s, WingGrid grid,
         for (unsigned i = 0; i < grid.rows; ++i) {
             check(!stop.stop_requested(), Code::Cancelled);
             const auto end = frame(s, front, s.span * (i + 1) / grid.rows);
-            const beam::Nodes nodes{start, end};
-            const auto length = take(beam::arc_length(nodes));
+            beam::Nodes nodes{start, end};
+            if (!references.empty()) {
+                // The imported endpoints must represent these same axes
+                // and section centres. Keep the supplied coordinates.
+                for (unsigned j = 0; j < 2; ++j) {
+                    const auto& node = references[i].nodes[j];
+                    for (unsigned k = 0; k < 3; ++k) {
+                        check(isfinite(node.origin[k]), Code::Nonfinite);
+                        check(abs(node.origin[k] - nodes[j].origin[k]) < S("1e-42"),
+                              Code::GeometryInvalid);
+                    }
+                    for (unsigned k = 0; k < 4; ++k)
+                        check(abs(node.orientation.quaternion()[k] -
+                                  nodes[j].orientation.quaternion()[k]) < S("1e-42"),
+                              Code::GeometryInvalid);
+                }
+                nodes = references[i].nodes;
+                if (i > 0) {
+                    const auto& previous = mesh.segments_.back().nodes[1];
+                    check(previous.origin == nodes[0].origin &&
+                              previous.orientation.quaternion() ==
+                                  nodes[0].orientation.quaternion(),
+                          Code::GeometryInvalid);
+                }
+            }
+            auto length = take(beam::arc_length(nodes));
+            if (!references.empty()) {
+                check(abs(length - references[i].length) < length * S("1e-42"),
+                      Code::GeometryInvalid);
+                length = references[i].length;
+            }
             mesh.segments_.push_back(
                 {nodes, length, take(beam::Element::prepare(nodes, length, 1, section))});
             start = end;

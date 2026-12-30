@@ -314,7 +314,11 @@ set(static_plate_inputs "${CMAKE_CURRENT_BINARY_DIR}/plate-inputs")
 add_custom_target(static_plate_fixtures
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/io/static_plate_fixtures.py" "${static_plate_inputs}"
     VERBATIM)
-add_dependencies(static_plate static_plate_fixtures)
+add_custom_target(spar_case_fixtures
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/../docs/verification/G5/spar_case.py" "${static_plate_inputs}"
+    VERBATIM)
+add_dependencies(spar_case_fixtures static_plate_fixtures)
+add_dependencies(static_plate spar_case_fixtures)
 target_compile_definitions(static_plate PRIVATE UVLAS_PLATE_INPUTS="${static_plate_inputs}")
 operator_test(static_newton coupled/test_static_newton.cpp)
 operator_test(static_policy io/test_static_policy.cpp)

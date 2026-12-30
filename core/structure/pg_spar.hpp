@@ -3,6 +3,10 @@
 #include "structure/pg_wing_mass.hpp"
 
 namespace uvlas::structure::shell {
+struct SparReference {
+    beam::Nodes nodes;
+    Scalar length;
+};
 struct SparSegment {
     beam::Nodes nodes;
     Scalar length;
@@ -22,9 +26,9 @@ class PgSparMesh {
 public:
     // One beam element per material span row. The supplied section must
     // match the centred rectangle and is calibrated per metre of arc.
-    static numeric::Result<PgSparMesh> make(const WingSkin&, WingGrid, const WingSpar&,
-                                            const Scalar& density, const beam::Section&,
-                                            const std::stop_token& stop = {}) noexcept;
+    static numeric::Result<PgSparMesh>
+    make(const WingSkin&, WingGrid, const WingSpar&, const Scalar& density, const beam::Section&,
+         const std::stop_token& stop = {}, std::span<const SparReference> references = {}) noexcept;
     [[nodiscard]] std::span<const SparSegment> segments() const& noexcept {
         return segments_;
     }

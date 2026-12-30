@@ -173,22 +173,29 @@ auto wing_tiles(bool tail) {
         }
     return out;
 }
-PgCaseSkins combined_skins() {
+auto with_wing_inputs(const std::string& stem, std::size_t count, const auto& inspect,
+                      Text old_text = {}, Text new_text = {}) {
     DocumentBudget budget{500000000};
-    auto large = [&](const std::string& name, Envelope kind) {
-        const auto raw = file(name);
+    auto large = [&](const std::string& raw, Envelope kind) {
         std::optional<InputDiagnostic> issue;
         auto doc = read_document(std::as_bytes(std::span{raw}), {13}, kind,
                                  {8000000, 128, 1000000, 500000, 2048, 256, 8000000,
                                   Admission::EstimateAdmission, 2147483648ULL},
                                  budget, issue);
         if (!doc)
-            FAIL("document " << name << " code " << static_cast<int>(doc.error().code) << " quota "
+            FAIL("document " << stem << " code " << static_cast<int>(doc.error().code) << " quota "
                              << (issue && issue->quota ? static_cast<int>(*issue->quota) : -1));
         return std::move(*doc);
     };
     std::optional<CatalogIssue> diagnostic;
-    auto catalog = catalog_fields(large("wing.json", Envelope::Case),
+    auto raw = file(stem + ".json");
+    if (!old_text.empty()) {
+        auto pos = raw.find(old_text);
+        REQUIRE(pos != std::string::npos);
+        REQUIRE(old_text.size() == new_text.size());
+        raw.replace(pos, old_text.size(), new_text);
+    }
+    auto catalog = catalog_fields(large(raw, Envelope::Case),
                                   {tokens, 128, 100000000, 10000, 10000, 50000, 2048, 4000000},
                                   budget, {}, diagnostic);
     if (!catalog) {
@@ -196,8 +203,22 @@ PgCaseSkins combined_skins() {
             FAIL(diagnostic->family << " " << diagnostic->node);
         FAIL("catalog " << static_cast<int>(catalog.error().code));
     }
-    REQUIRE(catalog->quantities().size() == 40856);
-    auto si = large("wing.si", Envelope::SiRequirements);
+    REQUIRE(catalog->quantities().size() == count);
+    auto request = file(stem + ".si");
+    if (!old_text.empty()) {
+        constexpr Text prefix = R"("source_sha256":")";
+        const auto pos = request.find(prefix);
+        REQUIRE(pos != std::string::npos);
+        constexpr Text alphabet = "0123456789abcdef";
+        std::string hex;
+        const auto identity = catalog->identity();
+        for (auto byte : identity->digest) {
+            hex.push_back(alphabet[byte / 16]);
+            hex.push_back(alphabet[byte % 16]);
+        }
+        request.replace(pos + prefix.size(), 64, hex);
+    }
+    auto si = large(request, Envelope::SiRequirements);
     auto cap_skin = patch_limits();
     cap_skin.match = {tokens, 50000, 2048, 8000000, 100000000, 10000000, 50000000, 512};
     std::array<std::uint64_t, 64> main_ids{};
@@ -208,49 +229,57 @@ PgCaseSkins combined_skins() {
         tail_ids[i] = 65 + i;
     const std::array layout{PgSkinLayout{16, 4, main_ids}, PgSkinLayout{7, 4, tail_ids}};
     std::optional<PgPatchIssue> issue;
-    auto result = read_wing_skins(*catalog, si, layout, cap_skin, budget, {}, issue);
-    if (!result) {
-        if (issue && issue->requirements) {
-            const auto& d = *issue->requirements;
-            FAIL("match " << static_cast<int>(d.field) << " " << d.target.value_or(999999) << " "
-                          << Text(d.path.get(), d.length));
-        }
-        FAIL("tile " << (issue ? issue->node.value_or(-1) : -1) << " "
-                     << static_cast<int>(result.error().code) << " "
-                     << result.error().operation.data());
-    }
-    REQUIRE_FALSE(issue);
-    REQUIRE(result->source.digest == catalog->identity()->digest);
-    REQUIRE(result->requirements.digest == si.identity()->digest);
-    REQUIRE(result->skins.size() == 2);
-    // A repeated physical shell across two wings would otherwise add
-    // its mass twice even if the total slot count is still correct.
-    tail_ids[0] = main_ids[0];
-    DocumentBudget duplicate_budget{500000000};
-    const auto duplicate =
-        read_wing_skins(*catalog, si, layout, cap_skin, duplicate_budget, {}, issue);
-    REQUIRE_FALSE(duplicate);
-    REQUIRE(duplicate.error().code == Code::InvalidInput);
-    tail_ids[0] = 65;
-    for (unsigned wing = 0; wing < 2; ++wing) {
-        const auto& group = result->skins[wing];
-        REQUIRE(group.bindings.size() == layout[wing].shells.size());
-        REQUIRE(group.tiles.size() == group.bindings.size());
-        for (unsigned j = 0; j < group.bindings.size(); ++j) {
-            const auto& binding = group.bindings[j];
-            const auto id = layout[wing].shells[j];
-            REQUIRE(binding.shell == id);
-            REQUIRE(binding.geometry == 1000 + id);
-            REQUIRE(binding.layers.size() == 8);
-            for (unsigned k = 0; k < 8; ++k) {
-                const auto& layer = binding.layers[k];
-                REQUIRE(layer.id == 8 * (id - 1) + k + 1);
-                REQUIRE(layer.lower == Rational(k, 4) - 1);
-                REQUIRE(layer.upper == Rational(k + 1, 4) - 1);
+    return inspect(catalog, si, layout, cap_skin, budget, issue, main_ids, tail_ids);
+}
+PgCaseSkins combined_skins() {
+    return with_wing_inputs(
+        "wing", 40856,
+        [](const auto& catalog, const auto& si, const auto& layout, auto cap_skin, auto& budget,
+           auto& issue, const auto& main_ids, auto& tail_ids) {
+            auto result = read_wing_skins(*catalog, si, layout, cap_skin, budget, {}, issue);
+            if (!result) {
+                if (issue && issue->requirements) {
+                    const auto& d = *issue->requirements;
+                    FAIL("match " << static_cast<int>(d.field) << " " << d.target.value_or(999999)
+                                  << " " << Text(d.path.get(), d.length));
+                }
+                FAIL("tile " << (issue ? issue->node.value_or(-1) : -1) << " "
+                             << static_cast<int>(result.error().code) << " "
+                             << result.error().operation.data());
             }
-        }
-    }
-    return std::move(*result);
+            REQUIRE_FALSE(issue);
+            REQUIRE(result->source.digest == catalog->identity()->digest);
+            REQUIRE(result->requirements.digest == si.identity()->digest);
+            REQUIRE(result->skins.size() == 2);
+            // A repeated physical shell across two wings would otherwise add
+            // its mass twice even if the total slot count is still correct.
+            tail_ids[0] = main_ids[0];
+            DocumentBudget duplicate_budget{500000000};
+            const auto duplicate =
+                read_wing_skins(*catalog, si, layout, cap_skin, duplicate_budget, {}, issue);
+            REQUIRE_FALSE(duplicate);
+            REQUIRE(duplicate.error().code == Code::InvalidInput);
+            tail_ids[0] = 65;
+            for (unsigned wing = 0; wing < 2; ++wing) {
+                const auto& group = result->skins[wing];
+                REQUIRE(group.bindings.size() == layout[wing].shells.size());
+                REQUIRE(group.tiles.size() == group.bindings.size());
+                for (unsigned j = 0; j < group.bindings.size(); ++j) {
+                    const auto& binding = group.bindings[j];
+                    const auto id = layout[wing].shells[j];
+                    REQUIRE(binding.shell == id);
+                    REQUIRE(binding.geometry == 1000 + id);
+                    REQUIRE(binding.layers.size() == 8);
+                    for (unsigned k = 0; k < 8; ++k) {
+                        const auto& layer = binding.layers[k];
+                        REQUIRE(layer.id == 8 * (id - 1) + k + 1);
+                        REQUIRE(layer.lower == Rational(k, 4) - 1);
+                        REQUIRE(layer.upper == Rational(k + 1, 4) - 1);
+                    }
+                }
+            }
+            return std::move(*result);
+        });
 }
 TEST_CASE("A single Case rejects missing or duplicated skin assignments", "[CS-03][CN-D06]") {
     auto catalog = scan(file("patch-valid.json"));
@@ -325,8 +354,8 @@ void compare_tile(const WingTile& tile, const SparTrace& p) {
     for (unsigned i = 0; i < 3; ++i)
         REQUIRE(abs(point[i] - p.position[i]) < S("2e-16"));
 }
-S verify_trace(const PgSparMesh& mesh, const WingGrid& grid, unsigned row,
-               const Directions& modes) {
+S verify_trace(const PgSparMesh& mesh, const WingGrid& grid, unsigned row, const Directions& modes,
+               const S& squared_tolerance) {
     const auto& seg = mesh.segments()[row];
     S peak{};
     for (unsigned i = 0; i <= 2; ++i)
@@ -358,7 +387,7 @@ S verify_trace(const PgSparMesh& mesh, const WingGrid& grid, unsigned row,
                 if (i == 1)
                     peak = sqrt(norm);
                 else {
-                    REQUIRE(norm < S("1e-130"));
+                    REQUIRE(norm < squared_tolerance);
                     REQUIRE(abs(p.eta[0]) > S("0.0003"));
                 }
             }
@@ -387,22 +416,7 @@ S verify_trace(const PgSparMesh& mesh, const WingGrid& grid, unsigned row,
     REQUIRE(abs(centre->area - sqrt(squared)) < S("1e-34"));
     return peak;
 }
-TEST_CASE("A5 spar connects 16 SE3 segments to adjacent Case skin columns",
-          "[BM-D01][BM-D02][BM-D05][CN-D02]") {
-    const auto skins = combined_skins();
-    const auto grid = skins.skins[0].grid(S("2e-16"));
-    const WingSkin skin{0,        0,       S("1.2"),  S(".4"), S(1) / 6, S(0x1.74b49cf3902d4p-2),
-                        S(".04"), S(".2"), S(".001"), 1600};
-    const WingSpar front{S(".25"), S(".004"), S(".025"), S(".0125")};
-    // Explicit test-only shear areas; no implicit value in beam preparation.
-    const S shear = front.width * front.height * 5 / 6;
-    const auto section = beam::rectangular_section(
-        {front.width, front.height, 2700, S("70e9"), S(".33"), shear, shear, "A5 inertia test"});
-    if (!section)
-        FAIL(section.error().operation.data());
-    const auto mesh = PgSparMesh::make(skin, grid, front, 2700, *section);
-    if (!mesh)
-        FAIL(mesh.error().operation.data());
+void verify_chain(const PgSparMesh* mesh, const WingGrid& grid, const S& squared_tolerance) {
     REQUIRE(mesh->segments().size() == 16);
     S peak{};
     beam::Matrix<6> spatial{};
@@ -415,7 +429,7 @@ TEST_CASE("A5 spar connects 16 SE3 segments to adjacent Case skin columns",
             REQUIRE(previous.orientation.quaternion() == seg.nodes[0].orientation.quaternion());
         }
         auto modes = rigid(seg);
-        peak = std::max(peak, verify_trace(*mesh, grid, row, modes));
+        peak = std::max(peak, verify_trace(*mesh, grid, row, modes, squared_tolerance));
         using Rule = boost::math::quadrature::gauss<S, 7>;
         std::array<beam::Station, 7> rule{};
         for (unsigned i = 0; i < 7; ++i) {
@@ -462,6 +476,74 @@ TEST_CASE("A5 spar connects 16 SE3 segments to adjacent Case skin columns",
     REQUIRE_FALSE(mesh->trace(16, 0, 0));
     REQUIRE_FALSE(mesh->trace(0, 2, 0));
     REQUIRE_FALSE(mesh->trace(0, 0, S(".00201")));
+}
+TEST_CASE("A5 spar connects 16 SE3 segments to adjacent Case skin columns",
+          "[BM-D01][BM-D02][BM-D05][CN-D02]") {
+    const auto skins = combined_skins();
+    const auto grid = skins.skins[0].grid(S("2e-16"));
+    const WingSkin skin{0,        0,       S("1.2"),  S(".4"), S(1) / 6, S(0x1.74b49cf3902d4p-2),
+                        S(".04"), S(".2"), S(".001"), 1600};
+    const WingSpar front{S(".25"), S(".004"), S(".025"), S(".0125")};
+    // Explicit test-only shear areas; no implicit value in beam preparation.
+    const S shear = front.width * front.height * 5 / 6;
+    const auto section = beam::rectangular_section(
+        {front.width, front.height, 2700, S("70e9"), S(".33"), shear, shear, "A5 inertia test"});
+    if (!section)
+        FAIL(section.error().operation.data());
+    const auto mesh = PgSparMesh::make(skin, grid, front, 2700, *section);
+    if (!mesh)
+        FAIL(mesh.error().operation.data());
+    verify_chain(&*mesh, grid, S("1e-130"));
+}
+TEST_CASE("A5 welded spar uses explicit beam ends and material frames from the Case",
+          "[CS-02][BM-D02][CN-D04]") {
+    auto prepare = [](const auto& catalog, const auto& si, const auto& layout, auto cap_skin,
+                      auto& budget, auto& issue, const auto&, const auto&) {
+        std::array<std::uint64_t, 16> ids{};
+        for (unsigned i = 0; i < 16; ++i)
+            ids[i] = 301 + i;
+        const PgSparLayout plan{0,
+                                ids,
+                                {0, 0, S("1.2"), S(".4"), S(1) / 6, S(0x1.74b49cf3902d4p-2),
+                                 S(".04"), S(".2"), S(".001"), 1600},
+                                {S(".25"), S(".004"), S(".025"), S(".0125")},
+                                2700,
+                                S("2e-16")};
+        auto result = read_wing_spar(*catalog, si, layout, plan, cap_skin, budget, {}, issue);
+        if (issue && issue->requirements) {
+            const auto& d = *issue->requirements;
+            FAIL("match " << static_cast<int>(d.field) << " " << d.target.value_or(999999) << " "
+                          << Text(d.path.get(), d.length));
+        }
+        REQUIRE(issue.has_value() != result.has_value());
+        return result;
+    };
+    const auto assembly = with_wing_inputs("spar", 42267, prepare);
+    if (!assembly)
+        FAIL(assembly.error().operation.data() << " " << static_cast<int>(assembly.error().code));
+    REQUIRE(assembly->beams.size() == 16);
+    REQUIRE(assembly->welds.size() == 15);
+    for (unsigned i = 0; i < 16; ++i)
+        REQUIRE(assembly->beams[i] == 301 + i);
+    for (unsigned i = 0; i < 15; ++i)
+        REQUIRE(assembly->welds[i] == 501 + i);
+    REQUIRE(abs(assembly->rectangle.shear_area_y - S(1) / 12000) < S("1e-50"));
+    REQUIRE(abs(assembly->rectangle.shear_area_z - S(1) / 12000) < S("1e-50"));
+    verify_chain(&assembly->mesh, assembly->skins.skins[0].grid(S("2e-16")), S("1e-94"));
+    for (auto [before, after] :
+         std::array{std::pair{R"("first_end":"end","second_end":"start")",
+                              R"("first_end":"start","second_end":"end")"},
+                    std::pair{R"("relative":{"origin":[0,0,0])", R"("relative":{"origin":[1,0,0])"},
+                    std::pair{R"("torsion":4.)", R"("torsion":5.)"},
+                    std::pair{R"("coordinate":{"kind":"arclength","length":7.)",
+                              R"("coordinate":{"kind":"arclength","length":6.)"},
+                    std::pair{R"("nodes":[{"origin":[4.)", R"("nodes":[{"origin":[3.)"}}) {
+        CAPTURE(before);
+        const auto bad = with_wing_inputs("spar", 42267, prepare, before, after);
+        REQUIRE_FALSE(bad);
+        REQUIRE((bad.error().code == Code::InvalidInput || bad.error().code == Code::Unsupported ||
+                 bad.error().code == Code::GeometryInvalid));
+    }
 }
 } // namespace spar_test
 TEST_CASE("A5 mass reads each of the 92 Case and SI pairs into its own slot",
