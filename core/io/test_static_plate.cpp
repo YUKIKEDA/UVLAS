@@ -775,6 +775,61 @@ TEST_CASE("A5 spar tangent bend requires an absent cubic on an active skin cell"
         REQUIRE(pivots.size() == 88);
     }
 }
+TEST_CASE("A5 box shares the spar material with trimmed web and ribs", "[CN-D06][CS-02]") {
+    auto prepare = [](const auto& catalog, const auto& si, const auto& layout, auto cap_skin,
+                      auto& budget, auto& issue, const auto&, const auto&) {
+        std::array<std::uint64_t, 16> beams{};
+        for (unsigned i = 0; i < 16; ++i)
+            beams[i] = 301 + i;
+        const PgSparLayout plan{0,
+                                beams,
+                                {0, 0, S("1.2"), S(".4"), S(1) / 6, S(0x1.74b49cf3902d4p-2),
+                                 S(".04"), S(".2"), S(".001"), 1600},
+                                {S(".25"), S(".004"), S(".025"), S(".0125")},
+                                2700,
+                                S("2e-16")};
+        const std::array ribs{WingRib{S(".3"), S(".1"), S(".9")},
+                              WingRib{S(".6"), S(".1"), S(".9")},
+                              WingRib{S(".9"), S(".1"), S(".9")}};
+        std::array<std::uint64_t, 4> members{705, 702, 701, 709};
+        const PgWebLayout web{2, members, S(".65"), S(".0008"), S(".025"), ribs};
+        auto result = read_wing_web(*catalog, si, layout, plan, web, cap_skin, budget, {}, issue);
+        REQUIRE(issue.has_value() != result.has_value());
+        if (result) {
+            REQUIRE(result->members.size() == 4);
+            for (unsigned i = 0; i < 4; ++i)
+                REQUIRE(result->members[i].member == members[i]);
+            members[3] = members[0];
+            DocumentBudget duplicate_budget{500000000};
+            const auto duplicate = read_wing_web(*catalog, si, layout, plan, web, cap_skin,
+                                                 duplicate_budget, {}, issue);
+            REQUIRE_FALSE(duplicate);
+            REQUIRE(duplicate.error().code == Code::InvalidInput);
+        }
+        return result;
+    };
+    const auto result = with_wing_inputs("box", 42270, prepare);
+    if (!result)
+        FAIL(result.error().operation.data() << " " << static_cast<int>(result.error().code));
+    REQUIRE(result->material == 2);
+    REQUIRE(result->law.young == S("70e9"));
+    REQUIRE(result->law.poisson == S(".33"));
+    REQUIRE(result->density == 2700);
+    // Independent integration of the web and the three retained ribs.
+    const std::array expected{
+        S("6.68809667081398088763199292119740e-2"), S("1.48484689162649583508796303951929e-2"),
+        S("1.26884689162649583508796303951929e-2"), S("1.05284689162649583508796303951929e-2")};
+    for (unsigned i = 0; i < 4; ++i)
+        REQUIRE(abs(result->members[i].moments.mass - expected[i]) < S("1e-29"));
+    for (auto [before, after] : std::array{
+             std::pair{R"("id":"2","young":70000000000)", R"("id":"2","young":71000000000)"},
+             std::pair{R"("poisson":0.33,"density":2700)", R"("poisson":0.32,"density":2700)"},
+             std::pair{R"("poisson":0.33,"density":2700)", R"("poisson":0.33,"density":2701)"}}) {
+        const auto bad = with_wing_inputs("box", 42270, prepare, before, after);
+        REQUIRE_FALSE(bad);
+        REQUIRE(bad.error().code == Code::InvalidInput);
+    }
+}
 } // namespace spar_test
 TEST_CASE("A5 mass reads each of the 92 Case and SI pairs into its own slot",
           "[CS-02][CN-D06][SH-D07]") {

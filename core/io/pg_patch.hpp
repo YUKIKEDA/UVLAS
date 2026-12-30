@@ -87,4 +87,27 @@ struct PgCaseSpar {
 read_wing_spar(const FieldCatalog&, const InputDocument& requirements,
                std::span<const PgSkinLayout>, const PgSparLayout&, PgPatchLimits, DocumentBudget&,
                std::stop_token, std::optional<PgPatchIssue>&) noexcept;
+// Explicit trim layout in SI, outside FD-03. Member IDs name the
+// continuous rear web followed by the ribs in increasing span order.
+struct PgWebLayout {
+    std::uint64_t material;
+    std::span<const std::uint64_t> members;
+    structure::shell::Scalar fraction, thickness, depth;
+    std::span<const structure::shell::WingRib> ribs;
+};
+struct PgWebMass {
+    std::uint64_t member;
+    structure::shell::MassMoments moments;
+};
+struct PgCaseWeb {
+    PgCaseSpar spar;
+    std::uint64_t material;
+    structure::shell::Isotropic law;
+    structure::shell::Scalar density;
+    std::vector<PgWebMass> members; // excludes skins and beam
+};
+[[nodiscard]] numeric::Result<PgCaseWeb>
+read_wing_web(const FieldCatalog&, const InputDocument& requirements, std::span<const PgSkinLayout>,
+              const PgSparLayout&, const PgWebLayout&, PgPatchLimits, DocumentBudget&,
+              std::stop_token, std::optional<PgPatchIssue>&) noexcept;
 } // namespace uvlas::io
