@@ -42,6 +42,10 @@ public:
     [[nodiscard]] static numeric::Result<Owner>
     prepare_flutter(StaticInput&&, coupled::transfer::Key, const StaticRunLimits&,
                     const coupled::j1::TransientControls&, const std::stop_token& = {}) noexcept;
+    [[nodiscard]] const StaticInput& input() const& noexcept {
+        return *source_;
+    }
+    const StaticInput& input() const&& = delete;
     [[nodiscard]] std::size_t order() const noexcept {
         return order_;
     }
