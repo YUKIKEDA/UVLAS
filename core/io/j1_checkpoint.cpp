@@ -15,7 +15,8 @@ save_j1_checkpoint(const std::filesystem::path& parent, std::uint64_t number, co
     const auto chunks = j1_chunks(run, key, epoch, image, execution, limits.stencil, stop);
     if (!chunks)
         return std::unexpected(chunks.error());
-    return checkpoint_detail::commit(parent, number, *ids, *chunks, limits.directory, stop);
+    return checkpoint_detail::commit(parent, number, *ids, *chunks, limits.directory, stop,
+                                     limits.pinned);
 }
 numeric::Result<RestartedJ1> resume_j1_checkpoint(const std::filesystem::path& parent,
                                                   checkpoint_detail::SavedDirectory saved,

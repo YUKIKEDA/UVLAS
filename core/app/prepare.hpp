@@ -8,10 +8,10 @@ namespace uvlas::app {
                                             const std::stop_token& = {}) noexcept;
 [[nodiscard]] numeric::Result<std::string>
 run_static(const io::CheckedCase&, const std::filesystem::path&, std::optional<std::string_view>,
-           unsigned intervals, const std::stop_token& = {}) noexcept;
-[[nodiscard]] numeric::Result<std::string> run_static(const std::filesystem::path&,
-                                                      const std::filesystem::path&,
-                                                      std::optional<std::string_view>,
-                                                      unsigned intervals,
-                                                      const std::stop_token& = {}) noexcept;
+           unsigned intervals, const std::stop_token& = {},
+           const std::filesystem::path* resume = nullptr) noexcept;
+[[nodiscard]] numeric::Result<std::string>
+run_static(const std::filesystem::path&, const std::filesystem::path&,
+           std::optional<std::string_view>, unsigned intervals, const std::stop_token& = {},
+           const std::filesystem::path* resume = nullptr) noexcept;
 } // namespace uvlas::app

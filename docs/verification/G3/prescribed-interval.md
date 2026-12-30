@@ -38,8 +38,41 @@ cmp "$work/stdout.csv" "$work/results/observations.csv"
 ctest --test-dir "$build" -R '^(static_plate|run_parity)$' --output-on-failure
 ```
 
+## 第2刻みからの再開
+
+[別プロセス試験](../../../core/io/prescribed_process.py)では、0.50秒で保存した118チャンクとマニフェストを読み取り、第4刻みまで進める。比較対象は連続実行で得た構造と全後流の二つのバイナリで、両方とも全バイトが一致した。
+
+[公開入口の試験](../../../core/app/test_run.py)では、同じ迎角0度のCaseで `output.checkpoint` を次のように指定し、Case原文に合わせてSI条件ファイルの長さとハッシュを更新する。
+
+```json
+{"kind":"on","every_steps":2,"directory":"history","retain":2}
+```
+
+CLIでは元のCaseを `--case` で指定する。初回実行で生成した `history/checkpoint-2` を使い、第2刻みで中断した状態から続ける例を示す。
+
+```sh
+uvlas resume history/checkpoint-2 --case case.json --si-requirements case.si \
+    --wake-age-step-seconds 0.25 --wake-age-intervals 2
+```
+
+Pythonでも元のCaseファイルと同じSI条件を指定する。
+
+```python
+import uvlas
+
+answer = uvlas.resume(
+    "history/checkpoint-2", case="case.json", si_requirements="case.si",
+    wake_age_step_seconds="0.25", wake_age_intervals=2,
+)
+assert answer.ok, answer.failure.operation
+```
+
+CLIとPythonでは、Caseファイルを別々の作業ディレクトリに置く。どちらも最初の実行が第2刻みで止まった状態を用意し、第4刻みの保存先と結果の出力先がまだ存在しないことを確認する。元のCaseは初期条件を含む。保存前の経過時間と反復数を引き継ぎ、再構築時間も計上する。後続の0.75秒と1秒の48成分だけをCSVに書き、Linuxでは両入口とも連続実行の同じ時刻の行とバイト単位で一致した。第4刻みで次の保存先を確定する。既存の結果や確定済みの番号は上書きしない。
+
+保存先のディレクトリ名はCaseファイルのあるディレクトリを基準に指定する。英小文字、数字、ハイフン、下線からなる64文字以内の単一名に限る。初回は新しいディレクトリを作る。再開時には既存の保存先も使える。全保存回数が `retain` を超える入力は、古い保存先の削除が必要になるため受け付けない。終端で残りの刻みがない場合も再開の対象外とする。
+
 ## 判定範囲
 
 初期後流と物理時刻の刻みが異なると入力不正で停止する。後流上限を5、または刻み数上限を3にした場合は、出力を始める前に資源超過で停止し、観測CSVを残さない。
 
-この結果は平衡を保つ場合の時間進行を検証している。迎角を与えた応答の精度、自由移流、公開入口での保存・再開、複数区間と不連続イベント、全体のメモリ上限、Windowsでの再現性は未認定である。
+この結果は平衡を保つ場合の時間進行を検証している。迎角を与えた応答の精度、自由移流、保存世代の削除、複数区間と不連続イベント、全体のメモリ上限、Windowsでの再現性は未認定である。

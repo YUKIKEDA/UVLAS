@@ -3,6 +3,7 @@
 #include "app/catalog.hpp"
 #include "app/static_output.hpp"
 #include "io/external_detail.hpp"
+#include "io/prescribed_checkpoint.hpp"
 #include "io/static_files.hpp"
 #include "io/traction_execution.hpp"
 
@@ -160,12 +161,12 @@ public:
         return std::unexpected(numeric::Failure(numeric::Code::ResourceExceeded, "run.samples"));
     }
 };
-numeric::Result<std::string> integrate(const io::ReferenceInput& source,
-                                       const std::string& destination,
-                                       const std::filesystem::path& si,
-                                       const io::Rational& requested, unsigned intervals,
-                                       const std::stop_token& stop) {
+numeric::Result<std::string>
+integrate(const io::CheckedCase& checked, const std::filesystem::path* resume,
+          const std::string& destination, const std::filesystem::path& si,
+          const io::Rational& requested, unsigned intervals, const std::stop_token& stop) {
     using namespace io::schema_detail;
+    const auto& source = checked.input();
     auto prepared = io::prepare_prescribed_files(source, si, files, stop);
     const auto* policy = prepared ? &prepared->equilibrium().numerics() : nullptr;
     auto fail = [&](numeric::Failure failure) {
@@ -251,10 +252,49 @@ numeric::Result<std::string> integrate(const io::ReferenceInput& source,
     controls.solve.endpoint.derivative.reduced = allowance;
     Samples samples(*prepared, cfg.observations, stop, static_cast<std::uint64_t>(cadence));
     const auto shell = prepared->equilibrium().plate().input().data().shell;
+    const auto checkpoint = field(field(root, "output"), "checkpoint");
+    std::optional<io::PrescribedCheckpoint> disk;
+    if (resume || tag(checkpoint) == "on") {
+        constexpr io::ManifestLimits manifest{acquisition.input, 32ULL << 20, 256, 4,
+                                              10000000,          32000000};
+        const coupled::j1::EndpointHistoryLimits history{
+            {{{10000000, exact, exact}, 10000000}, 32000000}, 64000000, exact};
+        const io::CaseReplayLimits replay{{history, {256, 10000000, 32000000, exact}},
+                                          exact,
+                                          {4096, 4096, 64, {manifest, 256, 8, 64000000, 128000000}},
+                                          plate.each,
+                                          {10000, 10000000, 100000000, {16384, 100000}}};
+        disk.emplace(io::PrescribedCheckpoint{
+            checked, replay, {}, {}, static_cast<std::uint64_t>(max_bytes)});
+        if (resume)
+            disk->resume = *resume;
+        if (tag(checkpoint) == "on") {
+            const auto stride_save = integer(field(checkpoint, "every_steps"));
+            const auto retain = integer(field(checkpoint, "retain"));
+            const auto name = text(field(checkpoint, "directory"));
+            // Only runs that need no eviction. Never remove a prior committed directory.
+            if (stride_save <= 0 || retain <= 0 ||
+                sample_count >= (io::Rational(retain) + 1) * stride_save || name == destination ||
+                name.empty() || name.size() > 64 || !std::ranges::all_of(name, [](char c) {
+                    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+                }))
+                return fail(numeric::Failure(numeric::Code::Unsupported, "run.checkpoint_policy"));
+            disk->save.emplace(io::PrescribedCheckpoint::Save{
+                std::string(name), static_cast<std::uint64_t>(stride_save),
+                io::PrescribedCheckpoint::Root::Case});
+        }
+    }
     auto run = io::run_prescribed_plate(*prepared, {1, 1, shell, 1, 1}, cfg, initial, controls,
-                                        stop, &samples);
+                                        stop, &samples, disk ? &*disk : nullptr);
     if (!run)
         return fail(run.error());
+    if (resume && !samples.later.empty()) {
+        const auto& first = samples.later.front();
+        return publish_static(source, destination, &requested, intervals, policy,
+                              Publication{first.values, run->execution, nullptr,
+                                          std::span(samples.later).subspan(1), first.accepted},
+                              stop);
+    }
     if (!samples.first || samples.later.empty())
         return fail(numeric::Failure(numeric::Code::StaleGeneration, "run.samples"));
     return publish_static(source, destination, &requested, intervals, policy,
@@ -265,13 +305,18 @@ numeric::Result<std::string> integrate(const io::ReferenceInput& source,
 numeric::Result<std::string> run_static(const io::CheckedCase& checked,
                                         const std::filesystem::path& si,
                                         std::optional<std::string_view> seconds, unsigned intervals,
-                                        const std::stop_token& stop) noexcept try {
+                                        const std::stop_token& stop,
+                                        const std::filesystem::path* resume) noexcept try {
     const auto& source = checked.input();
-    auto origin = source.check_origin(io::CaseUse::Run);
+    auto origin = source.check_origin(resume ? io::CaseUse::Resume : io::CaseUse::Run);
     if (!origin)
         return std::unexpected(origin.error());
     const auto analysis = io::schema_detail::field(
         io::schema_detail::ExternalAccess::root(source.catalog()), "analysis");
+    const bool transient = io::schema_detail::tag(analysis) == "transient" &&
+                           io::schema_detail::tag(analysis, "physics") == "coupled";
+    if (resume && !transient)
+        return std::unexpected(numeric::Failure(numeric::Code::Unsupported, "resume.analysis"));
     if (io::schema_detail::tag(analysis) == "static" &&
         io::schema_detail::tag(analysis, "physics") == "structural") {
         if (seconds)
@@ -307,12 +352,11 @@ numeric::Result<std::string> run_static(const io::CheckedCase& checked,
     if (!intervals)
         return std::unexpected(
             numeric::Failure(numeric::Code::InvalidInput, "run.wake_age_intervals"));
-    auto destination = static_destination(source);
+    auto destination = static_destination(source, transient);
     if (!destination)
         return std::unexpected(destination.error());
-    if (io::schema_detail::tag(analysis) == "transient" &&
-        io::schema_detail::tag(analysis, "physics") == "coupled")
-        return integrate(source, *destination, si, *step, intervals, stop);
+    if (transient)
+        return integrate(checked, resume, *destination, si, *step, intervals, stop);
     auto model = io::prepare_static_files(source, si, files, stop);
     if (!model)
         return publish_static(source, *destination, &*step, intervals, nullptr,
@@ -336,10 +380,11 @@ numeric::Result<std::string> run_static(const io::CheckedCase& checked,
 numeric::Result<std::string> run_static(const std::filesystem::path& path,
                                         const std::filesystem::path& si,
                                         std::optional<std::string_view> seconds, unsigned intervals,
-                                        const std::stop_token& stop) noexcept {
+                                        const std::stop_token& stop,
+                                        const std::filesystem::path* resume) noexcept {
     auto source = load_case(path, stop);
     if (!source)
         return std::unexpected(source.error());
-    return run_static(*source, si, seconds, intervals, stop);
+    return run_static(*source, si, seconds, intervals, stop, resume);
 }
 } // namespace uvlas::app

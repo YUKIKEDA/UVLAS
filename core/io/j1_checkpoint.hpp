@@ -8,6 +8,7 @@ struct J1CheckpointLimits {
     StencilLimits stencil;
     structure::PgTraceLimits fields;
     checkpoint_detail::DirectoryLimits directory;
+    const reference_detail::Handle* pinned = nullptr;
 };
 // Fixed-step, host-selected parent. No fingerprints from a caller or persisted
 // manifest are used as expected values. A specific selection never falls back.

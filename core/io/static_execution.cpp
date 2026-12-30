@@ -1,6 +1,7 @@
 #include "io/static_execution.hpp"
 
 #include "coupled/material_history.hpp"
+#include "io/checkpoint_native.hpp"
 #include "io/prescribed_checkpoint.hpp"
 
 #include <algorithm>
@@ -18,6 +19,25 @@ T take(numeric::Result<T> value) {
     if (!value)
         throw value.error();
     return std::move(*value);
+}
+reference_detail::Handle output_parent(const PrescribedCheckpoint& disk) {
+    try {
+        const auto& root = reference_detail::RestartAccess::root(disk.source.input());
+        const auto name = disk.save->parent.string();
+        try {
+            return checkpoint_native::directory(root, name, true);
+        } catch (Code code) {
+            if (!disk.resume || code != Code::InvalidInput)
+                throw;
+            // The interrupted run may already have committed earlier checkpoints.
+            // Native publication still rejects duplicate destination numbers.
+            return checkpoint_native::directory(root, name, false);
+        }
+    } catch (Code code) {
+        throw Failure(code, "interval.checkpoint_parent");
+    } catch (const reference_detail::Stop& error) {
+        throw Failure(error.code, "interval.checkpoint_parent");
+    }
 }
 StaticRun solve_plate(const StaticInput& input, coupled::transfer::Key key,
                       const Rational& age_step, const StaticRunLimits& limits,
@@ -164,6 +184,7 @@ run_prescribed_plate(const PrescribedInput& source, coupled::transfer::Key key,
             std::vector<j1::EndpointForcing> samples;
             std::optional<J1RunView> view;
             std::optional<j1::ParentHistory> prior;
+            std::optional<reference_detail::Handle> directory;
             std::uint64_t first = 0;
             if (disk) {
                 const auto& plan = disk->limits;
@@ -208,6 +229,8 @@ run_prescribed_plate(const PrescribedInput& source, coupled::transfer::Key key,
                         x.parent->wake()->material_epoch().value != limits.wake_intervals + first)
                         throw Failure(Code::InvalidInput, "interval.resume_range");
                 }
+                if (disk->save && disk->save->root == PrescribedCheckpoint::Root::Case)
+                    directory.emplace(output_parent(*disk));
             }
             if (recorder && !first) {
                 auto status = recorder->begin(model, start);
@@ -228,35 +251,42 @@ run_prescribed_plate(const PrescribedInput& source, coupled::transfer::Key key,
                     x.parent->wake()->epoch().value != n + 1 ||
                     x.parent->wake()->material_epoch().value != limits.wake_intervals + n + 1)
                     throw Failure(Code::StaleGeneration, "interval.epoch");
-                if (disk && disk->save) {
-                    const auto& plan = disk->limits;
-                    const auto& history = plan.stencil.history;
-                    const auto stride = disk->save->every;
-                    const auto index = n + 1;
-                    if (index % stride == 0) {
-                        j1::InitialHistory initial;
-                        if (n == 0)
-                            initial = take(j1::save_material_history(
-                                model, view->start, start.initial, *replay->material,
-                                initial_limits, history.start, stop));
-                        if (n && !prior)
-                            throw Failure(Code::StaleGeneration, "interval.predecessor");
-                        const auto pred =
-                            n ? j1::Predecessor{std::cref(*prior)}
-                              : j1::Predecessor{std::span<const unsigned char>(initial)};
-                        const auto image = take(
-                            j1::save_endpoint(model, pred, samples[static_cast<std::size_t>(n)],
-                                              last->step.endpoint, *replay, history, stop));
-                        (void)take(save_j1_checkpoint(
-                            disk->save->parent, index, *view, x.parent->grid().key, {index}, image,
-                            clock, {plan.stencil, plan.fields, plan.acquisition.directory}, stop));
+                if (disk && disk->save)
+                    try {
+                        const auto& plan = disk->limits;
+                        const auto& history = plan.stencil.history;
+                        const auto stride = disk->save->every;
+                        const auto index = n + 1;
+                        if (index % stride == 0) {
+                            j1::InitialHistory initial;
+                            if (n == 0)
+                                initial = take(j1::save_material_history(
+                                    model, view->start, start.initial, *replay->material,
+                                    initial_limits, history.start, stop));
+                            if (n && !prior)
+                                throw Failure(Code::StaleGeneration, "interval.predecessor");
+                            const auto pred =
+                                n ? j1::Predecessor{std::cref(*prior)}
+                                  : j1::Predecessor{std::span<const unsigned char>(initial)};
+                            const auto image = take(
+                                j1::save_endpoint(model, pred, samples[static_cast<std::size_t>(n)],
+                                                  last->step.endpoint, *replay, history, stop));
+                            (void)take(save_j1_checkpoint(
+                                disk->save->parent, index, *view, x.parent->grid().key, {index},
+                                image, clock,
+                                {plan.stencil, plan.fields, plan.acquisition.directory,
+                                 directory ? &*directory : nullptr},
+                                stop));
+                        }
+                        prior.reset();
+                        if (index < steps && (index + 1) % stride == 0)
+                            prior.emplace(take(j1::save_transient_parent(
+                                model, last->step.endpoint, solve.endpoint, history.start.blocks,
+                                stop)));
+                    } catch (Failure& failure) {
+                        failure.accepted = numeric::AcceptedId{n + 1};
+                        throw;
                     }
-                    prior.reset();
-                    if (index < steps && (index + 1) % stride == 0)
-                        prior.emplace(take(j1::save_transient_parent(model, last->step.endpoint,
-                                                                     solve.endpoint,
-                                                                     history.start.blocks, stop)));
-                }
                 if (recorder) {
                     auto status = recorder->accept(model, *last, take(clock.inspect(stop)));
                     if (!status) {

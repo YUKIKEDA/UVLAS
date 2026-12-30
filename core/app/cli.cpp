@@ -33,7 +33,8 @@ template <class Char>
 int run(int argc, Char** argv, std::basic_string_view<Char> command,
         std::basic_string_view<Char> prepare, std::basic_string_view<Char> si,
         std::basic_string_view<Char> info, std::basic_string_view<Char> solve,
-        std::basic_string_view<Char> age, std::basic_string_view<Char> rows) try {
+        std::basic_string_view<Char> age, std::basic_string_view<Char> rows,
+        std::basic_string_view<Char> resume, std::basic_string_view<Char> case_key) try {
     using View = std::basic_string_view<Char>;
     if (argc == 2 && View(argv[1]) == info) {
         auto result = uvlas::app::build_info();
@@ -41,13 +42,18 @@ int run(int argc, Char** argv, std::basic_string_view<Char> command,
             return failure("--build-info", result.error());
         return std::puts(result->json.c_str()) < 0 || std::fflush(stdout) != 0 ? 1 : 0;
     }
-    if ((argc == 5 || argc == 7 || argc == 9) && View(argv[1]) == solve) {
+    const bool restarting = argc > 1 && View(argv[1]) == resume;
+    const auto count = argc - (restarting ? 2 : 0);
+    if ((count == 5 || count == 7 || count == 9) && (restarting || View(argv[1]) == solve)) {
+        const Char* model = restarting ? nullptr : argv[2];
         const Char* requirements = nullptr;
         const Char* increment = nullptr;
         unsigned intervals = 0;
         for (int i = 3; i < argc; i += 2) {
             const View key(argv[i]);
-            if (key == si && !requirements)
+            if (key == case_key && restarting && !model)
+                model = argv[i + 1];
+            else if (key == si && !requirements)
                 requirements = argv[i + 1];
             else if (key == age && !increment)
                 increment = argv[i + 1];
@@ -65,7 +71,7 @@ int run(int argc, Char** argv, std::basic_string_view<Char> command,
             } else
                 return 2;
         }
-        if (!requirements || (intervals && !increment))
+        if (!model || !requirements || (intervals && !increment))
             return 2;
         std::string seconds;
         if (increment)
@@ -74,12 +80,13 @@ int run(int argc, Char** argv, std::basic_string_view<Char> command,
                     return 2;
                 seconds.push_back(static_cast<char>(c));
             }
+        const std::filesystem::path selected(argv[2]);
         auto answer = uvlas::app::run_static(
-            std::filesystem::path(argv[2]), std::filesystem::path(requirements),
+            std::filesystem::path(model), std::filesystem::path(requirements),
             increment ? std::optional<std::string_view>(seconds) : std::nullopt,
-            intervals ? intervals : 1);
+            intervals ? intervals : 1, {}, restarting ? &selected : nullptr);
         if (!answer)
-            return failure("run", answer.error());
+            return failure(restarting ? "resume" : "run", answer.error());
 #ifdef _WIN32
         if (_setmode(_fileno(stdout), _O_BINARY) == -1)
             return 1;
@@ -100,7 +107,10 @@ int run(int argc, Char** argv, std::basic_string_view<Char> command,
         std::fputs("usage: uvlas --build-info | uvlas si-catalog case.json | uvlas prepare "
                    "case.json --si-requirements "
                    "requirements.json | uvlas run case.json --si-requirements requirements.json "
-                   "[--wake-age-step-seconds S [--wake-age-intervals N]]\n",
+                   "[--wake-age-step-seconds S [--wake-age-intervals N]] | uvlas resume checkpoint "
+                   "--case case.json "
+                   "--si-requirements requirements.json --wake-age-step-seconds S "
+                   "[--wake-age-intervals N]\n",
                    stderr);
         return 2;
     }
@@ -129,13 +139,15 @@ int wmain(int argc, wchar_t** argv) {
     return run(argc, argv, std::wstring_view(L"si-catalog"), std::wstring_view(L"prepare"),
                std::wstring_view(L"--si-requirements"), std::wstring_view(L"--build-info"),
                std::wstring_view(L"run"), std::wstring_view(L"--wake-age-step-seconds"),
-               std::wstring_view(L"--wake-age-intervals"));
+               std::wstring_view(L"--wake-age-intervals"), std::wstring_view(L"resume"),
+               std::wstring_view(L"--case"));
 }
 #else
 int main(int argc, char** argv) {
     return run(argc, argv, std::string_view("si-catalog"), std::string_view("prepare"),
                std::string_view("--si-requirements"), std::string_view("--build-info"),
                std::string_view("run"), std::string_view("--wake-age-step-seconds"),
-               std::string_view("--wake-age-intervals"));
+               std::string_view("--wake-age-intervals"), std::string_view("resume"),
+               std::string_view("--case"));
 }
 #endif

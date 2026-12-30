@@ -4,7 +4,10 @@
 #include <filesystem>
 namespace uvlas::io {
 class ReferenceInput;
+namespace reference_detail {
+class Handle;
 }
+} // namespace uvlas::io
 namespace uvlas::io::checkpoint_detail {
 // Container layer only. The owning solver derives fingerprints on both sides.
 struct DirectoryLimits {
@@ -44,12 +47,11 @@ acquire_case(const ReferenceInput&, const Fingerprints&, RestartLimits,
 [[nodiscard]] numeric::Result<LoadedDirectory>
 acquire_selected(const std::filesystem::path&, const Fingerprints&, DirectoryLimits,
                  const std::stop_token& stop = {}) noexcept;
-// Host-selected parent, independent of the Case-relative root.
-[[nodiscard]] numeric::Result<SavedDirectory> commit(const std::filesystem::path& parent,
-                                                     std::uint64_t number, const Fingerprints&,
-                                                     std::span<const CheckpointChunk>,
-                                                     DirectoryLimits,
-                                                     const std::stop_token& stop = {}) noexcept;
+// A pinned parent supersedes the host path. Never reopen the Case root by name.
+[[nodiscard]] numeric::Result<SavedDirectory>
+commit(const std::filesystem::path& parent, std::uint64_t number, const Fingerprints&,
+       std::span<const CheckpointChunk>, DirectoryLimits, const std::stop_token& stop = {},
+       const reference_detail::Handle* pinned = nullptr) noexcept;
 [[nodiscard]] numeric::Result<LoadedDirectory> acquire(const std::filesystem::path& parent,
                                                        SavedDirectory, const Fingerprints&,
                                                        DirectoryLimits,

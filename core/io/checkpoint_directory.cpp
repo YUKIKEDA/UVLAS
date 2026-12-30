@@ -237,8 +237,8 @@ numeric::Result<CaseDirectory> acquire_case(const ReferenceInput& input, const F
 numeric::Result<SavedDirectory> commit(const std::filesystem::path& path, U number,
                                        const Fingerprints& ids,
                                        std::span<const CheckpointChunk> chunks,
-                                       DirectoryLimits limits,
-                                       const std::stop_token& stop) noexcept {
+                                       DirectoryLimits limits, const std::stop_token& stop,
+                                       const Handle* pinned) noexcept {
     return guarded([&] {
         Context ctx{limits, stop};
         ctx.poll();
@@ -260,7 +260,8 @@ numeric::Result<SavedDirectory> commit(const std::filesystem::path& path, U numb
         for (const auto& c : chunks)
             files.push_back(filename(c.name));
         files.emplace_back("manifest.json");
-        const auto parent = ref::open_root(path);
+        auto opened = pinned ? Handle{} : ref::open_root(path);
+        const auto& parent = pinned ? *pinned : opened;
         auto stage = native::directory(parent, temporary, true);
         std::size_t started = 0;
         try {
