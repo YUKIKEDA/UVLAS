@@ -25,7 +25,7 @@ using grid::Work;
 using WakeTrial = std::optional<std::span<const AgePoint>>;
 transfer::Prepared discretize(const PgGlobalPatch& patch, const PgValues& q, const Conditions& a,
                               const Limits& limits, Work& work, Variations* delta = nullptr,
-                              WakeTrial wake = {}) {
+                              WakeTrial wake = {}, std::span<const AgePoint> change = {}) {
     const std::uint64_t m = a.chordwise, n = a.spanwise;
     if (!a.intervals || a.step <= 0)
         throw Failure(Code::InvalidInput, "j1.step");
@@ -40,12 +40,18 @@ transfer::Prepared discretize(const PgGlobalPatch& patch, const PgValues& q, con
     if (wake && (first > mesh.points.size() || wake->size() != mesh.points.size() - first))
         throw Failure(Code::InvalidInput, "j1.wake.size");
     if (delta) {
+        if (wake && change.size() != wake->size())
+            throw Failure(Code::InvalidInput, "j1.wake.direction");
         grid::propagate(*delta, mesh, limits.conversion, work);
         const auto attached = delta->points.size();
         for (std::uint64_t age = 0; age < a.intervals; ++age)
             for (std::uint64_t j = 0; j <= n; ++j) {
                 work.tick();
-                const auto variation = delta->points[attached - (n + 1) + j].location;
+                const auto offset = age * (n + 1) + j;
+                if (wake && change[offset].id.value != attached + offset)
+                    throw Failure(Code::InvalidInput, "j1.wake.direction.id");
+                const auto variation =
+                    wake ? change[offset].current : delta->points[attached - (n + 1) + j].location;
                 delta->points.push_back({{attached + age * (n + 1) + j}, variation, {}});
             }
     }
@@ -127,11 +133,12 @@ aero::detail::WingTangent wing_derivative(const shell::PlateTrial& trial, const 
                                           const Conditions& a, const TangentLimits& budget,
                                           Work& work, Variations& v,
                                           aero::detail::CirculationMode circulation,
-                                          transfer::Widths& conversion) {
+                                          transfer::Widths& conversion, WakeTrial wake = {},
+                                          std::span<const AgePoint> change = {}) {
     const auto& limits = budget.value;
     const auto& stop = work.stop;
 
-    auto prepared = discretize(trial.patch, position, a, limits, work, &v);
+    auto prepared = discretize(trial.patch, position, a, limits, work, &v, wake, change);
     conversion = prepared.error;
 
     const aero::detail::WingInput input{
@@ -197,10 +204,13 @@ numeric::Result<FreeCandidate> evaluate_free(const structure::shell::PlateTrial&
     return FreeCandidate{std::move(*base), std::move(*age)};
 }
 
-numeric::Result<Linearization> linearize(const structure::shell::PlateTrial& trial,
-                                         structure::PgChartInput position, Direction direction,
-                                         const Conditions& a, const TangentLimits& budget,
-                                         const std::stop_token& stop) noexcept try {
+namespace {
+numeric::Result<Linearization> linearize_impl(WakeTrial wake, std::span<const AgePoint> change,
+                                              AgeBalance* age,
+                                              const structure::shell::PlateTrial& trial,
+                                              structure::PgChartInput position, Direction direction,
+                                              const Conditions& a, const TangentLimits& budget,
+                                              const std::stop_token& stop) noexcept try {
     const auto& limits = budget.value;
     Work work{limits.actions, stop};
     work.tick();
@@ -211,7 +221,9 @@ numeric::Result<Linearization> linearize(const structure::shell::PlateTrial& tri
         structure::shell::plate_action(trial, position, direction.free, {}, limits.plate, stop));
     Variations v{base.structure_action.direction, {}, {}, {}};
     auto response = wing_derivative(trial, base.structure_action.position, a, budget, work, v,
-                                    direction.circulation, base.conversion);
+                                    direction.circulation, base.conversion, wake, change);
+    if (age)
+        *age = take(detail::age_action(response.value, a, budget, v.points, response.rows, stop));
     out.direction_error = v.error;
     base.wing = std::move(response.value);
     out.rows = std::move(response.rows);
@@ -230,6 +242,25 @@ numeric::Result<Linearization> linearize(const structure::shell::PlateTrial& tri
     return std::unexpected(Failure(Code::PrecisionUnresolved, "j1.tangent.arithmetic"));
 }
 
+} // namespace
+numeric::Result<Linearization> linearize(const structure::shell::PlateTrial& trial,
+                                         structure::PgChartInput position, Direction direction,
+                                         const Conditions& a, const TangentLimits& budget,
+                                         const std::stop_token& stop) noexcept {
+    return linearize_impl({}, {}, nullptr, trial, position, direction, a, budget, stop);
+}
+numeric::Result<FreeAction> linearize_free(const structure::shell::PlateTrial& trial,
+                                           structure::PgChartInput position, Direction direction,
+                                           const Conditions& a, std::span<const AgePoint> wake,
+                                           std::span<const AgePoint> change,
+                                           const TangentLimits& budget,
+                                           const std::stop_token& stop) noexcept {
+    AgeBalance age{};
+    auto result = linearize_impl(wake, change, &age, trial, position, direction, a, budget, stop);
+    if (!result)
+        return std::unexpected(result.error());
+    return FreeAction{std::move(*result), std::move(age)};
+}
 numeric::Result<State> detail::projected_trial(const shell::PlateTrial& trial, PgChartInput free,
                                                const shell::PlateStiffness& full, PgTraceId id,
                                                const Conditions& a, const NewtonLimits& budget,
