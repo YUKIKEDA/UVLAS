@@ -49,7 +49,8 @@ public:
     // The original physical operator shares the search's forward quota.
     [[nodiscard]] numeric::Result<numeric::CheckedRates>
     check_right(const numeric::ArnoldiCandidates&, std::size_t index, std::uint64_t scope,
-                const std::stop_token& = {}) noexcept;
+                const std::stop_token& = {},
+                std::optional<numeric::ResidualCheck>* = nullptr) noexcept;
     // Candidate generation alone never discharges the physical requirements.
     [[nodiscard]] std::expected<numeric::ArnoldiCandidates, numeric::ArnoldiFailure>
     extract(const std::stop_token& = {}) noexcept;

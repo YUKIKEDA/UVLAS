@@ -136,7 +136,10 @@ public:
 } // namespace
 numeric::Result<numeric::CheckedRates>
 FlutterExtraction::check_right(const numeric::ArnoldiCandidates& batch, std::size_t index,
-                               std::uint64_t scope, const std::stop_token& stop) noexcept try {
+                               std::uint64_t scope, const std::stop_token& stop,
+                               std::optional<numeric::ResidualCheck>* residual) noexcept try {
+    if (residual)
+        residual->reset();
     if (busy_.test_and_set())
         throw Code::InvalidInput;
     Release release{busy_};
@@ -165,8 +168,8 @@ FlutterExtraction::check_right(const numeric::ArnoldiCandidates& batch, std::siz
     if (diagonal_.size() > remaining / pair_stride)
         throw Code::ResourceExceeded;
     const auto pair_bytes = diagonal_.size() * pair_stride;
-    const numeric::PairLimits limits{policy_.limits.order, pair_bytes,
-                                     work_.workspace.integer_bits};
+    const numeric::PairLimits limits{policy_.limits.order, pair_bytes, work_.workspace.integer_bits,
+                                     residual};
     if (!comparison_)
         comparison_.emplace(work_.stamp, point_->model(), point_->endpoint());
     const coupled::j1::HistoryVerification verification{

@@ -415,8 +415,9 @@ def make(output, label):
                 branch[i]["values"] = case["numerics"]["scales"][i]["values"] = values
         if label == "solve-flutter-limited":
             eigen["limits"]["maximum_forward"] = 1
-        if label == "solve-flutter-extract":
-            eigen.update(ncv=8, backend_tolerance=1e-10)
+        if label in ("solve-flutter-extract", "solve-flutter-wide-search"):
+            refined = label == "solve-flutter-wide-search"
+            eigen.update(ncv=16 if refined else 8, backend_tolerance=1e-14 if refined else 1e-10)
             eigen["limits"]["maximum_backend_iterations"] = 8
         if label.startswith("solve-flutter-metric"):
             arc = analysis["branches"][0]["continuation"]["arclength"]
@@ -501,6 +502,7 @@ for name in [
     "solve-start-free-plus",
     "solve-flutter-free-plus",
     "solve-flutter-extract",
+    "solve-flutter-wide-search",
     "solve-flutter-limited",
     "solve-flutter-visit-free-zero",
     "solve-flutter-visit-global-free-zero",

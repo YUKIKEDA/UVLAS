@@ -26,8 +26,10 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <iterator>
+#include <sstream>
 #include <string>
 
 namespace {
@@ -1414,8 +1416,9 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
     REQUIRE_FALSE(FlutterMode::match(first, second, *search, budget, trace.integer_bits));
 }
 FlutterExtraction::Owner native_point(const std::string& label,
-                                      uvlas::numeric::EigenStamp* stamp = nullptr) {
-    auto input = flutter_point(label);
+                                      uvlas::numeric::EigenStamp* stamp = nullptr,
+                                      const Rational& speed = 8) {
+    auto input = flutter_point(label, 1, speed);
     REQUIRE(input);
     const auto& data = input->plate().input().data();
     REQUIRE(data.window);
@@ -1435,6 +1438,55 @@ FlutterExtraction::Owner native_point(const std::string& label,
     if (!result)
         FAIL(result.error().operation.data() << " code " << static_cast<int>(result.error().code));
     return std::move(*result);
+}
+TEST_CASE("Native six metre per second physical residual audit",
+          "[.ritz-audit][CS-02][J1-D07][N4-07]") {
+    std::string label;
+    SECTION("baseline") {
+        label = "solve-flutter-extract";
+    }
+    SECTION("wider search") {
+        label = "solve-flutter-wide-search";
+    }
+    if (label.empty())
+        return;
+    auto point = native_point(label, nullptr, 6);
+    const auto batch = point->extract();
+    if (!batch)
+        FAIL(batch.error().cause.operation.data()
+             << " code " << static_cast<int>(batch.error().cause.code) << " actions "
+             << point->forward().used);
+    REQUIRE_FALSE(batch->candidates.empty());
+    for (std::size_t i = 0; i < batch->candidates.size(); ++i) {
+        std::optional<uvlas::numeric::ResidualCheck> diagnostic;
+        const auto candidate = point->check_right(*batch, i, 1, {}, &diagnostic);
+        CAPTURE(i, point->forward().used, batch->candidates[i].value);
+        if (!diagnostic) {
+            if (!candidate)
+                FAIL(candidate.error().operation.data()
+                     << " code " << static_cast<int>(candidate.error().code));
+            FAIL("Missing original residual");
+        }
+        const auto& r = *diagnostic;
+        std::ostringstream message;
+        message << std::scientific << std::setprecision(16) << "row " << r.row << " center "
+                << r.center << " radius " << r.radius << " envelope " << r.envelope << " budget "
+                << r.budget;
+        INFO(message.str());
+        REQUIRE(r.budget <= 1e-12);
+        REQUIRE(r.envelope >= r.center);
+        REQUIRE(r.envelope >= r.radius);
+        REQUIRE(r.row < 908);
+        if (candidate) {
+            REQUIRE(r.envelope <= r.budget);
+            REQUIRE(r.envelope == candidate->pair.residual_upper);
+            REQUIRE(candidate->rates.principal);
+        } else {
+            REQUIRE(candidate.error().code == Code::PrecisionUnresolved);
+            REQUIRE(candidate.error().component == static_cast<uvlas::numeric::Index>(r.row));
+            REQUIRE(r.envelope > r.budget);
+        }
+    }
 }
 TEST_CASE("Native physical recheck rejects a false mode after both bounded actions",
           "[.][CS-02][J1-D05][N4-07][N4-08]") {

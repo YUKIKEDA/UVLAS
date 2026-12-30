@@ -145,6 +145,40 @@ TEST_CASE("Physical complex pairs use both real actions and actual returned scal
     s.lambda.imag.hi = -6;
     s.reject(Code::PrecisionUnresolved);
 }
+TEST_CASE("Physical residual diagnostics isolate action width from an incorrect multiplier",
+          "[eigen][EIG-03][N4-07][N4-08]") {
+    Sample s;
+    s.accuracy = standard;
+    std::optional<ResidualCheck> report;
+    auto cap = limits;
+    cap.residual = &report;
+    ActionQuota quota{8, 0};
+    auto run = [&] { return check_eigenpair(s.op, s.input(), s.accuracy, cap, quota); };
+    REQUIRE(run());
+    REQUIRE(report);
+    REQUIRE(report->envelope == 0);
+    s.lambda.imag.hi = 7;
+    const auto wrong = run();
+    REQUIRE_FALSE(wrong);
+    REQUIRE(wrong.error().component == 0);
+    REQUIRE(wrong.error().id);
+    REQUIRE(wrong.error().id->value == 1);
+    REQUIRE(report);
+    REQUIRE(report->row == 0);
+    REQUIRE(report->center == 0.5);
+    REQUIRE(report->radius == 0);
+    REQUIRE(report->envelope == 0.5);
+    s.lambda.imag.hi = 6;
+    s.op.radius = 1.;
+    REQUIRE_FALSE(run());
+    REQUIRE(report);
+    REQUIRE(report->center == 0);
+    REQUIRE(report->radius == report->envelope);
+    REQUIRE(report->radius > report->budget);
+    ++s.op.key.generation;
+    REQUIRE_FALSE(run());
+    REQUIRE_FALSE(report);
+}
 TEST_CASE("A small physical tail cannot satisfy a requested component backward error",
           "[eigen][EIG-03][N4-07]") {
     Sample s;

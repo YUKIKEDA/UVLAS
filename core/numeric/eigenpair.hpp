@@ -41,9 +41,17 @@ struct PhysicalPair {
     std::span<const double> diagonal;
     double multiplier;
 };
+// Physical residual at the row attaining the largest scaled envelope.
+// Center and action radius are separate Euclidean norms at that same row.
+struct ResidualCheck {
+    std::size_t row;
+    double center, radius, envelope, budget;
+};
 struct PairLimits {
     // Owned array payload only. The callback supplies its own workspace.
     std::uint64_t order, bytes, norm_bits;
+    // Optional caller-owned diagnostic. Never a substitute for PairCheck.
+    std::optional<ResidualCheck>* residual = nullptr;
 };
 struct ActionQuota {
     // Shared across candidates, including failed attempts.
