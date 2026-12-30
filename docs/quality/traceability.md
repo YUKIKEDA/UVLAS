@@ -109,13 +109,13 @@
 | IO4-06 | [io-execution-adoption-specification.md:72](../specs/foundation/io-execution-adoption-specification.md) | 95 | 9 | 1 |
 | IO4-07 | [io-execution-adoption-specification.md:82](../specs/foundation/io-execution-adoption-specification.md) | 1 | 8 | 0 |
 | J1-D01 | [j1-discrete-equilibrium-and-chart-contract.md:5](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 71 | 4 | 1 |
-| J1-D02 | [j1-discrete-equilibrium-and-chart-contract.md:10](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 40 | 1 | 0 |
+| J1-D02 | [j1-discrete-equilibrium-and-chart-contract.md:10](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 41 | 1 | 0 |
 | J1-D03 | [j1-discrete-equilibrium-and-chart-contract.md:11](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 64 | 1 | 3 |
-| J1-D04 | [j1-discrete-equilibrium-and-chart-contract.md:12](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 32 | 0 | 1 |
+| J1-D04 | [j1-discrete-equilibrium-and-chart-contract.md:12](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 33 | 0 | 1 |
 | J1-D05 | [j1-discrete-equilibrium-and-chart-contract.md:13](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 14 | 0 | 0 |
 | J1-D06 | [j1-discrete-equilibrium-and-chart-contract.md:14](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 4 | 0 | 0 |
 | J1-D07 | [j1-discrete-equilibrium-and-chart-contract.md:15](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 5 | 0 | 0 |
-| J1-D08 | [j1-discrete-equilibrium-and-chart-contract.md:16](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 44 | 0 | 0 |
+| J1-D08 | [j1-discrete-equilibrium-and-chart-contract.md:16](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 45 | 0 | 0 |
 | J1-D09 | [j1-discrete-equilibrium-and-chart-contract.md:17](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 0 | 0 | 0 |
 | MAT-D01 | [material-initial-strain-contract.md:129](../specs/structure/material-initial-strain-contract.md) | 1 | 0 | 0 |
 | MAT-D02 | [material-initial-strain-contract.md:129](../specs/structure/material-initial-strain-contract.md) | 1 | 0 | 0 |

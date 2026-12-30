@@ -290,8 +290,8 @@ numeric::Result<FreeAction> linearize_free(const structure::shell::PlateTrial& t
 numeric::Result<State> detail::projected_trial(const shell::PlateTrial& trial, PgChartInput free,
                                                const shell::PlateStiffness& full, PgTraceId id,
                                                const Conditions& a, const NewtonLimits& budget,
-                                               const std::stop_token& stop, WakeTrial wake) noexcept
-    try {
+                                               const std::stop_token& stop, WakeTrial wake,
+                                               bool retain_applied) noexcept try {
     const auto& limits = budget.tangent.value;
     Work work{limits.actions, stop};
     State out{};
@@ -350,7 +350,7 @@ numeric::Result<State> detail::projected_trial(const shell::PlateTrial& trial, P
     out.wing.power = load.power;
     reduce(out, internal, out.wing.generalized, trial.chart, limits.plate.chart, work,
            matrix.force_error);
-    if (budget.criteria) {
+    if (budget.criteria || retain_applied) {
         for (std::size_t i = 0; i < internal.size(); ++i)
             for (unsigned k = 0; k < 3; ++k) {
                 work.tick();

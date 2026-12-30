@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 namespace uvlas::coupled::j1 {
 namespace {
@@ -63,6 +64,12 @@ class Linear final : public numeric::KrylovOperator {
     PlateSystem system;
     const Transport& wake;
     const TransportCriteria& speeds;
+    const Q* relative_increment;
+    Q force_rhs(std::size_t i) const {
+        if (relative_increment)
+            return 2 * *relative_increment * entry(base.applied, i);
+        return -entry(base.dual.free_force, i);
+    }
     Eigen::SparseLU<Sparse, Eigen::COLAMDOrdering<numeric::Index>> lu;
     std::size_t index(std::size_t i, std::size_t j) const {
         if (j < i)
@@ -110,9 +117,12 @@ class Linear final : public numeric::KrylovOperator {
                 sum += system.tangent[index(i, j)] * scaled[j];
             Q total = sum * factor + entry(air.dual.free_force, i);
             if (residual) {
-                total = -entry(base.dual.free_force, i) - total;
-                const Q uncertainty = entry(base.free_width, i) + entry(air.free_width, i) +
-                                      system.tangent_error * magnitude;
+                total = force_rhs(i) - total;
+                const Q radius = relative_increment
+                                     ? Q(2 * *relative_increment * entry(base.free_width, i))
+                                     : entry(base.free_width, i);
+                const Q uncertainty =
+                    radius + entry(air.free_width, i) + system.tangent_error * magnitude;
                 if (uncertainty > detail::allowance(base, i, limits) / 100)
                     throw Failure(Code::PrecisionUnresolved, "j1.newton.width");
             }
@@ -134,7 +144,7 @@ class Linear final : public numeric::KrylovOperator {
 public:
     Linear(const PlateTrial& plate, const State& state, const Conditions& a,
            const NewtonLimits& options, PlateSystem matrix, numeric::ExecutionBudget* budget,
-           const Transport& tail, const TransportCriteria& scales)
+           const Transport& tail, const TransportCriteria& scales, const Q* relative = nullptr)
         : trial(plate),
           base(state),
           flow(a),
@@ -142,7 +152,8 @@ public:
           execution(budget),
           system(std::move(matrix)),
           wake(tail),
-          speeds(scales) {
+          speeds(scales),
+          relative_increment(relative) {
         const numeric::Index n = system.order;
         Sparse k(n, n);
         k.reserve(n * n);
@@ -204,23 +215,14 @@ public:
             std::ranges::all_of(x, [](double a) { return a == 0; })) {
             V out(x.size());
             for (std::size_t i = 0; i < x.size(); ++i)
-                out[i] = -as_double(i < system.order ? entry(base.dual.free_force, i)
-                                                     : entry(wake.age.residual, i - system.order));
+                out[i] = i < system.order ? as_double(force_rhs(i))
+                                          : -as_double(entry(wake.age.residual, i - system.order));
             return out;
         }
         return action(x, low, true, stop);
     }
 };
-numeric::Result<EquilibriumState> solve_impl(Transport& wake, const TransportCriteria& speeds,
-                                             const PlateTrial& trial, PgChartInput seed,
-                                             const Conditions& flow, const NewtonLimits& options,
-                                             const std::stop_token& stop,
-                                             numeric::ExecutionBudget* execution) noexcept try {
-    const auto check = [&]() {
-        if (execution)
-            (void)take(execution->inspect(stop));
-    };
-    check();
+void validate_options(const NewtonLimits& options) {
     const auto& limits = options.tangent.value;
     for (double d : {options.force_scale, options.length_scale, options.force_relative,
                      options.correction_relative, options.observation_relative})
@@ -241,6 +243,46 @@ numeric::Result<EquilibriumState> solve_impl(Transport& wake, const TransportCri
     }
     if (!std::isfinite(limits.wing.velocity_scale) || limits.wing.velocity_scale <= 0)
         throw Failure(Code::InvalidInput, "j1.newton.velocity_scale");
+}
+void validate_transport(std::span<const AgePoint> points, const TransportCriteria& scale,
+                        const NewtonLimits& options) {
+    if (points.empty())
+        throw Failure(Code::InvalidInput, "j1.transport.empty");
+    for (unsigned k = 0; k < 3; ++k)
+        if (scale.scale[k] <= 0 || scale.wake_position[k] <= 0 || scale.tolerance[k] < 0 ||
+            scale.tolerance[k] * 10000000000LL > scale.scale[k])
+            throw Failure(Code::InvalidInput, "j1.transport.scale");
+    if (points.size() > options.tangent.value.bytes / sizeof(AgePoint))
+        throw Failure(Code::ResourceExceeded, "j1.transport.points");
+}
+numeric::Correction solve_linear(const Linear& op, const State& base, const Transport& wake,
+                                 const TransportCriteria& speeds, const NewtonLimits& options,
+                                 const std::stop_token& stop) {
+    auto scales = detail::scales(base, options);
+    for (std::size_t i = 0; i < 3 * wake.points.size(); ++i) {
+        const Q bound = detail::transport_search_limit(speeds, i % 3, options);
+        const Q scale = bound / Q(options.force_relative);
+        double m = as_double(scale);
+        if (Q(m) > scale)
+            m = std::nextafter(m, 0.);
+        if (m <= 0)
+            throw Failure(Code::PrecisionUnresolved, "j1.transport.search");
+        scales.push_back(m);
+    }
+    return take(numeric::gmres(op, scales, options.force_relative / 20, options.krylov, stop));
+}
+numeric::Result<EquilibriumState> solve_impl(Transport& wake, const TransportCriteria& speeds,
+                                             const PlateTrial& trial, PgChartInput seed,
+                                             const Conditions& flow, const NewtonLimits& options,
+                                             const std::stop_token& stop,
+                                             numeric::ExecutionBudget* execution) noexcept try {
+    const auto check = [&]() {
+        if (execution)
+            (void)take(execution->inspect(stop));
+    };
+    check();
+    const auto& limits = options.tangent.value;
+    validate_options(options);
     EquilibriumState out{};
     out.chart = trial.chart.data().id;
     out.material = trial.material;
@@ -275,19 +317,7 @@ numeric::Result<EquilibriumState> solve_impl(Transport& wake, const TransportCri
         }
         auto matrix = take(assembly.assemble({seed.id, out.free}, options.assembly, stop));
         Linear op(trial, out.solution, flow, options, std::move(matrix), execution, wake, speeds);
-        auto scales = detail::scales(out.solution, options);
-        for (std::size_t i = 0; i < 3 * wake.points.size(); ++i) {
-            const Q bound = detail::transport_search_limit(speeds, i % 3, options);
-            const Q scale = bound / Q(options.force_relative);
-            double m = as_double(scale);
-            if (Q(m) > scale)
-                m = std::nextafter(m, 0.);
-            if (m <= 0)
-                throw Failure(Code::PrecisionUnresolved, "j1.transport.search");
-            scales.push_back(m);
-        }
-        const auto step =
-            take(numeric::gmres(op, scales, options.force_relative / 20, options.krylov, stop));
+        const auto step = solve_linear(op, out.solution, wake, speeds, options, stop);
         const auto change =
             detail::correction(step, options, 3 * out.free.size(), speeds.wake_position);
         const double correction = as_double(change);
@@ -367,14 +397,7 @@ solve_free(const PlateTrial& trial, PgChartInput seed, const Conditions& flow,
         throw Failure(Code::Cancelled, "j1.transport.stop");
     if (execution)
         (void)take(execution->inspect(stop));
-    if (points.empty())
-        throw Failure(Code::InvalidInput, "j1.transport.empty");
-    for (unsigned k = 0; k < 3; ++k)
-        if (scale.scale[k] <= 0 || scale.wake_position[k] <= 0 || scale.tolerance[k] < 0 ||
-            scale.tolerance[k] * 10000000000LL > scale.scale[k])
-            throw Failure(Code::InvalidInput, "j1.transport.scale");
-    if (points.size() > options.tangent.value.bytes / sizeof(AgePoint))
-        throw Failure(Code::ResourceExceeded, "j1.transport.points");
+    validate_transport(points, scale, options);
     Transport wake{};
     wake.points.assign(points.begin(), points.end());
     auto branch = take(solve_impl(wake, scale, trial, seed, flow, options, stop, execution));
@@ -385,5 +408,119 @@ solve_free(const PlateTrial& trial, PgChartInput seed, const Conditions& flow,
     return std::unexpected(Failure(Code::ResourceExceeded, "j1.transport.points"));
 } catch (...) {
     return std::unexpected(Failure(Code::PrecisionUnresolved, "j1.transport.solve"));
+}
+namespace {
+void check_increment(const PlateTrial& trial, const FreeEquilibrium& parent,
+                     const Conditions& target, const Q& relative, const NewtonLimits& options) {
+    const auto& b = parent.branch;
+    const auto& a = b.conditions;
+    const auto& k = a.key;
+    if (b.chart != trial.chart.data().id || b.material.young != trial.material.young ||
+        b.material.poisson != trial.material.poisson || k != b.solution.key ||
+        k.patch != trial.patch.physical || target.key.patch != k.patch ||
+        target.key.model != k.model || target.key.basis != k.basis ||
+        target.key.generation <= k.generation || b.history.empty())
+        throw Failure(Code::StaleGeneration, "j1.predict.parent");
+    auto exact = [](numeric::WordPair x) -> Q { return Q(finite(x.hi)) + Q(finite(x.lo)); };
+    if (relative <= 0 || a.step != target.step || a.intervals != target.intervals ||
+        a.chordwise != target.chordwise || a.spanwise != target.spanwise ||
+        a.density != target.density || exact(a.core_radius) != exact(target.core_radius))
+        throw Failure(Code::InvalidInput, "j1.predict.conditions");
+    const auto bits = options.assembly.integer_bits;
+    if (boost::multiprecision::msb(numerator(relative)) >= bits ||
+        boost::multiprecision::msb(denominator(relative)) >= bits)
+        throw Failure(Code::ResourceExceeded, "j1.predict.bits");
+    // A packed high word plus a rounded residual has error of order
+    // epsilon squared. A loose SI limit alone must never admit rotation.
+    const Q eps(std::numeric_limits<double>::epsilon());
+    bool changed = false;
+    for (unsigned i = 0; i < 3; ++i) {
+        const auto x = exact(a.wind[i]), y = exact(target.wind[i]);
+        const Q mismatch = abs(y - (1 + relative) * x);
+        if (x != a.transport[i] || y != target.transport[i] ||
+            exact(a.origin[i]) != exact(target.origin[i]) ||
+            mismatch > options.tangent.value.conversion.speed || mismatch > eps * eps * abs(y) ||
+            (x != y && abs(y) <= abs(x)))
+            throw Failure(Code::Unsupported, "j1.predict.direction");
+        changed |= x != y;
+    }
+    if (!changed)
+        throw Failure(Code::PrecisionUnresolved, "j1.predict.speed");
+}
+// At fixed absolute coordinates A Gamma = U b, so circulation and
+// induced velocity scale as U. Edge forces scale as U^2 (force_rhs).
+// Include both ends of the first trapezoid and only the new BDF2 row.
+void differentiate_age(AgeBalance& age, const Conditions& a, const Q& relative, grid::Work& work) {
+    const auto width = std::size_t(a.spanwise) + 1;
+    for (std::size_t i = 0; i < age.residual.size(); ++i) {
+        for (unsigned k = 0; k < 3; ++k) {
+            work.tick();
+            auto delta = [&](const PgValues& v) -> Q {
+                if (i < width)
+                    return relative * (v[i][k] + v[i + width][k]) / 2;
+                return relative * v[i + width][k];
+            };
+            age.residual[i][k] = -delta(age.velocity);
+            age.width[i][k] = delta(age.velocity_width);
+        }
+    }
+}
+} // namespace
+numeric::Result<FreePrediction>
+predict_free(const PlateTrial& trial, const FreeEquilibrium& parent, const Conditions& target,
+             const Q& relative, const TransportCriteria& speeds, const NewtonLimits& options,
+             const std::stop_token& stop, numeric::ExecutionBudget* execution) noexcept try {
+    const auto& limits = options.tangent.value;
+    grid::Work work{limits.actions, stop};
+    work.tick();
+    if (execution)
+        (void)take(execution->inspect(stop));
+    validate_options(options);
+    validate_transport(parent.wake, speeds, options);
+    check_increment(trial, parent, target, relative, options);
+    const auto& b = parent.branch;
+    const auto& a = b.conditions;
+    const PgChartInput seed{b.chart, b.free};
+    const auto integration =
+        take(PlateIntegration::prepare(trial, options.primary, options.independent, 256,
+                                       limits.plate, options.certification, stop));
+    const auto full = take(PlateStiffness::original(trial, 256, limits.plate, stop));
+    Transport wake{parent.wake, {}};
+    const auto base =
+        take(detail::projected_trial(trial, seed, full, trial.chart.equations().data().id, a,
+                                     options, stop, wake.input(), true));
+    wake.age = take(free_age_balance(base.wing, a, options.tangent, stop));
+    if (base.position != b.solution.position ||
+        base.dual.free_force != b.solution.dual.free_force ||
+        wake.age.residual != parent.transport.residual || base.applied.size() != b.free.size())
+        throw Failure(Code::StaleGeneration, "j1.predict.equilibrium");
+    if (!detail::balanced(base, options) || !steady(wake, speeds))
+        throw Failure(Code::NonlinearUnconverged, "j1.predict.equilibrium");
+    differentiate_age(wake.age, a, relative, work);
+    auto matrix = take(integration.stiffness().assemble(seed, options.assembly, stop));
+    Linear op(trial, base, a, options, std::move(matrix), execution, wake, speeds, &relative);
+    auto step = solve_linear(op, base, wake, speeds, options, stop);
+    auto free = b.free;
+    Q peak{};
+    for (std::size_t i = 0; i < step.value.size(); ++i) {
+        work.tick();
+        const Q increment = Q(step.value[i]) + Q(step.low[i]);
+        if (i < 3 * free.size())
+            entry(free, i) += increment;
+        else {
+            const auto j = i - 3 * free.size();
+            auto& x = wake.points[j / 3].current[j % 3];
+            x = grid::pack(Q(x.hi) + Q(x.lo) + increment, peak, limits.conversion.metres);
+        }
+    }
+    if (execution)
+        (void)take(execution->inspect(stop));
+    return FreePrediction{std::move(free), std::move(wake.points), std::move(step)};
+} catch (const Failure& failure) {
+    return std::unexpected(failure);
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "j1.predict.storage"));
+} catch (...) {
+    return std::unexpected(Failure(Code::PrecisionUnresolved, "j1.predict.arithmetic"));
 }
 } // namespace uvlas::coupled::j1
