@@ -7,7 +7,7 @@
 | 順番 | 到達条件 | 現在の差 |
 |---|---|---|
 | 1 静的連成（1.11） | 迎角0度・±1度で7観測量と停止理由が一致 | [Linuxで完走](../verification/G1/public-input.md)。指定後流1区間の3条件と[2区間の迎角+1度](https://github.com/YUKIKEDA/UVLAS/pull/891)で24成分がバイト単位で一致。Windowsと精度認定が残る |
-| 2 過渡・再開（3.3〜3.5） | 片持ち翼の平衡から過渡へ移り、保存後に別プロセスで復元。指定・自由後流の連続実行と全履歴を照合 | [両入口で過渡Caseを準備](https://github.com/YUKIKEDA/UVLAS/pull/898)。Linuxの作業版は迎角0度の指定移流で4刻み、初期を含む5時刻の120成分がCLIとPythonでバイト一致。迎角+1度の検証、公開入口での再開と自由移流が残る |
+| 2 過渡・再開（3.3〜3.5） | 片持ち翼の平衡から過渡へ移り、保存後に別プロセスで復元。指定・自由後流の連続実行と全履歴を照合 | [両入口で過渡Caseを準備](https://github.com/YUKIKEDA/UVLAS/pull/898)。[Linuxの過渡実行](https://github.com/YUKIKEDA/UVLAS/pull/909)は迎角0度の指定移流で4刻み、初期を含む5時刻の120成分がCLIとPythonでバイト一致。迎角+1度の検証、公開入口での再開と自由移流が残る |
 | 3 フラッタ（4.2〜4.4） | 同じ翼で速度を掃引し、臨界区間、周波数、モード、未解決域を出力 | 既知の全根を照合済み。成長する後流の一歩を直接摂動と照合。固定年齢窓の作用と速度掃引が残る |
 
 **Linuxの統合試験**　#891までの実装を合わせたGCC 14 Releaseで98件全てに合格（416.25秒）。#892〜#895を加えた統合版（81829c86）では変更に関わる15件全てに合格（235.90秒）。その後、過渡Caseの入力と初期条件を一体で保持する変更（ff1e1189）で2試験353項目に合格。
@@ -120,7 +120,7 @@ G2では梁の独立検証、G4では既知の全根との照合を終えた。G
 | 3.4e | 1.1d、1.6 | [作業中 #865](https://github.com/YUKIKEDA/UVLAS/issues/865) | [シェル初期場](../../core/structure/test_pg_initial.cpp)の全係数、[固定支持と接合](../../core/structure/test_pg_chart.cpp)、[指定点](https://github.com/YUKIKEDA/UVLAS/pull/868)を照合。2シェルの順序変更、欠落、重複を検査。CI未合格 |
 | 3.4f | 1.11、3.4e | [作業中 #869](https://github.com/YUKIKEDA/UVLAS/issues/869) | [指定後流1区間](../../core/coupled/test_static_newton.cpp)で迎角0度・±1度の平衡から循環を引き継ぐ。後縁と下流端の位置、摂動後の非貫通、判定不能と入力矛盾の区別を照合。CI未合格 |
 | 3.4g | 3.3e、3.4f | 作業中 | [指定後流の2区間](../../core/coupled/test_static_j1.cpp)で全長を保った分割後の合力と方向微分を照合。[3区間](../../core/coupled/test_static_newton.cpp)で定常時の速度ゼロ、摂動後の付着点速度と年齢差分を検証。[先頭区間の微分](https://github.com/YUKIKEDA/UVLAS/pull/879)と[継承した循環による荷重](https://github.com/YUKIKEDA/UVLAS/pull/884)を照合。[2区間の初期加速度・循環微分・反力](https://github.com/YUKIKEDA/UVLAS/pull/886)を独立積分と照合。静荷重時の循環と支持反力も確認。始動誤差、Caseへの接続が残る |
-| 3.4h | 3.2、3.3e、3.4e | 作業中 | [誕生区間の右微分](https://github.com/YUKIKEDA/UVLAS/pull/887)を2翼4辺で独立積分と照合し、最大差は2.4×10⁻¹⁶。[旧後流を保存した指定移流](https://github.com/YUKIKEDA/UVLAS/pull/893)で初期加速度・循環微分と支持反力を照合。[過渡Caseからの始動](https://github.com/YUKIKEDA/UVLAS/pull/895)で迎角+1度の鉛直反力は−1.45963694 N。[指定移流の最初の受理刻み](https://github.com/YUKIKEDA/UVLAS/pull/899)から再開し、2刻み後の構造と後流がバイト単位で一致。[初回の保存データ](https://github.com/YUKIKEDA/UVLAS/pull/902)をチャンクから復元し、第2刻みを照合。[1面試験体の別プロセス再開](https://github.com/YUKIKEDA/UVLAS/pull/903)は118チャンクを復元し、2刻み後の連続実行と一致。[過渡Caseの4刻み](https://github.com/YUKIKEDA/UVLAS/pull/905)は初期の6点から18点まで全後流を保持。自由移流の平衡と公開入口の再開が残る |
+| 3.4h | 3.2、3.3e、3.4e | 作業中 | [誕生区間の右微分](https://github.com/YUKIKEDA/UVLAS/pull/887)を2翼4辺で独立積分と照合し、最大差は2.4×10⁻¹⁶。[旧後流を保存した指定移流](https://github.com/YUKIKEDA/UVLAS/pull/893)で初期加速度・循環微分と支持反力を照合。[過渡Caseからの始動](https://github.com/YUKIKEDA/UVLAS/pull/895)で迎角+1度の鉛直反力は−1.45963694 N。[指定移流の最初の受理刻み](https://github.com/YUKIKEDA/UVLAS/pull/899)から再開し、2刻み後の構造と後流がバイト単位で一致。[初期・受理・再開時の観測](https://github.com/YUKIKEDA/UVLAS/pull/906)で物理反力を確認。[初回の保存データ](https://github.com/YUKIKEDA/UVLAS/pull/902)をチャンクから復元し、第2刻みを照合。[1面試験体の別プロセス再開](https://github.com/YUKIKEDA/UVLAS/pull/903)は118チャンクを復元し、2刻み後の連続実行と一致。[過渡Caseの4刻み](https://github.com/YUKIKEDA/UVLAS/pull/905)は初期の6点から18点まで全後流を保持。自由移流の平衡と公開入口の再開が残る |
 | 3.4 | 1.1、3.4a、3.4d、3.4g、3.4h | [作業中 #825](https://github.com/YUKIKEDA/UVLAS/issues/825) | [ファイルCase](../../core/io/test_case_restart.cpp)と[Python辞書](../../core/app/test_case_restart.py)で取得時の根から指定番号を読み、宣言とチャンクを照合。[過渡Caseの残り時間・反復数と環境](../../core/io/j1_checkpoint.cpp)を照合し、別に準備した連成入力から再開。[元のCaseと移動した保存先](../../core/coupled/test_endpoint_history.cpp)でも次の時刻が連続実行と一致。モデル全体の初期状態、出力先の確定と両入口の再開が残る |
 | 3.5 | 3.3、3.4 | 待ち | 両入口の連続実行・中断再開・試行棄却で全履歴と出力を比較 |
 | 3.6 | 2.7、3.5 | 待ち | 時間、空間、後流長を独立に細分し、散逸・仕事と時系列誤差を判定 |
@@ -140,11 +140,11 @@ G2では梁の独立検証、G4では既知の全根との照合を終えた。G
 | ID | 先行 | 状態 | 完了の証拠 |
 |---|---|---|---|
 | 5.1 | — | [完了 #738](https://github.com/YUKIKEDA/UVLAS/actions/runs/50849361101) | A5固定分割列の入力を生成し、必要な配列、同時生存量、計測点を列挙。[11候補と29項目の計測計画](../verification/G5/README.md)を再生成し一致 |
-| 5.1a | 1.1c | 作業中 | R-05の3形式をCLIとPythonで各3回実行。旧実装は反復前に停止。[配列の再利用](https://github.com/YUKIKEDA/UVLAS/pull/901)後は18回とも5反復、2.098〜4.346秒。9成分のCSVが一致。配列の累積確保量は[最大173,385,776 B](https://github.com/YUKIKEDA/UVLAS/pull/897)から47,659,576 Bに減少。最大常駐量41,984 KiB。接線準備の外部見積もりが2,489,286,656 Bで64 MiB未達。多倍長整数の必要幅の検証とCase全体の上限適用が残る |
+| 5.1a | 1.1c | 作業中 | R-05の3形式をCLIとPythonで各3回実行。旧実装は反復前に停止。新実装は18回とも5反復、2.762〜4.893秒、最大常駐量41,896 KiB。9成分のCSVが一致。[配列の再利用](https://github.com/YUKIKEDA/UVLAS/pull/901)で累積最大47,659,576 B。[Caseの外部領域](https://github.com/YUKIKEDA/UVLAS/pull/907)は最大40,381,912 Bで1 B不足を拒否。診断版の配列累積と外部判定はそれぞれ64 MiB以内。製品での配列累積の上限適用とWindows実測が残る |
 | 5.2a | 5.1 | 作業中 | [最初の主翼外板](https://github.com/YUKIKEDA/UVLAS/pull/883)で128桁と8,192ビットの上限を維持し、3,120バイトの追加領域で295列の独立性を証明。CI未合格 |
 | 5.2b | 5.2a | 作業中 | [主翼64枚・尾翼28枚](https://github.com/YUKIKEDA/UVLAS/pull/885)のうち初回は80枚で成功。誤った復元候補を早期に棄却し、4並列196.36秒で全92枚を検証。外板だけで拘束前に29,210列、3成分で87,630列。[各外板のCaseとSI条件](https://github.com/YUKIKEDA/UVLAS/pull/888)からせん断・高さ・8層と独立列数を全92枚で照合。4並列382.05秒。CI未合格 |
 | 5.2c | 5.1、1.4 | 作業中 | [ウェブ17枚とリブ16枚](https://github.com/YUKIKEDA/UVLAS/pull/892)で外板の実下面と端面の位置・面積・幅を照合。中央面との鉛直差は0.368〜0.623 mm。CI未合格 |
-| 5.2d | 5.2b、5.2c | 作業中 | A5-04の後桁ウェブとリブは外板の実下面から鉛直下向きに25 mm。後桁ウェブを連続させ、交差部でリブを切る。[3交差の共通体積](https://github.com/YUKIKEDA/UVLAS/pull/896)をウェブに一度だけ計上。合計4.95435860498×10⁻⁸ m³。[翼根・翼端を切断した6部材](https://github.com/YUKIKEDA/UVLAS/pull/900)は前桁梁を除き0.747672180103263 kg。質量・一次・二次モーメント70成分を独立積分と照合。[外板92枚のCaseと前桁を含む質量](https://github.com/YUKIKEDA/UVLAS/pull/904)は1.087608045300396 kg。重心・慣性を含む22成分が独立積分とSI絶対差10⁻¹⁶未満で一致。単一Caseと前桁16区間の照合が残る。前桁梁は実下面から鉛直下に12.5 mm。高さ方向は鉛直を梁軸の直交面に投影し、幅方向は右手系で定める。前桁を連続させ、リブは前桁の水平中心線に直交する幅4 mmを全深さで切り欠く |
+| 5.2d | 5.2b、5.2c | 作業中 | [実下面を起点とする切断](https://github.com/YUKIKEDA/UVLAS/pull/896)で前後の桁を連続させリブを切り欠く。[外板92枚のCaseと偏心前桁](https://github.com/YUKIKEDA/UVLAS/pull/904)で合計1.087608045300396 kg。重心・慣性を含む22成分が独立積分とSI絶対差10⁻¹⁶未満で一致。[前桁16区間](https://github.com/YUKIKEDA/UVLAS/pull/908)の質量行列と接続候補144点を照合。単一Caseの組み立てが残る |
 | 5.2e | 5.2d、2.4 | 待ち | 全厚の接合面で位置拘束を組み、剛体運動、仮想仕事と反力を照合 |
 | 5.2 | 1.6、2.4、5.2b、5.2e | 待ち | 梁を含め全機で拘束を組み、固定列で最初に95,000〜105,000自由度となる分割と疎因子の容量を確認 |
 | 5.3a | 3.3a、5.1 | 作業中 | [5,000面の定常空力](https://github.com/YUKIKEDA/UVLAS/pull/875)は157.40秒、最大常駐量423,824 KiB。後流2区間で非貫通点を再計測し、53.24秒のうち遠方の後流567面が43.44秒。遠方求積で再利用できる計算を特定し、数値と時間を比較 |
