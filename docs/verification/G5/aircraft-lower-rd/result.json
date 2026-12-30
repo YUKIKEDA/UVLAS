@@ -1,0 +1,164 @@
+[
+  {
+    "index": 3,
+    "mesh": [
+      16,
+      8
+    ],
+    "auxiliary": 36408,
+    "vertical": 27048,
+    "main": [
+      15,
+      30060
+    ],
+    "tail": [
+      7,
+      18102
+    ],
+    "lower": 111618
+  },
+  {
+    "index": 4,
+    "mesh": [
+      24,
+      4
+    ],
+    "auxiliary": 55200,
+    "vertical": 23814,
+    "main": [
+      23,
+      15801
+    ],
+    "tail": [
+      11,
+      17556
+    ],
+    "lower": 112371
+  },
+  {
+    "index": 5,
+    "mesh": [
+      24,
+      6
+    ],
+    "auxiliary": 55200,
+    "vertical": 27510,
+    "main": [
+      19,
+      31806
+    ],
+    "tail": [
+      0,
+      0
+    ],
+    "lower": 114516
+  },
+  {
+    "index": 6,
+    "mesh": [
+      24,
+      8
+    ],
+    "auxiliary": 55200,
+    "vertical": 30744,
+    "main": [
+      12,
+      24048
+    ],
+    "tail": [
+      0,
+      0
+    ],
+    "lower": 109992
+  },
+  {
+    "index": 7,
+    "mesh": [
+      32,
+      4
+    ],
+    "auxiliary": 73992,
+    "vertical": 27972,
+    "main": [
+      6,
+      4122
+    ],
+    "tail": [
+      0,
+      0
+    ],
+    "lower": 106086
+  },
+  {
+    "index": 8,
+    "mesh": [
+      32,
+      6
+    ],
+    "auxiliary": 73992,
+    "vertical": 31668,
+    "main": [
+      0,
+      0
+    ],
+    "tail": [
+      0,
+      0
+    ],
+    "lower": 105660
+  },
+  {
+    "index": 9,
+    "mesh": [
+      32,
+      8
+    ],
+    "auxiliary": 73992,
+    "vertical": 34902,
+    "main": [
+      0,
+      0
+    ],
+    "tail": [
+      0,
+      0
+    ],
+    "lower": 108894
+  },
+  {
+    "index": 10,
+    "mesh": [
+      48,
+      8
+    ],
+    "auxiliary": 111576,
+    "vertical": 0,
+    "main": [
+      0,
+      0
+    ],
+    "tail": [
+      0,
+      0
+    ],
+    "lower": 111576
+  },
+  {
+    "index": 11,
+    "mesh": [
+      64,
+      8
+    ],
+    "auxiliary": 149160,
+    "vertical": 0,
+    "main": [
+      0,
+      0
+    ],
+    "tail": [
+      0,
+      0
+    ],
+    "lower": 149160
+  }
+]
