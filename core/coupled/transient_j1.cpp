@@ -1,6 +1,7 @@
 #include "coupled/transient_j1.hpp"
 
 #include "coupled/force_assembly.hpp"
+#include "coupled/material_parent.hpp"
 #include "structure/pg_chart_detail.hpp"
 
 #include <bit>
@@ -121,6 +122,29 @@ bool TransientParent::matches_model(const TransientModel& model) const noexcept 
     return false;
 }
 
+numeric::Result<Owner>
+initial::material_parent(const TransientModel& model, flow::WakeGrowth::Owner wake,
+                         const PlateStart& state, std::span<const flow::InitialRate> rates,
+                         const TransientLimits& limits, const std::stop_token& stop) noexcept {
+    return attempt([&] {
+        Work work{limits.plate.integration, stop};
+        check_model(model, limits, work);
+        if (!wake || !wake->prescribed_sheet() || wake->epoch().value ||
+            rates.size() != wake->circulation().size() || state.initial.time != 0 ||
+            state.auxiliary.origin != PlateOrigin::Taylor ||
+            state.auxiliary.time != -model.plate.step)
+            throw Code::StaleGeneration;
+        storage<flow::InitialRate>(work, rates.size());
+        storage<PgTriple>(work, state.initial.position.size(), 3);
+        storage<PgTriple>(work, state.initial.velocity.size(), 3);
+        storage<PgTriple>(work, state.auxiliary.position.size(), 3);
+        storage<PgTriple>(work, state.auxiliary.velocity.size(), 3);
+        auto parent = FrameBuilder::make(model, model.grid.key, std::move(wake), state.initial,
+                                         state.auxiliary, rates, work);
+        FrameBuilder::verify_model(model, *parent);
+        return parent;
+    });
+}
 numeric::Result<Owner> start_transient(const TransientModel& model, InitialFrame initial,
                                        const TransientLimits& limits,
                                        const std::stop_token& stop) noexcept {
