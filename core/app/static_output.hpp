@@ -2,10 +2,17 @@
 #include "io/references.hpp"
 #include "io/static_execution.hpp"
 namespace uvlas::app {
+// Subsequent accepted samples use the original Case's time origin and
+// segment 0. The initial sample is held in Publication::observations.
+struct TimedSample {
+    std::uint64_t accepted;
+    io::StaticObservations values;
+};
 struct Publication {
     const io::StaticObservations& observations;
     const numeric::ExecutionRecord& execution;
     const io::StaticObservations* comparison;
+    std::span<const TimedSample> subsequent{};
 };
 [[nodiscard]] numeric::Result<std::string> static_destination(const io::ReferenceInput&) noexcept;
 [[nodiscard]] numeric::Result<std::string> publish_static(const io::ReferenceInput&,

@@ -1,7 +1,14 @@
 #pragma once
 #include "io/prepare_static_plate.hpp"
 
+namespace uvlas::coupled::j1 {
+struct MaterialStart;
+struct AcceptedStep;
+struct TransientAction;
+struct RecoveredEndpoint;
+} // namespace uvlas::coupled::j1
 namespace uvlas::io {
+class PrescribedInput;
 // Borrowed fields of a single committed J1 state. The caller owns the
 // convergence decision. Evaluation never advances or re-solves a trial.
 struct StaticSolutionView {
@@ -44,4 +51,17 @@ struct StaticObservations {
 observe_static_plate(const FieldCatalog&, const PreparedStaticPlate&,
                      const coupled::j1::Conditions& expected, StaticSolutionView,
                      const ObservationLimits&, const std::stop_token& stop = {}) noexcept;
+// Return the requested instantaneous SI fields at the accepted physical
+// time, including the right limit at t=0. An endpoint restored from a
+// checkpoint carries the same action and recovered physical support.
+[[nodiscard]] numeric::Result<StaticObservations>
+observe_prescribed_plate(const PrescribedInput&, const coupled::j1::MaterialStart&,
+                         const ObservationLimits&, const std::stop_token& stop = {}) noexcept;
+[[nodiscard]] numeric::Result<StaticObservations>
+observe_prescribed_plate(const PrescribedInput&, const coupled::j1::AcceptedStep&,
+                         const ObservationLimits&, const std::stop_token& stop = {}) noexcept;
+[[nodiscard]] numeric::Result<StaticObservations>
+observe_prescribed_plate(const PrescribedInput&, const coupled::j1::TransientAction&,
+                         const coupled::j1::RecoveredEndpoint&, const ObservationLimits&,
+                         const std::stop_token& stop = {}) noexcept;
 } // namespace uvlas::io

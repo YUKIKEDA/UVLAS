@@ -1,6 +1,7 @@
 #include "app/catalog.hpp"
 #include "coupled/advance_j1.hpp"
 #include "coupled/endpoint_history.hpp"
+#include "coupled/material_history.hpp"
 #include "coupled/test_recovery_trial.hpp"
 #include "io/checkpoint_directory.hpp"
 #include "io/checkpoint_manifest.hpp"
@@ -31,8 +32,69 @@ j1::EndpointPolicy policy() {
 j1::InitialForcing initial_forcing(const Trial& t) {
     return {{{t.id, t.r}, {t.id, t.u}, {t.id, t.zero}}, xyz(0, -2, 0), {}};
 }
+// Both processes prepare the prescribed equilibrium from inputs. No
+// live solver owner, startup result or material geometry crosses this boundary.
+j1::EndpointPolicy prepared_policy(Trial& t, bool material) {
+    auto p = policy();
+    if (!material)
+        return p;
+    t.parent.reset();
+    t.x.clear();
+    t.dx.clear();
+    const auto& trial = t.model.plate.trial;
+    const j1::NewtonLimits cfg{{limits, budget.transient.flow.growth.scatter, 20, 1e-12},
+                               {64ULL << 20},
+                               {10000, 1000000, 6000000000ULL, 2000000000, 16384},
+                               {36, 9},
+                               {37, 10},
+                               cap,
+                               10,
+                               1,
+                               1e-10,
+                               1e-11,
+                               1e-10};
+    const j1::Conditions c{
+        t.model.grid.key,      1,    1, Q(1, 2), {0, -2, 0}, initial_forcing(t).wind, {},
+        t.model.growth.radius, 1.25, 1};
+    auto eq = take(j1::solve(trial, {t.id, t.r}, c, cfg));
+    t.model.grid.key.trial = eq.conditions.key.trial + 1;
+    t.key = t.model.grid.key;
+    ++t.key.trial;
+    p.initial.linear.max_transport_entries = 14;
+    auto increment =
+        take(initial_increment(trial.patch, PgPolynomialField{}, PgPolynomialField{}, cap));
+    p.material = std::make_shared<const j1::MaterialReplay>(
+        j1::MaterialReplay{std::move(eq), {increment}, {}, limits});
+    return p;
+}
+// A constant -2 m/s over h=1/2 moves every old point by -1 m in y.
+// The incoming gust changes circulation, never the prescribed transport.
+void prescribed_trial(Trial& t) {
+    t.x.clear();
+    t.dx.clear();
+    auto add = [&](uvlas::aero::Material id, Position pos) {
+        pos[1].hi -= 1;
+        t.x.push_back({id, pos});
+        t.dx.push_back({id, {}});
+    };
+    const auto& wake = *t.parent->wake();
+    for (const auto& row : wake.rows())
+        add(row.id, row.position);
+    for (const auto& front : wake.front())
+        add({front.id.point, wake.material_epoch()}, front.position);
+}
 Archive start(Trial& t, const j1::EndpointPolicy& p) {
     const auto forcing = initial_forcing(t);
+    if (p.material) {
+        const auto& src = *p.material;
+        const auto state = take(j1::initialize_material(t.model, src.equilibrium, src.fields,
+                                                        src.points, forcing.structure.load,
+                                                        forcing.wind_rate, src.steady, p.initial));
+        t.parent = state.parent;
+        prescribed_trial(t);
+        return take(
+            j1::save_material_history(t.model, forcing, state, src, p.initial, storage.start));
+    }
     const auto solved = take(j1::initialize_empty(t.model, forcing, p.initial));
     t.parent = solved.parent;
     return take(j1::save_initial_history(t.model, forcing, solved, p.initial, storage.start));
@@ -69,6 +131,8 @@ j1::EndpointForcing forcing(const Trial& t) {
 void second_trial(Trial& t) {
     ++t.key.trial;
     t.wind = xyz(0, -2, .25);
+    if (t.parent->wake()->prescribed_sheet())
+        return prescribed_trial(t);
     t.x.clear();
     t.dx.clear();
     auto add = [&](uvlas::aero::Material id, Position x) {
@@ -184,10 +248,11 @@ Archive read_image(const char* path) {
     REQUIRE(file.good());
     return result;
 }
-Archive next_image(Trial& t, const j1::ParentHistory& previous, Budget& running) {
+Archive next_image(Trial& t, const j1::ParentHistory& previous, Budget& running,
+                   const j1::EndpointPolicy& replay) {
     second_trial(t);
     const auto a = advance(t, &running);
-    return take(j1::save_endpoint(t.model, std::cref(previous), forcing(t), a, policy(), storage));
+    return take(j1::save_endpoint(t.model, std::cref(previous), forcing(t), a, replay, storage));
 }
 namespace io = uvlas::io;
 constexpr io::ManifestLimits manifest_limits{
@@ -200,11 +265,13 @@ constexpr io::ManifestLimits manifest_limits{
 constexpr io::EndpointChunkLimits chunk_limits{256, 10000000, 32000000, cap};
 struct PreparedRun {
     const Trial& trial;
-    j1::EndpointPolicy replay = policy();
+    const j1::EndpointPolicy& replay;
     j1::AdvanceLimits controls = settings(replay);
     std::array<j1::EndpointForcing, 2> samples;
-    PreparedRun(const Trial& t, const PgValues& future)
-        : trial(t), samples{forcing(t), j1::EndpointForcing{{t.id, future}, xyz(0, -2, .25), {}}} {}
+    PreparedRun(const Trial& t, const PgValues& future, const j1::EndpointPolicy& p)
+        : trial(t),
+          replay(p),
+          samples{forcing(t), j1::EndpointForcing{{t.id, future}, xyz(0, -2, .25), {}}} {}
     io::J1RunView view() const& {
         return {trial.model, initial_forcing(trial), samples, replay, controls};
     }
@@ -395,8 +462,9 @@ void check_initial_fields(const CaseConditions& input) {
     REQUIRE_FALSE(stale);
     REQUIRE(stale.error().code == Code::StaleGeneration);
 }
-void write_outputs(const Trial& t, Bytes image, const Budget& run, const PgValues& future) {
-    const PreparedRun inputs(t, future);
+void write_outputs(const Trial& t, Bytes image, const Budget& run, const PgValues& future,
+                   const j1::EndpointPolicy& p) {
+    const PreparedRun inputs(t, future, p);
     const CaseConditions conditions("original");
     const auto& si = conditions.si;
     const auto table =
@@ -463,13 +531,14 @@ void write_outputs(const Trial& t, Bytes image, const Budget& run, const PgValue
     REQUIRE(io::check_declaration(std::as_bytes(std::span(manifest)), committed.manifest,
                                   manifest_limits));
 }
-std::vector<io::CheckpointChunk> read_outputs(const Trial& t, const PgValues& future) {
+std::vector<io::CheckpointChunk> read_outputs(const Trial& t, const PgValues& future,
+                                              const j1::EndpointPolicy& p) {
     const auto manifest = read_image("checkpoint-1/manifest.json");
     const auto declaration = read_image("declared.bin");
     io::SourceDigest digest{};
     REQUIRE(declaration.size() == digest.size());
     std::ranges::copy(declaration, digest.begin());
-    const PreparedRun inputs(t, future);
+    const PreparedRun inputs(t, future, p);
     const CaseConditions conditions("restart");
     const auto bytes = std::as_bytes(std::span(manifest));
     const auto specs =
@@ -485,7 +554,7 @@ std::vector<io::CheckpointChunk> read_outputs(const Trial& t, const PgValues& fu
     REQUIRE(corrupt.error().code == Code::CheckpointCorrupt);
     auto changed = future;
     changed.back()[2] += 1;
-    const PreparedRun other(t, changed);
+    const PreparedRun other(t, changed, p);
     const auto mismatch =
         io::decode_j1_manifest(conditions.bind(other.view()), bytes, digest, manifest_plan);
     REQUIRE_FALSE(mismatch);
@@ -496,11 +565,11 @@ std::vector<io::CheckpointChunk> read_outputs(const Trial& t, const PgValues& fu
     REQUIRE(io::verify_chunks(specs, chunks, manifest_limits));
     return chunks;
 }
-TEST_CASE("Write continuous J1 images", "[.process][IO4-06][J1-D08]") {
+void write_continuous(bool material) {
     constexpr uvlas::numeric::ExecutionRecord prior{{3600000000000ULL, 20}, {6000000000ULL, 19}};
     auto run = take(Budget::start(Budget::Clock::now(), prior.limit, prior));
     Trial t;
-    const auto p = policy();
+    const auto p = prepared_policy(t, material);
     const auto initial = start(t, p);
     const auto a = balanced(t, &run);
     const auto image = take(j1::save_endpoint(t.model, Bytes(initial), forcing(t), a, p, storage));
@@ -509,7 +578,7 @@ TEST_CASE("Write continuous J1 images", "[.process][IO4-06][J1-D08]") {
     second.parent = a.candidate;
     second_trial(second);
     manufacture(second);
-    write_outputs(t, image, run, second.f);
+    write_outputs(t, image, run, second.f, p);
     const std::stop_token stop;
     trace_detail::Work work{cap, stop};
     Archive load;
@@ -521,7 +590,7 @@ TEST_CASE("Write continuous J1 images", "[.process][IO4-06][J1-D08]") {
         take(j1::save_transient_parent(t.model, a, p.recovery.transient, storage.start.blocks));
     t.parent = a.candidate;
     t.f = std::move(second.f);
-    write_image("continuous.bin", next_image(t, previous, run));
+    write_image("continuous.bin", next_image(t, previous, run, p));
 }
 io::RestartedJ1 case_replay(const io::J1RunView& view, const Trial& trial, const PgValues& future) {
     constexpr auto token = uvlas::app::acquisition.catalog.token;
@@ -620,7 +689,8 @@ io::RestartedJ1 case_replay(const io::J1RunView& view, const Trial& trial, const
     Trial next = trial;
     next.parent = standalone.endpoint.recovered.candidate;
     next.f = future;
-    const auto continued = next_image(next, standalone.endpoint.current, standalone.execution);
+    const auto continued =
+        next_image(next, standalone.endpoint.current, standalone.execution, view.replay);
     REQUIRE(continued == read_image("continuous.bin"));
     auto cross = load("cross");
     REQUIRE_FALSE(cross);
@@ -638,10 +708,11 @@ io::RestartedJ1 case_replay(const io::J1RunView& view, const Trial& trial, const
     REQUIRE_FALSE(issue);
     return result;
 }
-TEST_CASE("Resume J1 from the first image", "[.process][IO4-06][J1-D08]") {
+void resume_images(bool material) {
     Trial t;
     const auto validated = Budget::Clock::now();
     t.parent.reset();
+    const auto p = prepared_policy(t, material);
     const std::stop_token stop;
     trace_detail::Work work{cap, stop};
     const auto load = read_image("forcing.bin");
@@ -649,9 +720,9 @@ TEST_CASE("Resume J1 from the first image", "[.process][IO4-06][J1-D08]") {
     t.f = reader.values(t.f.size());
     auto future = reader.values(t.f.size());
     REQUIRE(reader.bytes.empty());
-    auto chunks = read_outputs(t, future);
+    auto chunks = read_outputs(t, future, p);
     REQUIRE(chunks.size() == 118);
-    const PreparedRun inputs(t, future);
+    const PreparedRun inputs(t, future, p);
     const io::ResumeBudget resume{validated, {7200000000000ULL, 30}};
     auto resumed = case_replay(inputs.view(), t, future);
     auto missing = chunks;
@@ -716,7 +787,7 @@ TEST_CASE("Resume J1 from the first image", "[.process][IO4-06][J1-D08]") {
     t.parent = first.recovered.candidate;
     Trial next = t;
     next.f = future;
-    const auto second = next_image(next, first.current, run);
+    const auto second = next_image(next, first.current, run, p);
     write_image("resumed.bin", second);
     const CaseConditions conditions("restart");
     const auto bound = conditions.bind(inputs.view());
@@ -734,7 +805,51 @@ TEST_CASE("Resume J1 from the first image", "[.process][IO4-06][J1-D08]") {
     REQUIRE(again.endpoint.action.parent->wake()->epoch().value == 1);
     REQUIRE(again.endpoint.action.parent->current().position ==
             first.recovered.candidate->current().position);
+    if (material) {
+        const auto& prior = *first.action.parent->wake();
+        const auto& current = *first.recovered.candidate->wake();
+        const auto& later = *again.endpoint.recovered.candidate->wake();
+        REQUIRE(prior.epoch().value == 0);
+        REQUIRE(prior.material_epoch().value == 1);
+        REQUIRE(prior.rows().size() == 2);
+        REQUIRE(current.rows().size() == 4);
+        REQUIRE(later.rows().size() == 6);
+        REQUIRE(later.bands().size() == 4);
+        REQUIRE(current.bands().size() == 3);
+        REQUIRE(current.bands()[2].mu.hi != 0.);
+        REQUIRE(later.bands()[2].mu.hi == current.bands()[2].mu.hi);
+        REQUIRE(later.bands()[2].mu.lo == current.bands()[2].mu.lo);
+        for (std::size_t i = 0; i < 4; ++i) {
+            const auto& a = current.rows()[i];
+            const auto& b = later.rows()[i];
+            REQUIRE(a.id == b.id);
+            REQUIRE(a.id.epoch.value == i / 2);
+            REQUIRE_FALSE(a.previous);
+            REQUIRE(b.previous);
+            REQUIRE(b.stencil == flow::Stencil::Bdf2);
+            REQUIRE(a.stencil == (i < 2 ? flow::Stencil::Trapezoid : flow::Stencil::Birth));
+            const auto& initial = i < 2 ? prior.rows()[i].position : prior.front()[i - 2].position;
+            for (unsigned k = 0; k < 3; ++k) {
+                REQUIRE((*b.previous)[k].hi == initial[k].hi);
+                REQUIRE((*b.previous)[k].lo == initial[k].lo);
+                REQUIRE(a.position[k].hi == initial[k].hi - (k == 1 ? 1. : 0.));
+                REQUIRE(b.position[k].hi == initial[k].hi - (k == 1 ? 2. : 0.));
+            }
+        }
+    }
     REQUIRE(run.begin_iteration({}));
     REQUIRE_FALSE(run.begin_iteration({}));
+}
+TEST_CASE("Write continuous J1 images", "[.process][IO4-06][J1-D08]") {
+    write_continuous(false);
+}
+TEST_CASE("Resume J1 from the first image", "[.process][IO4-06][J1-D08]") {
+    resume_images(false);
+}
+TEST_CASE("Write inherited J1 images", "[.process][IO4-06][J1-D08][UW-D03]") {
+    write_continuous(true);
+}
+TEST_CASE("Resume inherited J1 from the first image", "[.process][IO4-06][J1-D08][UW-D03]") {
+    resume_images(true);
 }
 } // namespace
