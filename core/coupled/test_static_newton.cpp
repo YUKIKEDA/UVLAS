@@ -1,3 +1,4 @@
+#include "coupled/free_age.hpp"
 #include "coupled/inherited_flow.hpp"
 #include "coupled/test_j1_plate.hpp"
 
@@ -42,6 +43,71 @@ void inherit(const PlateTrial& trial, const j1::Equilibrium& eq, int angle) {
         REQUIRE(center(result.flow.rows[i].residual) == center(base.rows[i].residual));
         if (angle != 0)
             REQUIRE(base.rows[i].circulation != 0);
+    }
+    const auto& a = eq.conditions;
+    auto induction = settings().tangent;
+    const auto balance = take(j1::free_age_balance(base, a, induction));
+    REQUIRE(balance.velocity.size() == 3 * (a.intervals + 1));
+    REQUIRE(balance.residual.size() == 3 * a.intervals);
+    REQUIRE(balance.usage.steps > 0);
+    if (!angle) {
+        for (const auto& v : balance.velocity)
+            REQUIRE(v == a.transport);
+        for (const auto& r : balance.residual)
+            REQUIRE(r == PgTriple{});
+        auto wrong = a;
+        wrong.step /= 2;
+        const auto displaced = take(j1::free_age_balance(base, wrong, induction));
+        for (const auto& r : displaced.residual)
+            REQUIRE(r == a.transport);
+        auto stale = a;
+        ++stale.intervals;
+        REQUIRE_FALSE(j1::free_age_balance(base, stale, induction));
+        stale = a;
+        ++stale.key.generation;
+        REQUIRE_FALSE(j1::free_age_balance(base, stale, induction));
+        std::stop_source cancel;
+        cancel.request_stop();
+        const auto stopped = j1::free_age_balance(base, a, induction, cancel.get_token());
+        REQUIRE_FALSE(stopped);
+        REQUIRE(stopped.error().code == Code::Cancelled);
+        auto cost = balance.usage.reservation;
+        --cost.steps;
+        induction.induction.local.budget = ad::P1Limits{cost, ad::Admission::Estimate};
+        const auto denied = j1::free_age_balance(base, a, induction);
+        REQUIRE_FALSE(denied);
+        REQUIRE(denied.error().code == Code::ResourceExceeded);
+    } else {
+        // Independently retain one strength per downstream face. Both traces
+        // agree in value, but the wake may not be dropped from induction.
+        REQUIRE(result.fixed_age);
+        const auto& sheet = *result.fixed_age;
+        const auto points = base.geometry->topology().input().points;
+        for (std::size_t j = 0; j < balance.velocity.size(); ++j) {
+            ad::ScatterInput query{base.geometry,
+                                   {j},
+                                   ad::SourceVertex{points[3 + j].id},
+                                   base.radius,
+                                   sheet.traces,
+                                   sheet.strengths,
+                                   sheet.motions,
+                                   {},
+                                   ad::FixedRadius{},
+                                   {}};
+            const auto field = take(ad::scatter_p1(query, induction.induction));
+            for (unsigned k = 0; k < 3; ++k) {
+                const auto speed =
+                    center(field.velocity[k].real) + base.wind[k].hi + base.wind[k].lo;
+                REQUIRE(std::abs(speed - balance.velocity[j][k].convert_to<double>()) < 1e-12);
+                if (j < 3)
+                    continue;
+                const Q u = j < 6 ? Q((balance.velocity[j][k] + balance.velocity[j - 3][k]) / 2)
+                                  : balance.velocity[j][k];
+                REQUIRE(abs(balance.residual[j - 3][k] + u - a.transport[k]) <
+                        Q(1, 1000000000000LL));
+            }
+        }
+        REQUIRE(abs(balance.residual.front()[2]) > balance.width.front()[2]);
     }
     if (eq.conditions.intervals > 1) {
         REQUIRE(result.fixed_age);

@@ -1,0 +1,17 @@
+#pragma once
+#include "coupled/static_j1.hpp"
+
+namespace uvlas::coupled::j1 {
+struct AgeBalance {
+    // Ordered by increasing age then span. Velocity includes the TE at age zero.
+    // Residual and width in m/s start at age one and refer to stored coordinates.
+    structure::PgValues velocity, velocity_width, residual, width;
+    aero::detail::P1Usage usage;
+};
+// J1 steady free-transport block for a structured closed wing trial.
+// Use the bound solution on that trial, including its actual wake geometry.
+// The resulting imbalance is not a certificate of coupled convergence.
+[[nodiscard]] numeric::Result<AgeBalance>
+free_age_balance(const aero::detail::WingSolution&, const Conditions&, const TangentLimits&,
+                 const std::stop_token& stop = {}) noexcept;
+} // namespace uvlas::coupled::j1
