@@ -1,9 +1,10 @@
 """Run the four Linux G5 process probes on separate logical CPUs."""
+
 import argparse
 import os
-from pathlib import Path
 import subprocess
 import time
+from pathlib import Path
 
 
 def main() -> None:
