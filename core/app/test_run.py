@@ -111,12 +111,41 @@ class StaticRun(unittest.TestCase):
             self.assertTrue(result.value == data, "CLI and Python transient bytes differ")
             self.assertEqual((other.parent / "results/observations.csv").read_bytes(), data)
 
+    def test_checkpoint_quota(self):
+        model = self.install("start-zero", "quota")
+        doc = json.loads(model.read_bytes())
+        doc["output"]["checkpoint"] = {
+            "kind": "on",
+            "every_steps": 1,
+            "directory": "history",
+            "retain": 4,
+        }
+        doc["resources"]["checkpoint_temporary_bytes"] = 1
+        raw = json.dumps(doc, separators=(",", ":")).encode()
+        model.write_bytes(raw)
+        request = json.loads(self.si.read_bytes())
+        request.update(source_byte_count=len(raw), source_sha256=hashlib.sha256(raw).hexdigest())
+        self.si.write_text(json.dumps(request), encoding="utf-8")
+        self.command(model, "0.25", 5, 2)
+        folder = model.parent / "results"
+        status = json.loads((folder / "status.json").read_bytes())
+        self.assertEqual(status["last_accepted"], 1)
+        self.assertEqual(status["operation"], "checkpoint.directory")
+        self.assertFalse((folder / "observations.csv").exists())
+        self.assertEqual(list((model.parent / "history").iterdir()), [])
+
     def test_prescribed_resume(self):
         model = self.install("start-zero", "save")
-        raw = model.read_bytes().replace(
-            b'"checkpoint":{"kind":"off"}',
-            b'"checkpoint":{"kind":"on","every_steps":2,"directory":"history","retain":2}',
-        )
+        doc = json.loads(model.read_bytes())
+        doc["output"]["checkpoint"] = {
+            "kind": "on",
+            "every_steps": 2,
+            "directory": "history",
+            "retain": 2,
+        }
+        # This success case stages the complete endpoint, including the manifest.
+        doc["resources"]["checkpoint_temporary_bytes"] = 512 << 20
+        raw = json.dumps(doc, separators=(",", ":")).encode()
         model.write_bytes(raw)
         request = json.loads(self.si.read_bytes())
         request.update(source_byte_count=len(raw), source_sha256=hashlib.sha256(raw).hexdigest())

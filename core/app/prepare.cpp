@@ -255,15 +255,26 @@ integrate(const io::CheckedCase& checked, const std::filesystem::path* resume,
     const auto checkpoint = field(field(root, "output"), "checkpoint");
     std::optional<io::PrescribedCheckpoint> disk;
     if (resume || tag(checkpoint) == "on") {
-        constexpr io::ManifestLimits manifest{acquisition.input, 32ULL << 20, 256, 4,
-                                              10000000,          32000000};
+        const auto temporary =
+            integer(field(field(root, "resources"), "checkpoint_temporary_bytes"));
+        if (temporary < 0)
+            return fail(numeric::Failure(numeric::Code::InvalidInput, "run.checkpoint_space"));
+        // An intermediate PG history includes exact Taylor and BDF witnesses.
+        // Its byte limit is separate from the final directory staging quota.
+        const auto block =
+            std::min<std::uint64_t>(static_cast<std::uint64_t>(max_bytes) / 32, 512ULL << 20);
+        const io::ManifestLimits manifest{acquisition.input, 32ULL << 20, 256, 4, block, block};
         const coupled::j1::EndpointHistoryLimits history{
-            {{{10000000, exact, exact}, 10000000}, 32000000}, 64000000, exact};
-        const io::CaseReplayLimits replay{{history, {256, 10000000, 32000000, exact}},
-                                          exact,
-                                          {4096, 4096, 64, {manifest, 256, 8, 64000000, 128000000}},
-                                          plate.each,
-                                          {10000, 10000000, 100000000, {16384, 100000}}};
+            {{{block, exact, exact}, block}, block}, block, exact};
+        const io::CaseReplayLimits replay{
+            {history, {256, block, block, exact}},
+            exact,
+            {4096,
+             4096,
+             64,
+             {manifest, 256, 8, 2 * block, 4 * block, static_cast<std::uint64_t>(temporary)}},
+            plate.each,
+            {10000, 10000000, 100000000, {16384, 100000}}};
         disk.emplace(io::PrescribedCheckpoint{
             checked, replay, {}, {}, static_cast<std::uint64_t>(max_bytes)});
         if (resume)

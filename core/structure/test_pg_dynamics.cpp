@@ -1,5 +1,6 @@
 #include "structure/pg_dynamics.hpp"
 #include "structure/pg_history.hpp"
+#include "structure/pg_history_detail.hpp"
 #include "structure/pg_test_cantilever.hpp"
 
 #include <boost/hash2/sha2.hpp>
@@ -236,6 +237,35 @@ TEST_CASE("Rejected PG stencils leave physical history available for a determini
     REQUIRE(retry.value.kinematic == u);
 }
 
+TEST_CASE("PG checkpoint decimal groups preserve long integers and reject invalid fields",
+          "[IO4-06][J1-D08]") {
+    namespace hd = uvlas::structure::shell::history_detail;
+    const std::stop_token stop;
+    auto limits = cap;
+    limits.integer_bits = 131072;
+    auto read = [&](const std::string& token) {
+        hd::Work work{limits, stop};
+        PlateBytes data;
+        hd::Writer writer{work, 100000, &data};
+        writer.integer(token);
+        hd::Reader reader{work, data};
+        return reader.integer();
+    };
+    for (const unsigned length : {1U, 18U, 19U, 20U, 37U, 38U, 39U, 11947U}) {
+        const std::string token(length, '9');
+        const hd::Z expected(token);
+        REQUIRE(read(token) == expected);
+        REQUIRE(read("-" + token) == -expected);
+    }
+    REQUIRE(read("0") == 0);
+    REQUIRE(read("100000000000000000000000000000000000001") ==
+            hd::Z("100000000000000000000000000000000000001"));
+    for (const auto* bad : {"-0", "00", "-", "1234567890123456789x", "+1", ""})
+        REQUIRE_THROWS_AS(read(bad), Code);
+    limits.integer_bits = 64;
+    REQUIRE(read("18446744073709551615") == hd::Z(UINT64_MAX));
+    REQUIRE_THROWS_AS(read("18446744073709551616"), Code);
+}
 constexpr HistoryLimits history_cap{10000000, cap, cap};
 template <class T>
 void rejected_history(const uvlas::numeric::Result<T>& result, Code code) {

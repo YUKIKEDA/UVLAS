@@ -173,6 +173,22 @@ struct Temp {
     }
 };
 constexpr disk::DirectoryLimits plan{caps, 32, 10, 1000000, 1000000};
+TEST_CASE("Staging capacity includes the manifest and all chunks", "[IO4-06][N4-08]") {
+    Temp tmp;
+    const auto ids = fingerprints();
+    const auto data = chunks();
+    const auto encoded = encode_manifest(ids, data, caps);
+    REQUIRE(encoded);
+    auto disk_limit = plan;
+    disk_limit.temporary_bytes = encoded->size();
+    for (const auto& entry : data)
+        disk_limit.temporary_bytes += entry.bytes.size();
+    --disk_limit.temporary_bytes;
+    fails(disk::commit(tmp.root, 1, ids, data, disk_limit), Code::ResourceExceeded);
+    REQUIRE(fs::is_empty(tmp.root));
+    ++disk_limit.temporary_bytes;
+    REQUIRE(disk::commit(tmp.root, 1, ids, data, disk_limit));
+}
 TEST_CASE("Concurrent publication never replaces another checkpoint", "[IO4-06][N4-08]") {
     Temp tmp;
     const auto ids = fingerprints();

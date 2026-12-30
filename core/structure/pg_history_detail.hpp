@@ -91,12 +91,24 @@ struct Reader {
         require(!digits.empty() && (digits.front() != '0' || (!negative && digits.size() == 1)));
         require(digits.size() <= work.cap.integer_bits, limit);
         Z x = 0;
-        for (auto c : digits) {
-            require(c >= '0' && c <= '9');
+        // 10^19 and every unsigned 19-digit group fit in a 64-bit word.
+        // Validation visits each character. The large integer is traversed
+        // only once per group for each of the two arithmetic operations.
+        while (!digits.empty()) {
+            const auto part = digits.first(std::min<std::size_t>(19, digits.size()));
+            std::uint64_t value = 0, scale = 1;
+            work.charge(part.size());
+            for (auto c : part) {
+                require(c >= '0' && c <= '9');
+                value = 10 * value + (c - '0');
+                scale *= 10;
+            }
             work.charge(x == 0 ? 1 : 1 + boost::multiprecision::msb(x) / 64);
-            x *= 10;
-            x += c - '0';
+            x *= scale;
+            work.charge(x == 0 ? 1 : 1 + boost::multiprecision::msb(x) / 64);
+            x += value;
             require(x == 0 || boost::multiprecision::msb(x) < work.cap.integer_bits, limit);
+            digits = digits.subspan(part.size());
         }
         return negative ? -x : x;
     }
