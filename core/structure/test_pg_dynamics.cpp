@@ -83,6 +83,46 @@ TEST_CASE("Consistent inertia integrates the through thickness polynomial and Ca
     REQUIRE(limited.error().code == Code::ResourceExceeded);
     REQUIRE_FALSE(plate_mass(p.trial(), 0, {id, z2}, cap));
 }
+TEST_CASE("Wide shared denominators preserve every Cartesian component of consistent inertia",
+          "[pg][SH-D03][J1-D01]") {
+    const auto& p = specimen();
+    const auto id = p.chart.data().id;
+    const auto apply = [&](const PgValues& x) {
+        return take(plate_mass(p.trial(), rho, {id, x}, cap));
+    };
+    using Z = boost::multiprecision::cpp_int;
+    const Z d = (Z(1) << 8192) - 1;
+    const std::array<Q, 3> scale{Q(d / 7, d), Q(-d / 5, 3 * d), Q(1, 5 * d)};
+    PgValues small(p.reference.size());
+    for (std::size_t i = 0; i < small.size(); ++i)
+        for (unsigned k = 0; k < 3; ++k)
+            small[i][k] = Q(i + 1, k + 2) - 3;
+    // Each Cartesian component has the same scalar mass operator.
+    // Apply it before scaling to avoid using large input denominators in the oracle.
+    auto expected = apply(small);
+    for (std::size_t i = 0; i < small.size(); ++i)
+        for (unsigned k = 0; k < 3; ++k) {
+            expected[i][k] *= scale[k];
+            small[i][k] *= scale[k];
+        }
+    REQUIRE(apply(small) == expected);
+    // A common scale can be wider than either legal component.
+    // The two axes stay independent even with a smaller width budget.
+    PgValues mixed(p.reference.size());
+    mixed.front()[0] = Q(1, (Z(1) << 2200) - 1);
+    mixed.front()[1] = Z(1) << 2200;
+    auto narrow = cap;
+    narrow.integer_bits = 4096;
+    const auto unscaled = take(plate_mass(p.trial(), rho, {id, mixed}, narrow));
+    REQUIRE(unscaled == apply(mixed));
+    mixed.front()[1] = Q(1, (Z(1) << 2199) - 1);
+    const auto coprime = take(plate_mass(p.trial(), rho, {id, mixed}, narrow));
+    REQUIRE(coprime == apply(mixed));
+    narrow.integer_bits = 2048;
+    const auto exhausted = plate_mass(p.trial(), rho, {id, mixed}, narrow);
+    REQUIRE_FALSE(exhausted);
+    REQUIRE(exhausted.error().code == Code::ResourceExceeded);
+}
 PgValues combine(PgValues a, const PgValues& b, const Q& scale) {
     REQUIRE(a.size() == b.size());
     for (std::size_t i = 0; i < a.size(); ++i)
