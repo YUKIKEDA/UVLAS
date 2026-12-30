@@ -1,6 +1,7 @@
 #include "coupled/transient_j1.hpp"
 
 #include "coupled/force_assembly.hpp"
+#include "coupled/material_parent.hpp"
 #include "structure/pg_chart_detail.hpp"
 
 #include <bit>
@@ -121,6 +122,29 @@ bool TransientParent::matches_model(const TransientModel& model) const noexcept 
     return false;
 }
 
+numeric::Result<Owner>
+initial::material_parent(const TransientModel& model, flow::WakeGrowth::Owner wake,
+                         const PlateStart& state, std::span<const flow::InitialRate> rates,
+                         const TransientLimits& limits, const std::stop_token& stop) noexcept {
+    return attempt([&] {
+        Work work{limits.plate.integration, stop};
+        check_model(model, limits, work);
+        if (!wake || !wake->prescribed_sheet() || wake->epoch().value ||
+            rates.size() != wake->circulation().size() || state.initial.time != 0 ||
+            state.auxiliary.origin != PlateOrigin::Taylor ||
+            state.auxiliary.time != -model.plate.step)
+            throw Code::StaleGeneration;
+        storage<flow::InitialRate>(work, rates.size());
+        storage<PgTriple>(work, state.initial.position.size(), 3);
+        storage<PgTriple>(work, state.initial.velocity.size(), 3);
+        storage<PgTriple>(work, state.auxiliary.position.size(), 3);
+        storage<PgTriple>(work, state.auxiliary.velocity.size(), 3);
+        auto parent = FrameBuilder::make(model, model.grid.key, std::move(wake), state.initial,
+                                         state.auxiliary, rates, work);
+        FrameBuilder::verify_model(model, *parent);
+        return parent;
+    });
+}
 numeric::Result<Owner> start_transient(const TransientModel& model, InitialFrame initial,
                                        const TransientLimits& limits,
                                        const std::stop_token& stop) noexcept {
@@ -215,18 +239,18 @@ transient_action(const TransientModel& model, const TransientInput& x, const Tra
         auto flow_result = take(flow::linearize_unsteady(input, direction, limits.flow,
                                                          limits.tangent_residual_scale, stop));
         auto loads = take(plate_forces(motion, flow_result, limits.mapping.actions, stop));
-        auto f = assemble(chart, state.load, loads.value, limits.value, work);
-        auto df = assemble(chart, delta.load, loads.derivative, limits.derivative, work);
+        auto f = assemble(chart, state.load, loads.value, limits.value, work, 0, &bound);
+        auto df = assemble(chart, delta.load, loads.derivative, limits.derivative, work, 0, &bound);
         auto structure_result = take(plate_bdf2(
             model.plate, x.time, {state.position, state.velocity, {chart.data().id, f.total}},
             {delta.position, delta.velocity, {chart.data().id, df.total}},
             {parent.current(), parent.earlier()}, {}, limits.plate, stop, limits.projection));
         if (limits.projection) {
             f.width = assemble(chart, state.load, loads.value, limits.value, work,
-                               structure_result.internal_width)
+                               structure_result.internal_width, &bound)
                           .width;
             df.width = assemble(chart, delta.load, loads.derivative, limits.derivative, work,
-                                structure_result.derivative_width)
+                                structure_result.derivative_width, &bound)
                            .width;
         }
         const auto& endpoint = structure_result.value.endpoint;

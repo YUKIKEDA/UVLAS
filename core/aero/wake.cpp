@@ -138,18 +138,23 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::start(GrowthModel model, BoundFra
                                                      std::stop_token stop) noexcept {
     return evaluate(nullptr, model, frame, {}, limits, stop);
 }
+numeric::Result<WakeGrowth::Owner>
+WakeGrowth::start_prescribed(GrowthModel model, BoundFrame frame, PrescribedSheet sheet,
+                             std::span<const MaterialPosition> positions, GrowthLimits limits,
+                             std::stop_token stop) noexcept {
+    return evaluate(nullptr, model, frame, positions, limits, stop, sheet);
+}
 numeric::Result<WakeGrowth::Owner> WakeGrowth::trial(BoundFrame frame,
                                                      std::span<const MaterialPosition> positions,
                                                      GrowthLimits limits,
                                                      std::stop_token stop) const noexcept {
     const Prior prior{epoch_, bound_, front_, rows_, bands_, gamma_, converged_};
-    return evaluate(&prior, model_, frame, positions, limits, stop);
+    return evaluate(&prior, model_, frame, positions, limits, stop, sheet_);
 }
-numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const Prior* parent, GrowthModel model,
-                                                        BoundFrame frame,
-                                                        std::span<const MaterialPosition> positions,
-                                                        GrowthLimits limits,
-                                                        std::stop_token stop) noexcept try {
+numeric::Result<WakeGrowth::Owner>
+WakeGrowth::evaluate(const Prior* parent, GrowthModel model, BoundFrame frame,
+                     std::span<const MaterialPosition> positions, GrowthLimits limits,
+                     std::stop_token stop, std::optional<PrescribedSheet> sheet) noexcept try {
     p1::check(stop);
     require(frame.bound && scalar(model.step).low.m > 0 && scalar(model.radius).low.m > 0 &&
             (model.transport == Transport::Free || model.transport == Transport::Prescribed));
@@ -167,10 +172,13 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const Prior* parent, Gro
         require(parent->converged_, Code::NonlinearUnconverged);
         same_model(parent->bound_->topology(), top, stop);
     }
-    const Count count = p1::checked_product(n, frame.epoch.value);
+    if (sheet)
+        require(model.transport == Transport::Prescribed && sheet->intervals > 0);
+    const auto released = p1::checked_add(frame.epoch.value, sheet ? sheet->intervals : 0);
+    const Count count = p1::checked_product(n, released);
     require(count <= limits.material_points, Code::ResourceExceeded);
     require(count == positions.size());
-    const Count strips = p1::checked_product(m, frame.epoch.value);
+    const Count strips = p1::checked_product(m, released);
     const auto wind = vector(frame.wind);
     std::shared_ptr<WakeGrowth> state(new WakeGrowth);
     auto& out = *state;
@@ -181,6 +189,8 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const Prior* parent, Gro
     if (parent)
         out.prior_ = parent->gamma_;
     out.epoch_ = frame.epoch;
+    out.material_epoch_ = {released};
+    out.sheet_ = sheet;
     if (model.transport == Transport::Free) {
         out.usage_.reservation = take(plan_p1(top.facets().size(), p1::checked_product(2, strips),
                                               p1::checked_add(n, count)));
@@ -217,9 +227,22 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const Prior* parent, Gro
     std::vector<SignedStrength> columns;
     if (parent) {
         out.birth_velocities_.reserve(n);
-        for (const auto& node : parent->front_)
-            out.birth_velocities_.push_back(node.velocity);
+
         out.bands_ = parent->bands_;
+    } else if (sheet) {
+        out.bands_.reserve(p1::checked_add(strips, m));
+        for (Count i = 0; i < released; ++i) {
+            p1::check(stop);
+            for (const auto& edge : top.trailing()) {
+                auto mu = gamma.at(edge.bound_face);
+                if (edge.transfer < 0)
+                    mu = {-mu.hi, -mu.lo};
+                out.bands_.push_back({edge.wake_source.id, {i}, mu, {}});
+            }
+        }
+    }
+    if (released) {
+        require(out.bands_.size() == strips, Code::StaleGeneration);
         for (auto& old : out.bands_) {
             old.column = column(old.mu);
             columns.push_back(old.column);
@@ -230,19 +253,29 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const Prior* parent, Gro
             const auto x = proposed.at(id);
             const auto& p = *points.at(id.point);
             mesh.points.push_back({next(mesh.point), p.map, p.map_version, x, x});
+            if (!parent) {
+                // Initial positions are the base of the first interval.
+                // No backward sample is available for these particles.
+                out.rows_.push_back({id, mesh.point, x, x, std::nullopt, {}, Stencil::Initial, {}});
+                continue;
+            }
             const bool birth = i >= parent->rows_.size();
+            const bool restart = !birth && sheet && !parent->epoch_.value;
             if (!birth)
                 require(id == parent->rows_[i].id, Code::StaleGeneration);
             const Position& old =
                 birth ? parent->front_[i % n].position : parent->rows_[i].position;
-            out.rows_.push_back({id,
-                                 mesh.point,
-                                 x,
-                                 old,
-                                 birth ? std::nullopt : std::optional{parent->rows_[i].parent},
-                                 {},
-                                 birth ? Stencil::Birth : Stencil::Bdf2,
-                                 {}});
+            out.rows_.push_back(
+                {id,
+                 mesh.point,
+                 x,
+                 old,
+                 birth || restart ? std::nullopt : std::optional{parent->rows_[i].parent},
+                 {},
+                 birth     ? Stencil::Birth
+                 : restart ? Stencil::Trapezoid
+                           : Stencil::Bdf2,
+                 {}});
         }
     }
     for (const auto& t : top.trailing()) {
@@ -252,14 +285,14 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const Prior* parent, Gro
         auto mu = gamma.at(t.bound_face);
         if (t.transfer < 0)
             mu = {-mu.hi, -mu.lo};
-        out.bands_.push_back({t.wake_source.id, frame.epoch, mu, c});
+        out.bands_.push_back({t.wake_source.id, {released}, mu, c});
     }
     // Each front references the NEW bound column. Adjacent strips share
     // the same signed trace, independent of neighbouring spanwise bands.
-    for (Ord row = 0; row < frame.epoch.value; ++row) {
+    for (Ord row = 0; row < released; ++row) {
         auto vertex = [&](Ord k, numeric::Index index) {
             const auto j = static_cast<Ord>(index);
-            return k == frame.epoch.value ? out.front_[j].id.point : out.rows_[k * n + j].vertex;
+            return k == released ? out.front_[j].id.point : out.rows_[k * n + j].vertex;
         };
         for (Ord j = 0; j < m; ++j) {
             p1::check(stop);
@@ -272,7 +305,7 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const Prior* parent, Gro
         }
     }
     out.geometry_ = frame.bound;
-    if (parent) {
+    if (released) {
         auto all = take(Topology::build({mesh.points, mesh.edges, mesh.faces, raw.trailing}, stop));
         auto checked = Contact::check(std::move(all), limits.geometry, stop);
         if (!checked)
@@ -285,7 +318,7 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const Prior* parent, Gro
             motions.push_back({p.id, {}});
     auto velocity = [&](PointId id) {
         p1::check(stop);
-        auto v = wind;
+        auto v = sheet ? vector(sheet->velocity) : wind;
         if (model.transport == Transport::Free) {
             ScatterInput query{out.geometry_,    {id.value},
                                SourceVertex{id}, model.radius,
@@ -301,10 +334,19 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const Prior* parent, Gro
     };
     for (auto& p : out.front_)
         p.velocity = velocity(p.id.point);
+    if (parent) {
+        // On replay regenerate both ends of the constant prescribed
+        // velocity so the byte verifier also checks the saved TE speed.
+        for (Ord i = 0; i < n; ++i)
+            out.birth_velocities_.push_back(sheet ? out.front_[i].velocity
+                                                  : parent->front_[i].velocity);
+    }
     const auto h = scalar(model.step);
     for (Ord i = 0; i < out.rows_.size(); ++i) {
         auto& row = out.rows_[i];
         row.velocity = velocity(row.vertex);
+        if (row.stencil == Stencil::Initial)
+            continue;
         const auto v = unpack(row.velocity);
         const auto increment = vector(row.position) - vector(row.parent);
         if (row.previous) {
@@ -314,7 +356,8 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const Prior* parent, Gro
             row.residual = save(r, limits.history_width);
             out.converged_ &= within(r, limits.history_tolerance);
         } else {
-            const auto prior = unpack(parent->front_[i % n].velocity);
+            const auto prior =
+                row.stencil == Stencil::Trapezoid ? v : unpack(out.birth_velocities_[i % n]);
             const auto r = increment - (v + prior) * (h / Interval(2));
             row.residual = save(r, limits.birth_width);
             out.converged_ &= within(r, limits.birth_tolerance);

@@ -118,7 +118,7 @@ System collect(const TransientAction& a, const TransientControls& c, bool tangen
             throw Code::StaleGeneration;
         const auto& components = tangent ? a.flow.transport[i].residual : row.residual;
         const double tolerance =
-            row.stencil == aero::detail::Stencil::Birth ? g.birth_tolerance : g.history_tolerance;
+            row.stencil != aero::detail::Stencil::Bdf2 ? g.birth_tolerance : g.history_tolerance;
         for (const auto& z : components) {
             const auto [value, radius] = grid::read(z);
             out.append(value, radius, tolerance);

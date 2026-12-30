@@ -210,6 +210,48 @@ TEST_CASE("A modular dependency cannot hide a missing row or borrow a later pivo
         }
     }
 }
+TEST_CASE("PG column reuse preserves exact witnesses across pivots and empty columns",
+          "[pg][SH-D05][N4-02][R-05]") {
+    using namespace uvlas::structure::rank_detail;
+    const Matrix input{{1, 1},
+                       {1, 1, 1, 1, 1, 1},
+                       {{{0, 3}}, {{0, -1}}, {{1, 2}}, {{0, 6}, {1, -1}}, {}, {{1, 3}}},
+                       6};
+    const std::stop_token stop;
+    PgRankData out{};
+    out.rows = {{PgField::R, 0, 0, {0, 0}}, {PgField::R, 0, 0, {1, 0}}};
+    auto cap = budget;
+    cap.actions = 142; // Measured on this matrix before sharing the lift arrays.
+    Work work{cap, stop};
+    certify(input, out, work);
+    REQUIRE(work.used == cap.actions);
+    REQUIRE(out.selected == std::vector<unsigned>{0, 2});
+    const std::vector<PgMap> expected{{{0, 1}}, {{0, -Q(1, 3)}}, {{1, 1}}, {{0, 2}, {1, -Q(1, 2)}},
+                                      {},       {{1, Q(3, 2)}}};
+    const auto check_maps = [&] {
+        REQUIRE(out.coordinates.size() == expected.size());
+        for (std::size_t j = 0; j < expected.size(); ++j) {
+            REQUIRE(out.coordinates[j].size() == expected[j].size());
+            for (std::size_t i = 0; i < expected[j].size(); ++i) {
+                REQUIRE(out.coordinates[j][i].column == expected[j][i].column);
+                REQUIRE(out.coordinates[j][i].weight == expected[j][i].weight);
+            }
+        }
+    };
+    check_maps();
+    --cap.actions;
+    Work short_work{cap, stop};
+    PgRankData failed{};
+    failed.rows = out.rows;
+    try {
+        certify(input, failed, short_work);
+        FAIL("accepted a budget one action short");
+    } catch (Code code) {
+        REQUIRE(code == Code::ResourceExceeded);
+    }
+    REQUIRE(failed.coordinates.empty());
+    check_maps();
+}
 TEST_CASE("PG fixed integer overflow leaves the source intact", "[pg][N4-08]") {
     const Q x0(1, boost::multiprecision::cpp_int(1) << 1600);
     const auto d = PgDictionary::make({1, x0, 1, 0, {}}, dictionary_budget);

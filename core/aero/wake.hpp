@@ -3,8 +3,9 @@
 #include "aero/scatter.hpp"
 
 namespace uvlas::aero::detail {
-// The growth clock starts at t=0. The exact birth time of a material
-// point is epoch * step, where epoch is the parent TE frame index.
+// The physical clock starts at t=0. A prescribed initial sheet can
+// already hold material rows. Their release numbers precede the t=0
+// trailing edge and do not count as accepted physical time steps.
 enum class Transport { Prescribed, Free };
 struct GrowthModel {
     numeric::ModelId id;
@@ -36,7 +37,13 @@ struct GrowthLimits {
     double birth_tolerance, history_tolerance;
 };
 using TransportVector = std::array<P1Enclosure, 3>;
-enum class Stencil { Birth, Bdf2 };
+// A seeded IVP carries an independent constant convection velocity.
+// Its initial rows have no previous position. Use the trapezoid once.
+struct PrescribedSheet {
+    std::uint64_t intervals;
+    Position velocity;
+};
+enum class Stencil { Birth, Bdf2, Initial, Trapezoid };
 struct TransportRow {
     Material id;
     PointId vertex; // snapshot-local. Material identity is independent of it.
@@ -44,7 +51,7 @@ struct TransportRow {
     std::optional<Position> previous;
     TransportVector velocity;
     Stencil stencil;
-    TransportVector residual; // m for birth, m/s for BDF2
+    TransportVector residual; // m for trapezoids, m/s for BDF2. None at t=0.
 };
 struct FrontNode {
     Attached id;
@@ -66,6 +73,13 @@ public:
     using Owner = std::shared_ptr<const WakeGrowth>;
     static numeric::Result<Owner> start(GrowthModel, BoundFrame, GrowthLimits,
                                         std::stop_token = {}) noexcept;
+    // Seed the steady signed TE trace at every old row, ordered by
+    // release number, before the first IVP interval.
+    [[nodiscard]] static numeric::Result<Owner> start_prescribed(GrowthModel, BoundFrame,
+                                                                 PrescribedSheet,
+                                                                 std::span<const MaterialPosition>,
+                                                                 GrowthLimits,
+                                                                 std::stop_token = {}) noexcept;
     [[nodiscard]] numeric::Result<Owner> trial(BoundFrame, std::span<const MaterialPosition>,
                                                GrowthLimits, std::stop_token = {}) const noexcept;
     WakeGrowth(const WakeGrowth&) = delete;
@@ -75,6 +89,12 @@ public:
     }
     ReleaseEpoch epoch() const noexcept {
         return epoch_;
+    }
+    ReleaseEpoch material_epoch() const noexcept {
+        return material_epoch_;
+    }
+    const std::optional<PrescribedSheet>& prescribed_sheet() const& noexcept {
+        return sheet_;
     }
     const Contact::Owner& geometry() const& noexcept {
         return geometry_;
@@ -124,9 +144,11 @@ private:
     };
     static numeric::Result<Owner> evaluate(const Prior*, GrowthModel, BoundFrame,
                                            std::span<const MaterialPosition>, GrowthLimits,
-                                           std::stop_token) noexcept;
+                                           std::stop_token,
+                                           std::optional<PrescribedSheet> = {}) noexcept;
     GrowthModel model_{};
-    ReleaseEpoch epoch_{};
+    ReleaseEpoch epoch_{}, material_epoch_{};
+    std::optional<PrescribedSheet> sheet_;
     Contact::Owner bound_, geometry_;
     Position wind_{};
     std::vector<FrontNode> front_;

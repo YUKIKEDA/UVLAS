@@ -117,7 +117,15 @@ TEST_CASE("PG assembly reuses prepared gradients for full state perturbations",
     low.nonzeros = center.tangent.size() - 1;
     rejects(prepared.assemble({id, free}, low), Code::ResourceExceeded);
     low = cap;
-    low.bytes = 1;
+    low.bytes = center.bytes;
+    low.actions = center.actions;
+    const auto at_limit = take(prepared.assemble({id, free}, low));
+    REQUIRE(at_limit.tangent == center.tangent);
+    REQUIRE(at_limit.force == center.force);
+    REQUIRE(at_limit.energy == center.energy);
+    REQUIRE(at_limit.bytes == center.bytes);
+    REQUIRE(at_limit.actions == center.actions);
+    --low.bytes;
     rejects(prepared.assemble({id, free}, low), Code::ResourceExceeded);
     rejects(PlateStiffness::prepare(p.trial(), 1536, plan), Code::ResourceExceeded);
     std::stop_source cancel; // NOLINT(misc-const-correctness) MSVC requires mutable stop_source.

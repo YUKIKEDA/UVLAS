@@ -65,7 +65,7 @@ struct Problem {
     double radius, density;
     Ord stage;
     bool moving;
-    Problem(double t, Ord interval, Transport mode, bool history)
+    Problem(double t, Ord interval, Transport mode, bool history, bool inherited = false)
         : radius(interval == 1 && history ? .0625 : 0.),
           density(1.25 + .25 * t),
           stage(interval),
@@ -105,6 +105,20 @@ struct Problem {
             prior.push_back({face, {.0625, 0}});
             old_bands.push_back({initial.te, {0}, {.0625, 0}});
         } else {
+            if (inherited) {
+                // Perturb the old tail differently from the TE. The
+                // prescribed convection itself is independent of wind.
+                std::vector<MaterialPosition> old;
+                for (Ord i : {2u, 3u}) {
+                    const Material id{{i}, {0}};
+                    old.push_back({id, pack(next[i] + Vec(1, 0, 0))});
+                    old_material.push_back({id, pack(last), {}});
+                }
+                old_bands.push_back({initial.te, {0}, {.0625, 0}});
+                parent = value(WakeGrowth::start_prescribed(
+                    m, {initial.bound, column, flow0, {0}, m.id, m.input_revision},
+                    {1, xyz(2, 0, 0)}, old, budget));
+            }
             dold = xyz(.5, 0, .25);
             rate.push_back({face, {.375 + t * .125, 0}});
             dr.push_back({face, {.125, 0}});
@@ -142,12 +156,14 @@ struct Problem {
         station = sample(x, to_vec(explicit_rate.front()) +
                                 Vec(0, 0, (.25 + t * .125) * (.5 + t * .125)));
         ds = sample(dx, dxrate + Vec(0, 0, .09375));
-        for (Ord e = 0; e < stage; ++e)
+        const auto released = parent->material_epoch().value + 1;
+        for (Ord e = 0; e < released; ++e)
             for (Ord i : {2u, 3u}) {
                 const Vec shift(.125 * static_cast<double>(e + 1), .0625, i == 2 ? .125 : -.25);
                 const Material key{{i}, {e}};
                 positions.push_back(
-                    {key, pack(flat()[i] + Vec(static_cast<double>(stage - e), 0, 0) + t * shift)});
+                    {key,
+                     pack(flat()[i] + Vec(static_cast<double>(released - e), 0, 0) + t * shift)});
                 dp.push_back({key, pack(shift)});
             }
         known = xyz(2 + .25 * t, .125 * t, .375 - .125 * t);
@@ -265,14 +281,27 @@ struct Samples {
         loads(y);
     }
 };
-void compare(Ord interval, Transport mode, bool moving) {
-    const Problem p(0., interval, mode, moving);
+void compare(Ord interval, Transport mode, bool moving, bool inherited = false) {
+    const Problem p(0., interval, mode, moving, inherited);
     const auto d = tangent(p);
     REQUIRE(std::abs(center(d.rows.at(0).equation.residual)) < 1e-11);
     REQUIRE(d.value.usage.steps <= d.value.usage.reservation.steps);
+    if (inherited) {
+        // Independent regularized doublet quadrature on three planar
+        // panels: unknown bound plus new front, old rear plus tail.
+        const auto x = to_vec(p.station.location);
+        auto circulation = [&]<unsigned N>() {
+            const double coefficient = (panel<N>(x, 0, 1, 1) + panel<N>(x, 1, 1, 0)).z();
+            const double old = (panel<N>(x, 1, 0, .25) + panel<N>(x, 2, .25, .25)).z();
+            return -(.375 - (.0625 + .25 * .5) + old) / coefficient;
+        };
+        const auto expected = circulation.template operator()<48>();
+        REQUIRE(std::abs(expected - circulation.template operator()<32>()) < 1e-12);
+        REQUIRE(std::abs(d.value.rows.at(0).equation.circulation - expected) < 1e-11);
+    }
     const auto direct = Samples(d).data;
     const auto solve = [&](double step) {
-        const Problem offset(step, interval, mode, moving);
+        const Problem offset(step, interval, mode, moving, inherited);
         const auto solution = solve_unsteady(offset.input(), cap);
         if (!solution)
             FAIL("shifted " << static_cast<int>(solution.error().code) << " "
@@ -290,6 +319,10 @@ void compare(Ord interval, Transport mode, bool moving) {
         CAPTURE(i, direct[i], fine, coarse, reference);
         REQUIRE(std::abs(direct[i] - reference) < 1e-8 * std::max(1., std::abs(reference)));
     }
+}
+TEST_CASE("Derivative follows both the initial material tail and the first released TE",
+          "[aero][UW-D03][UW-D04][J1-D03][J1-D04]") {
+    compare(1, Transport::Prescribed, true, true);
 }
 TEST_CASE("Free transport differentiates the prior material strip and its birth velocity",
           "[aero][UW-D03][UW-D04][UW-D05][UW-D06][J1-D01][J1-D04]") {

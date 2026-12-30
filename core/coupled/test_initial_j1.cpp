@@ -1,3 +1,4 @@
+#include "coupled/advance_j1.hpp"
 #include "coupled/fixed_start.hpp"
 #include "coupled/material_start.hpp"
 #include "structure/pg_test_cantilever.hpp"
@@ -242,6 +243,91 @@ j1::InitialLimits loaded_budget(const j1::NewtonLimits& cfg) {
     const Q force_limit = Q(cfg.force_scale) / 10000000000LL;
     loaded_limits.transient.value = {force_limit, force_limit};
     return loaded_limits;
+}
+TEST_CASE("Prescribed material startup retains all rows through restart",
+          "[J1-D03][IO4-06][J1-D01][UW-D03]") {
+    Problem p;
+    auto& model = p.model;
+    model.growth.transport = flow::Transport::Prescribed;
+    const auto& trial = model.plate.trial;
+    const auto cfg = steady_limits();
+    const auto& steady = cfg.tangent.value;
+    const auto forcing = p.input();
+    const auto increments = std::array{
+        take(initial_increment(trial.patch, PgPolynomialField{}, PgPolynomialField{}, cap))};
+    const j1::Conditions a{model.grid.key,      1,    1, Q(1, 2), {0, -2, 0}, forcing.wind, {},
+                           model.growth.radius, 1.25, 2};
+    const auto eq = take(j1::solve(trial, forcing.structure.position, a, cfg));
+    model.grid.key.trial = eq.conditions.key.trial + 1;
+    auto initial = limits;
+    initial.linear.max_transport_entries = 21;
+    const auto result = take(j1::initialize_material(model, eq, increments, {},
+                                                     forcing.structure.load, {}, steady, initial));
+    REQUIRE(result.parent);
+    const auto& seed = *result.parent->wake();
+    REQUIRE(seed.epoch().value == 0);
+    REQUIRE(seed.material_epoch().value == 2);
+    REQUIRE(seed.rows().size() == 4);
+    for (const auto& r : seed.rows()) {
+        REQUIRE(r.stencil == flow::Stencil::Initial);
+        REQUIRE_FALSE(r.previous);
+    }
+    j1::AdvanceLimits step{
+        {limits.transient, {1ULL << 24, 90, 100}, 1e-7, .25, 4, 6}, 4096, cap, Q(1, 1000)};
+    auto wind = forcing.wind;
+    wind[1].hi = -3.;
+    const j1::AdvanceInput request{result.parent, forcing.structure.load, wind, {}};
+    auto& endpoint = step.solve.endpoint;
+    endpoint.flow.growth.material_points = 5;
+    auto denied = j1::advance_transient(model, request, step);
+    REQUIRE_FALSE(denied);
+    REQUIRE(denied.error().code == Code::ResourceExceeded);
+    endpoint.flow.growth.material_points = 8;
+    const auto first = take(j1::advance_transient(model, request, step));
+    const auto parent = first.recovered.candidate;
+    REQUIRE(parent->current().time == Q(1, 2));
+    REQUIRE(parent->wake()->material_epoch().value == 3);
+    REQUIRE(parent->wake()->rows().size() == 6);
+    REQUIRE(result.detached.size() == 6);
+    // Planar zero loading. Uniform prescribed convection moves every
+    // point by -1 m in y, independently of the changed incident speed.
+    for (std::size_t i = 0; i < 6; ++i) {
+        const auto& row = parent->wake()->rows()[i];
+        REQUIRE(row.id == result.detached[i].id);
+        REQUIRE(row.stencil == (i < 4 ? flow::Stencil::Trapezoid : flow::Stencil::Birth));
+        REQUIRE_FALSE(row.previous);
+        for (std::size_t j = 0; j < 3; ++j) {
+            auto point = result.detached[i].position[j];
+            REQUIRE(row.position[j].hi == point.hi - (j == 1 ? 1. : 0.));
+            REQUIRE(row.position[j].lo == point.lo);
+        }
+    }
+    constexpr j1::ParentHistoryLimits blocks{{10'000'000, cap, cap}, 1'000'000};
+    const auto archive =
+        take(j1::save_transient_parent(model, first.step.endpoint, endpoint, blocks));
+    const auto resumed = take(
+        j1::restore_transient_parent(model, parent->grid().key, {1}, archive, endpoint, blocks));
+    auto next = [&](const j1::TransientParent::Owner& state) {
+        return take(j1::advance_transient(model, {state, forcing.structure.load, wind, {}}, step));
+    };
+    const auto second = next(resumed);
+    const auto continuous = next(parent);
+    const auto restart_archive =
+        take(j1::save_transient_parent(model, second.step.endpoint, endpoint, blocks));
+    const auto full_archive =
+        take(j1::save_transient_parent(model, continuous.step.endpoint, endpoint, blocks));
+    REQUIRE(restart_archive.wake == full_archive.wake);
+    REQUIRE(restart_archive.plate == full_archive.plate);
+    REQUIRE(restart_archive.digest == full_archive.digest);
+    const auto end = second.recovered.candidate;
+    REQUIRE(end->current().time == 1);
+    REQUIRE(end->wake()->rows().size() == 8);
+    for (std::size_t i = 0; i < 6; ++i) {
+        const auto& row = end->wake()->rows()[i];
+        REQUIRE(row.stencil == flow::Stencil::Bdf2);
+        REQUIRE(row.previous);
+        REQUIRE(row.position[1].hi == result.detached[i].position[1].hi - 2.);
+    }
 }
 TEST_CASE("Material detachment keeps the bound added mass and all original PG reactions",
           "[J1-D03][SH-D03][UW-D03]") {
