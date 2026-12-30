@@ -261,8 +261,13 @@ integrate(const io::CheckedCase& checked, const std::filesystem::path* resume,
             return fail(numeric::Failure(numeric::Code::InvalidInput, "run.checkpoint_space"));
         // An intermediate PG history includes exact Taylor and BDF witnesses.
         // Its byte limit is separate from the final directory staging quota.
-        const auto block =
-            std::min<std::uint64_t>(static_cast<std::uint64_t>(max_bytes) / 32, 512ULL << 20);
+        // Budget serialized data separately from cumulative arithmetic work.
+        // Allow one block each for the predecessor, image, replayed stencil,
+        // verification copy, layout and chunks, plus two for readback/storage.
+        // The write and replay phases need different subsets of these buffers.
+        constexpr std::uint64_t checkpoint_buffers = 8;
+        const auto block = std::min<std::uint64_t>(
+            static_cast<std::uint64_t>(max_bytes) / checkpoint_buffers, 512ULL << 20);
         const io::ManifestLimits manifest{acquisition.input, 32ULL << 20, 256, 4, block, block};
         const coupled::j1::EndpointHistoryLimits history{
             {{{block, exact, exact}, block}, block}, block, exact};

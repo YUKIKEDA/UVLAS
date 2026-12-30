@@ -159,15 +159,18 @@ struct Record : Writer {
     }
 };
 template <class F>
-PlateBytes encode(Work& work, Size cap, const F& write) {
-    Record count{{work, cap, nullptr}};
+PlateBytes encode(Work& work, Size cap, const F& write, Size suffix = 0) {
+    // Reserve the digest with the body. Appending it to a full vector
+    // would allocate a second, larger copy outside the charged storage.
+    require(suffix <= cap, limit);
+    Record count{{work, cap - suffix, nullptr}};
     write(count);
     const auto size = cap - count.remaining;
     storage<unsigned char>(work, size);
     PlateBytes bytes;
     require(size <= bytes.max_size(), limit);
     bytes.reserve(static_cast<std::size_t>(size));
-    Record writer{{work, size, &bytes}};
+    Record writer{{work, size - suffix, &bytes}};
     write(writer);
     require(writer.remaining == 0);
     return bytes;
@@ -407,23 +410,25 @@ numeric::Result<PlateBytes> save_endpoint(const TransientModel& m, Predecessor p
         EndpointState state(m, *a.candidate, work);
         const auto x = state.input(a.parent, *a.candidate, force);
         const auto out = take(recover_endpoint(m, x, a, r, stop));
-        require(limits.bytes >= trailer, limit);
-        auto result = encode(work, limits.bytes - trailer, [&](Record& w) {
-            w.word(tag(policy));
-            w.word(epoch.value);
-            w.word(key.trial);
-            w.word(a.parent->grid().key.trial);
-            w.policy(policy);
-            w.forcing(force);
-            if (epoch.value == 1)
-                w.block(std::get<Bytes>(previous));
-            else
-                w.stencil(std::get<std::reference_wrapper<const ParentHistory>>(previous).get());
-            w.stencil(current);
-            w.output(a, out);
-        });
+        auto result = encode(
+            work, limits.bytes,
+            [&](Record& w) {
+                w.word(tag(policy));
+                w.word(epoch.value);
+                w.word(key.trial);
+                w.word(a.parent->grid().key.trial);
+                w.policy(policy);
+                w.forcing(force);
+                if (epoch.value == 1)
+                    w.block(std::get<Bytes>(previous));
+                else
+                    w.stencil(
+                        std::get<std::reference_wrapper<const ParentHistory>>(previous).get());
+                w.stencil(current);
+                w.output(a, out);
+            },
+            trailer);
         const auto hash = checksum(result, work);
-        storage<unsigned char>(work, trailer);
         result.insert(result.end(), hash.begin(), hash.end());
         // Verify the exact image before returning it. This catches mixing a
         // predecessor from another branch, including after a rejected trial.

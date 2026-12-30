@@ -161,6 +161,10 @@ TEST_CASE("Restored endpoints retain the physical load and true BDF2 rate across
         const j1::Predecessor prior =
             n == 1 ? j1::Predecessor{Bytes(initial)} : j1::Predecessor{std::cref(saved)};
         auto data = take(j1::save_endpoint(t.model, prior, forcing(t), a, p, storage));
+        // Compare against a single reservation on this standard library.
+        decltype(data) reserved;
+        reserved.reserve(data.size());
+        REQUIRE(data.capacity() == reserved.capacity());
         auto restored =
             take(j1::restore_endpoint(t.model, t.key, {n}, forcing(t), data, p, storage));
         REQUIRE(restored.recovered.candidate != original.candidate);
@@ -195,7 +199,14 @@ TEST_CASE("Checkpoint replay checks forcing policy and physical outputs after di
         REQUIRE(result.error().code == expected);
     };
     auto low = storage;
-    low.bytes = bytes.size() - 1;
+    low.bytes = bytes.size();
+    const auto exact = j1::save_endpoint(t.model, Bytes(initial), forcing(t), a, p, low);
+    REQUIRE(exact);
+    REQUIRE(*exact == bytes);
+    --low.bytes;
+    const auto shortfall = j1::save_endpoint(t.model, Bytes(initial), forcing(t), a, p, low);
+    REQUIRE_FALSE(shortfall);
+    REQUIRE(shortfall.error().code == Code::ResourceExceeded);
     auto limited = j1::restore_endpoint(t.model, t.key, {1}, forcing(t), bytes, p, low);
     REQUIRE_FALSE(limited);
     REQUIRE(limited.error().code == Code::ResourceExceeded);
