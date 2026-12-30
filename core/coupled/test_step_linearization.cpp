@@ -4,6 +4,8 @@
 #include "coupled/history_vector.hpp"
 #include "coupled/initial_j1.hpp"
 #include "coupled/pg_grid.hpp"
+#include "coupled/ritz_history.hpp"
+#include "coupled/scaled_history.hpp"
 #include "coupled/steady_parent.hpp"
 #include "coupled/test_recovery_trial.hpp"
 #include "structure/pg_stiffness.hpp"
@@ -456,7 +458,6 @@ TEST_CASE("A loaded free age equilibrium holds its closed material window for on
     const auto material = 12 * t.r.size() + 2;
     std::vector<W> input(material + 4 * 6 + 2);
     REQUIRE(take(j1::history_dimension(model, parent)) == input.size());
-    input[material + 2 * 6 + 3].hi = 0x1p-9;
     const Q epsilon(1, 512);
     const auto flat_plate = predictor(t, c);
     const auto plus = perturbed_step(t, x, c, flat_plate, epsilon / 512);
@@ -465,7 +466,48 @@ TEST_CASE("A loaded free age equilibrium holds its closed material window for on
     const Q dv = (plus.velocity - minus.velocity) / (2 * epsilon);
     REQUIRE(dx.convert_to<double>() < 0);
     REQUIRE(abs(dv).convert_to<double>() > 1e-12);
-    const auto product = take(j1::apply_history_vector(model, x, {2}, input, width, c));
+    // Use distinct scales on the surviving point and destination age.
+    // Keep the source perturbation exactly 1/512 m in the BDF2 check.
+    std::vector<double> diagonal(input.size(), 1);
+    const auto source = material + 2 * 6 + 3;
+    diagonal[source] = .25;
+    diagonal[material] = 2;
+    input[source].hi = 0x1p-7;
+    const j1::HistoryScaling policy{diagonal, 3, width, width, width, cap};
+    const auto mapped = take(j1::apply_scaled_history(model, x, {2}, input, policy, c));
+    const auto& product = mapped.physical;
+    REQUIRE(mapped.input_gap == 0);
+    REQUIRE(mapped.output_gap <= width);
+    REQUIRE(mapped.values.size() == input.size());
+    const auto response = mapped.values[material];
+    const auto native = product.values.at(material);
+    REQUIRE(abs((Q(response.hi) + Q(response.lo)) * 6 - Q(native.hi) - Q(native.lo)) <= 6 * width);
+    // Compare in the scaled coordinate as well, using the original
+    // physical error allowance transformed by the same diagonal.
+    REQUIRE(abs(6 * (Q(response.hi) + Q(response.lo)) - dx) <= Q(1, 10000000000LL));
+    uvlas::numeric::EigenStamp stamp{x.key.model, x.key.trial, x.key.generation, 1, 2, 3, 4, 5};
+    const j1::HistoryView view{model, x, {2}, policy, c, stamp, nullptr};
+    const j1::RitzHistory op(view, 1e-12);
+    REQUIRE(op.order() == input.size());
+    std::vector<double> direction(op.order()), candidate(op.order(), -9);
+    direction[source] = input[source].hi;
+    ++stamp.scales;
+    const auto stale = op.apply(direction, candidate, {});
+    REQUIRE_FALSE(stale);
+    REQUIRE(stale.error().code == Code::StaleGeneration);
+    --stamp.scales;
+    std::stop_source cancel;
+    cancel.request_stop();
+    REQUIRE_FALSE(op.apply(direction, candidate, cancel.get_token()));
+    REQUIRE_FALSE(op.apply({}, candidate, {}));
+    direction.front() = std::numeric_limits<double>::infinity();
+    REQUIRE_FALSE(op.apply(direction, candidate, {}));
+    REQUIRE(std::ranges::all_of(candidate, [](double z) { return z == -9; }));
+    direction.front() = 0;
+    REQUIRE(op.apply(direction, candidate, {}));
+    for (std::size_t i = 0; i < candidate.size(); ++i)
+        REQUIRE(candidate[i] == total(mapped.values[i]));
+    REQUIRE(std::abs(6 * candidate[material] - dx.convert_to<double>()) <= 1e-10);
     REQUIRE(product.values.size() == input.size());
     REQUIRE(product.conversion <= width);
     const auto& result = product.step;
@@ -582,6 +624,43 @@ TEST_CASE("Fixed age retires a complete strip and shifts material history by bir
     const auto twice = take(product(mapped.values));
     for (auto word : twice.values)
         REQUIRE(std::abs(total(word)) < 1e-12);
+    if (transport == flow::Transport::Prescribed) {
+        // A diagonal similarity must use the scales of the *new* age
+        // slots, not the source. h=1/2, lambda scale=3.
+        std::vector<double> diagonal(size, 1);
+        diagonal[material + 12] = 8;
+        diagonal[material + 15] = .25;
+        diagonal[material] = 2;
+        diagonal[material + 3] = .5;
+        std::vector<W> z(size);
+        z[material + 12].hi = 7. / 64;
+        z[material + 15].hi = 2;
+        j1::HistoryScaling policy{diagonal, 3, width, width, width, cap};
+        auto scaled = [&] { return j1::apply_scaled_history(t.model, x, {2}, z, policy, c); };
+        const auto y = take(scaled());
+        REQUIRE(y.input_gap == 0);
+        REQUIRE(y.output_gap <= width);
+        REQUIRE(std::abs(total(y.physical.values[material]) - 1) < 1e-12);
+        REQUIRE(std::abs(total(y.values[material]) - 1. / 6) < 1e-12);
+        const auto pair = y.values[material + 3];
+        REQUIRE(abs(Q(pair.hi) + Q(pair.lo) - Q(7, 12)) <= width);
+        policy.output_gap = 0;
+        policy.multiplier = 0;
+        REQUIRE_FALSE(scaled());
+        policy.multiplier = 3;
+        diagonal.back() = -1;
+        REQUIRE_FALSE(scaled());
+        diagonal.back() = 1;
+        policy.workspace.bytes = 1;
+        REQUIRE_FALSE(scaled());
+        policy.workspace = cap;
+        policy.input_gap = 0;
+        diagonal[material + 12] = .1;
+        z[material + 12].lo = 0x1p-95;
+        const auto inexact = scaled();
+        REQUIRE_FALSE(inexact);
+        REQUIRE(inexact.error().code == Code::PrecisionUnresolved);
+    }
     auto wrong = t.model;
     wrong.air_density *= 2;
     REQUIRE_FALSE(j1::history_dimension(wrong, p));
