@@ -146,7 +146,7 @@ G2では梁の独立検証を終えた。G4では既知の全根と照合し、[
 |---|---|---|---|
 | 4.1 | — | [完了 #739](https://github.com/YUKIKEDA/UVLAS/actions/runs/50853397885) | 既知スペクトルで近接モード、静的分岐、探索漏れを検出。[既知の全根との比較](../../core/numeric/test_known_spectrum.cpp)で96根中24根しか返さない例を拒否 |
 | 4.2 | 3.3d、3.3f | 作業中 | [固定年齢窓の全履歴と固有対](#固定年齢窓の全履歴と固有対)で、非ゼロ揚力の一歩を中央差分と照合。固有対と物理モードの認定が残る |
-| 4.3 | 3.3、4.1、4.2 | 作業中 | [探索順序](https://github.com/YUKIKEDA/UVLAS/pull/998)と[接線予測](https://github.com/YUKIKEDA/UVLAS/pull/1003)を[専用Caseで統合](https://github.com/YUKIKEDA/UVLAS/pull/1006)。迎角0度で上端8 m/s、1度で6→7 m/sの平衡を確認。[質量内積による対応](https://github.com/YUKIKEDA/UVLAS/pull/1000)は複素2モードで検査。実翼の部分空間追跡と臨界区間の判定が残る |
+| 4.3 | 3.3、4.1、4.2 | 作業中 | [探索順序](https://github.com/YUKIKEDA/UVLAS/pull/998)と[接線予測](https://github.com/YUKIKEDA/UVLAS/pull/1003)を[専用Caseで統合](https://github.com/YUKIKEDA/UVLAS/pull/1006)。迎角0度で上端8 m/s、1度で6→7 m/sの平衡を確認。[弧長方程式を加えた試験](https://github.com/YUKIKEDA/UVLAS/pull/1009)では迎角1度で4反復、7.000001469 m/sに補正。限界点の自動検出は未確認。[質量内積による対応](https://github.com/YUKIKEDA/UVLAS/pull/1000)は複素2モードで検査。実翼の部分空間追跡と臨界区間の判定が残る |
 | 4.4 | 3.5、4.3 | 待ち | 探索キューとモード対応を再開し、連続探索と比較 |
 | 4.5 | 3.6、4.4 | 待ち | 臨界速度、周波数、成長率を過渡で照合し、精度認定条件を固定 |
 
@@ -162,7 +162,7 @@ G2では梁の独立検証を終えた。G4では既知の全根と照合し、[
 | ④ 固有対を元の物理量で検査できるか | [既知の小行列で左右の候補を検査](https://github.com/YUKIKEDA/UVLAS/pull/959)。5ケース94項目が合格。[既知の8次系](https://github.com/YUKIKEDA/UVLAS/pull/960)で絶対値の大きい共役対を抽出。[J1を候補抽出器に渡す実作用](https://github.com/YUKIKEDA/UVLAS/pull/961)で892成分を照合。[物理単位への復元と再検査](https://github.com/YUKIKEDA/UVLAS/pull/968)は既知の系で共役の両方を確認 | J1の随伴作用、元残差と非貫通条件、モードの識別と探索範囲の認定 |
 | ⑤ 揚力のある翼で候補を抽出できるか | [反復上限1](https://github.com/YUKIKEDA/UVLAS/pull/963)では探索空間3、8とも収束0件。[探索空間8、上限6](https://github.com/YUKIKEDA/UVLAS/pull/971)で5反復24作用により1候補を抽出し、共役を補った。元の作用を実部と虚部に各1回適用。観測残差1.22×10⁻¹⁴（再抽出と検査で660.523秒）。構造側を初期方向にしても近い候補を確認（残差5.67×10⁻¹³） | 正規化、位相、探索範囲を認定 |
 | ⑥ 製品Caseから候補まで進めるか | [過渡Caseの2面・2区間](https://github.com/YUKIKEDA/UVLAS/pull/972)で平衡5反復、全908成分を照合。[元の式で履歴と端点を同時に評価](https://github.com/YUKIKEDA/UVLAS/pull/987)し、6反復29作用で1候補と共役を取得（1,092.079秒）。[6、8 m/sの2点](https://github.com/YUKIKEDA/UVLAS/pull/995)とも6反復、合計58作用 | 平衡枝の継続とモードの対応付け |
-| ⑦ 作用自体の誤差を全成分で抑えられるか | [892成分中447成分](https://github.com/YUKIKEDA/UVLAS/pull/976)に上限あり。[445行の残差](https://github.com/YUKIKEDA/UVLAS/pull/979)のうち運動学216行で厳密零。[3元の比較](https://github.com/YUKIKEDA/UVLAS/pull/981)、[3列の照合](https://github.com/YUKIKEDA/UVLAS/pull/984)を経て[全229列](https://github.com/YUKIKEDA/UVLAS/pull/988)の52,441係数を再現。[1面の研究用計算](https://github.com/YUKIKEDA/UVLAS/pull/993)で写像の丸めを含めて445成分への伝播を計算。[2面の236列](https://github.com/YUKIKEDA/UVLAS/pull/997)でも一方向を検査。[C++の比較行列](https://github.com/YUKIKEDA/UVLAS/pull/1002)で両方の上限を再現。[写像の誤差伝播](https://github.com/YUKIKEDA/UVLAS/pull/1005)も両方の全列でPythonと一致 | 任意の方向で製品の履歴作用から上限を返す |
+| ⑦ 作用自体の誤差を全成分で抑えられるか | [892成分中447成分](https://github.com/YUKIKEDA/UVLAS/pull/976)に上限あり。[445行の残差](https://github.com/YUKIKEDA/UVLAS/pull/979)のうち運動学216行で厳密零。[3元の比較](https://github.com/YUKIKEDA/UVLAS/pull/981)、[3列の照合](https://github.com/YUKIKEDA/UVLAS/pull/984)を経て[全229列](https://github.com/YUKIKEDA/UVLAS/pull/988)の52,441係数を再現。[1面の研究用計算](https://github.com/YUKIKEDA/UVLAS/pull/993)で写像の丸めを含めて445成分への伝播を計算。[2面の236列](https://github.com/YUKIKEDA/UVLAS/pull/997)でも一方向を検査。[C++の比較行列](https://github.com/YUKIKEDA/UVLAS/pull/1002)で両方の上限を再現。[写像の誤差伝播](https://github.com/YUKIKEDA/UVLAS/pull/1005)も両方の全列でPythonと一致。[一歩前の後縁と現在の後流生成点](https://github.com/YUKIKEDA/UVLAS/pull/1008)で位置と速度の誤差を照合 | 任意の方向で製品の履歴作用から上限を返す |
 | ⑧ CLIとPythonでどこまで進むか | [探索条件](https://github.com/YUKIKEDA/UVLAS/pull/982)、[平衡](https://github.com/YUKIKEDA/UVLAS/pull/994)、[作用上限](https://github.com/YUKIKEDA/UVLAS/pull/999)を照合。[通常上限の6 m/s](https://github.com/YUKIKEDA/UVLAS/pull/1006)ではCLIが1,216.870秒、Pythonが1,215.179秒で候補抽出後に同じ診断。結果ファイルなし | ⑦を解消して物理検査を通す。全履歴を保持する例の実行も残る |
 | ⑨ フラッタ専用Caseの指定を使えるか | [8 m/sの平衡と一作用](https://github.com/YUKIKEDA/UVLAS/pull/985)を過渡Caseと照合。[抽出条件](https://github.com/YUKIKEDA/UVLAS/pull/989)と[11種類の物理尺度](https://github.com/YUKIKEDA/UVLAS/pull/991)を全908成分に展開。作用上限と再試行の19項目、未認定の成分がある場合の停止など11項目に合格。[専用Caseの8 m/s](https://github.com/YUKIKEDA/UVLAS/pull/999)で7反復32作用、1候補と共役を取得（1,368.095秒） | 全成分の誤差を含めた物理残差を確認 |
 
@@ -182,7 +182,7 @@ G2では梁の独立検証を終えた。G4では既知の全根と照合し、[
 | 5.2d | 5.2b、5.2c | 作業中 | [実下面を起点とする切断](https://github.com/YUKIKEDA/UVLAS/pull/896)で前後の桁を連続させリブを切り欠く。[外板92枚のCaseと偏心前桁](https://github.com/YUKIKEDA/UVLAS/pull/904)で合計1.087608045300396 kg。重心・慣性を含む22成分が独立積分とSI絶対差10⁻¹⁶未満で一致。[前桁16区間](https://github.com/YUKIKEDA/UVLAS/pull/908)の質量行列と接続候補144点を照合。[単一の構造Case](https://github.com/YUKIKEDA/UVLAS/pull/910)で外板92枚・736層を読み取り、総質量・重心・慣性テンソルが分割入力と厳密に一致。[前桁16要素と溶接15か所](https://github.com/YUKIKEDA/UVLAS/pull/914)を同じCaseから読み取った。[前桁の接着面](https://github.com/YUKIKEDA/UVLAS/pull/916)で偏心と反力を照合。[材料の照合](https://github.com/YUKIKEDA/UVLAS/pull/919)でウェブとリブ4部材の質量が独立積分と一致。曲線境界の入力が残る |
 | 5.2f | 5.2b、5.2c | 作業中 | [前桁接着の補正案](#前桁接着の補正案)は実寸75 mmで4項目とも5%以内。主翼全体で境界の468本を先に選ぶ変換と、前桁自体を加えた指定運動の照合に合格。接合部を含む平衡・過渡の検査まで製品採否は保留 |
 | 5.2e | 5.2d、5.2f、2.4 | 作業中 | [リブ12面と翼根の両端面](https://github.com/YUKIKEDA/UVLAS/pull/975)で位置、運動と反力の対応を検査。全厚の接合面で独立な拘束を組み、組立後の剛体運動、仮想仕事と反力を照合する |
-| 5.2 | 1.6、2.4、5.2b、5.2e | 待ち | 梁を含め全機で拘束を組み、固定列で最初に95,000〜105,000自由度となる分割と疎因子の容量を確認 |
+| 5.2 | 1.6、2.4、5.2b、5.2e | 待ち | [試作の第1候補](https://github.com/YUKIKEDA/UVLAS/pull/1007)は主翼70,809、尾翼12,276、全機83,085自由度で下限まで11,915自由度不足。製品の接合を確定後、固定列で最初に95,000〜105,000自由度となる分割と疎因子の容量を確認 |
 | 5.3a | 3.3a、5.1 | 作業中 | [5,000面の定常空力](https://github.com/YUKIKEDA/UVLAS/pull/875)は157.40秒、最大常駐量423,824 KiB。後流2区間で非貫通点を再計測し、53.24秒のうち遠方の後流567面が43.44秒。[遠方求積の再利用](https://github.com/YUKIKEDA/UVLAS/pull/923)で1点の最短照会は58.143秒から47.169秒、出力7,163,570バイトは一致。別計測で準備込みは115.683秒から115.938秒となり総時間の短縮は未確認 |
 | 5.3b | 3.3a、5.1 | 作業中 | [3軸の評価を共用](https://github.com/YUKIKEDA/UVLAS/pull/881)し、単軸3回の出力と7,163,570バイトすべてが一致。単発測定で246.23秒から80.11秒、最大常駐量は52,568 KiBから70,996 KiB。別CPUで一部同時に実行したため時間は参考値。CI未合格 |
 | 5.3 | 3.3、5.3a、5.3b | 待ち | A5-05で認定した保持時間の全後流で、全点の速度更新、線形化、反復と再試行を測定し、時間とメモリの支配項を判定 |
@@ -229,7 +229,7 @@ G2では梁の独立検証を終えた。G4では既知の全根と照合し、[
 | 前桁の回転と後桁の固定 | [指定運動で両立](https://github.com/YUKIKEDA/UVLAS/pull/986) | [全翼弦へ梁の運動を延ばす試作](https://github.com/YUKIKEDA/UVLAS/pull/983)では前桁の第1要素が回転できない。第1区間だけ延長方法を変え、固定と曲げ・ねじりを両立 |
 | 翼根の固定線で増える拘束数 | [201本](https://github.com/YUKIKEDA/UVLAS/pull/990) | 各方向でPG43本と補助場28本から重複4本を除く。外板と前桁は50,892自由度から50,691自由度へ減る。ウェブとリブの内部は含まない |
 | 後桁ウェブとリブ内部の変形 | [主翼70,809自由度](https://github.com/YUKIKEDA/UVLAS/pull/1001) | 縦材39区画、29継ぎ目で内部20,118自由度を追加。主翼質量1.022325953 kg。[縦材内部の質量、仕事と接線](https://github.com/YUKIKEDA/UVLAS/pull/1004)を照合。前桁直後の短い区画で質量行列の条件数に課題が残る |
-| 三部材の接続と全体の釣り合い | 未認定 | [固定後の外板64区画](https://github.com/YUKIKEDA/UVLAS/pull/992)で処理順を変えて変換を検査。[前桁16要素を加えた試作](https://github.com/YUKIKEDA/UVLAS/pull/996)は合計0.917380 kg。指定運動で質量、仕事と接線が基準内。外板の再計算で1,392領域中19領域にビット差が残る。ウェブ・リブを含む質量、仕事、接線、平衡解と過渡解を確認してから採否を決める |
+| 三部材の接続と全体の釣り合い | 未認定 | [固定後の外板64区画](https://github.com/YUKIKEDA/UVLAS/pull/992)で処理順を変えて変換を検査。[前桁16要素を加えた試作](https://github.com/YUKIKEDA/UVLAS/pull/996)は合計0.917380 kg。指定運動で質量、仕事と接線が基準内。外板の再計算で1,392領域中19領域にビット差が残る。[ウェブ・リブを含む主翼](https://github.com/YUKIKEDA/UVLAS/pull/1007)で指定運動の質量、仕事と接線を照合。平衡解と過渡解を確認してから採否を決める |
 
 局所作用の成分数を実務モデルの自由度とみなさない。
 
