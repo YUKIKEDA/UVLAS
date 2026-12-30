@@ -367,8 +367,10 @@ transient_action(const TransientModel& model, const TransientInput& x, const Tra
             direction.initial = history->initial;
             stencil.emplace(history->plate);
         }
+        auto flow_point = point ? point->flow_ : flow::FixedTangentPoint{};
         auto flow_result = take(flow::linearize_unsteady(input, direction, limits.flow,
-                                                         limits.tangent_residual_scale, stop));
+                                                         limits.tangent_residual_scale, stop,
+                                                         point && window ? &flow_point : nullptr));
         auto loads = take(plate_forces(motion, flow_result, limits.mapping.actions, stop));
         auto f = assemble(chart, state.load, loads.value, limits.value, work, 0, &bound);
         auto df = assemble(chart, delta.load, loads.derivative, limits.derivative, work, 0, &bound);
@@ -391,6 +393,8 @@ transient_action(const TransientModel& model, const TransientInput& x, const Tra
         storage<PgTriple>(work, 2 * (endpoint.position.size() + endpoint.velocity.size()), 3);
         auto next = FrameBuilder::make(model, x.key, flow_result.value.candidate, endpoint,
                                        parent.current(), {}, work, x.parent);
+        if (point && window)
+            point->flow_ = std::move(flow_point);
         if (point && !reuse) {
             point->parent_ = x.parent;
             point->key_ = x.key;

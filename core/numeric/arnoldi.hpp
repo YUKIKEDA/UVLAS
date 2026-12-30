@@ -3,6 +3,7 @@
 
 #include <array>
 #include <complex>
+#include <limits>
 
 namespace uvlas::numeric {
 // Candidate generation only. The fixed operator is D^-1 A D / s_lambda.
@@ -27,6 +28,8 @@ struct ArnoldiLimits {
     // Candidate capacity includes one possible conjugate at the boundary.
     // The backend estimate is not an RSS bound. Operator scratch is separate.
     std::uint64_t order, candidates, ncv, iterations, bytes, backend_estimate_bytes;
+    // Combined estimate for a live candidate batch and backend scratch.
+    std::uint64_t combined_bytes = std::numeric_limits<std::uint64_t>::max();
 };
 struct ArnoldiDiagnostics {
     std::size_t requested, subspace;
@@ -59,4 +62,11 @@ struct ArnoldiCandidates {
 [[nodiscard]] std::expected<ArnoldiCandidates, ArnoldiFailure>
 largest_magnitude(const ScaledAction&, const ArnoldiRequest&, ArnoldiLimits, ActionQuota&,
                   const std::stop_token& = {}) noexcept;
+// Restore phi = D z and lambda = s_lambda mu without dropping product tails.
+// Includes temporary physical coordinates in the pair storage limit.
+// Each candidate (including a completed conjugate) needs its own check.
+[[nodiscard]] Result<PairCheck>
+check_right_ritz(const PhysicalAction& op, const ArnoldiCandidates& batch, std::size_t index,
+                 std::span<const double> diagonal, double multiplier, PairAccuracy accuracy,
+                 PairLimits limits, ActionQuota& quota, const std::stop_token& stop = {}) noexcept;
 } // namespace uvlas::numeric

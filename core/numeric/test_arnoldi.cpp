@@ -59,7 +59,7 @@ struct Rotation final : ScaledAction {
 // Every row is a single product. Its EFT tail is part of the returned image.
 struct Original final : PhysicalAction {
     mutable unsigned calls{};
-    double first = -5;
+    double first = -5, second = 5, factor = 1;
     EigenStamp stamp() const noexcept override {
         return key;
     }
@@ -72,7 +72,8 @@ struct Original final : PhysicalAction {
     Result<void> apply(PairSide, std::span<const WordPair> x, std::span<BoundedWord> y,
                        const std::stop_token&) const noexcept override {
         ++calls;
-        const std::array<double, 8> column{first, 5, .2, .3, .4, .5, .6, .7};
+        const std::array<double, 8> column{first,       second,      .2 * factor, .3 * factor,
+                                           .4 * factor, .5 * factor, .6 * factor, .7 * factor};
         for (std::size_t i = 0; i < 8; ++i) {
             const auto v = x[i < 2 ? 1 - i : i];
             const auto a = two_product(v.hi, column[i]);
@@ -92,14 +93,8 @@ struct Original final : PhysicalAction {
         return {};
     }
 };
-Result<PairCheck> recheck(const RitzCandidate& pair, const Original& op, ActionQuota& quota) {
-    auto words = [](Complex x) { return Multiplier{{x.real(), 0}, {x.imag(), 0}}; };
-    std::array<Multiplier, 8> z{};
-    REQUIRE(pair.vector.size() == z.size());
-    std::ranges::transform(pair.vector, z.begin(), words);
-    return check_eigenpair(op, {key, PairSide::Right, words(pair.value), z, identity, 1},
-                           {{1e-12, 1, 2}, {1e-12, 3, 4}, {}}, {8, 16384, 8192}, quota);
-}
+constexpr PairAccuracy accuracy{{1e-12, 1, 2}, {1e-12, 3, 4}, {}};
+constexpr PairLimits pair_limits{8, 16384, 8192};
 TEST_CASE("Largest magnitude candidates respect the real conjugate boundary and original action",
           "[eigen][EIG-08][EIG-13][N4-07]") {
     // det(tI-A)=(t^2+25) product_{j=2}^7(t-j/10).
@@ -136,19 +131,71 @@ TEST_CASE("Largest magnitude candidates respect the real conjugate boundary and 
         REQUIRE(low.value == std::conj(high.value));
         REQUIRE((low.added_conjugate != high.added_conjugate) == (nev == 1));
         Original physical;
-        for (const auto& pair : a->candidates) {
-            const auto checked = recheck(pair, physical, quota);
+        for (std::size_t i = 0; i < a->candidates.size(); ++i) {
+            const auto checked =
+                check_right_ritz(physical, *a, i, identity, 1, accuracy, pair_limits, quota);
             REQUIRE(checked);
             REQUIRE(checked->residual_upper <= 1e-12);
         }
         REQUIRE(physical.calls == 4);
         REQUIRE(quota.used == 13);
         physical.first = -4;
-        const auto changed = recheck(high, physical, quota);
+        const auto changed =
+            check_right_ritz(physical, *a, 1, identity, 1, accuracy, pair_limits, quota);
         REQUIRE_FALSE(changed);
         REQUIRE(changed.error().code == Code::PrecisionUnresolved);
         REQUIRE(quota.used == 15);
     }
+}
+TEST_CASE("Right Ritz restoration retains both words and charges physical rechecks",
+          "[eigen][EIG-03][EIG-04][N4-07]") {
+    Rotation scaled;
+    ActionQuota quota{13, 0};
+    auto batch = largest_magnitude(scaled, request, caps, quota);
+    REQUIRE(batch);
+    Original physical;
+    // A = 4 D B D^-1. Every tail diagonal is also scaled by four.
+    physical.first = -10;
+    physical.second = 40;
+    physical.factor = 4;
+    std::array<double, 8> d{1.1, 2.2, 1, 1, 1, 1, 1, 1};
+    auto run = [&](std::size_t i, PairLimits limits = pair_limits, std::stop_token stop = {}) {
+        return check_right_ritz(physical, *batch, i, d, 4, accuracy, limits, quota, stop);
+    };
+    const auto reject = [](const Result<PairCheck>& result, Code code) {
+        REQUIRE_FALSE(result);
+        REQUIRE(result.error().code == code);
+    };
+    reject(run(2), Code::InvalidInput);
+    ++batch->stamp.scales;
+    reject(run(0), Code::StaleGeneration);
+    --batch->stamp.scales;
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    reject(run(0, pair_limits, cancelled.get_token()), Code::Cancelled);
+    reject(run(0, {8, 8 * sizeof(Multiplier) - 1, 8192}), Code::ResourceExceeded);
+    reject(run(0, {8,
+                   8 * (sizeof(Multiplier) + sizeof(double) + sizeof(WordPair) +
+                        2 * sizeof(BoundedWord)),
+                   8192}),
+           Code::ResourceExceeded);
+    d[7] = 0;
+    reject(run(0), Code::InvalidInput);
+    d[7] = 1;
+    REQUIRE(physical.calls == 0);
+    for (std::size_t i = 0; i < 2; ++i) {
+        const auto result = run(i);
+        REQUIRE(result);
+        REQUIRE(std::abs(std::abs(result->eigenvalue.imag.hi) - 20) < 1e-12);
+        REQUIRE(result->residual_upper <= 1e-12);
+        const auto& w = result->vector[result->pivot].real;
+        REQUIRE(w.lo != 0);
+        REQUIRE(w.lo == std::fma(d[result->pivot],
+                                 batch->candidates[i].vector[result->pivot].real(), -w.hi));
+    }
+    REQUIRE(quota.used == 13);
+    reject(run(0), Code::ResourceExceeded);
+    REQUIRE(physical.calls == 4);
 }
 TEST_CASE("Arnoldi rejects clipped dimensions and missing initial or extra capacity before use",
           "[eigen][EIG-08][EIG-11]") {
@@ -181,6 +228,16 @@ TEST_CASE("Arnoldi rejects clipped dimensions and missing initial or extra capac
     reject(request, l, Code::ResourceExceeded);
     l = caps;
     l.bytes = 0;
+    reject(request, l, Code::ResourceExceeded);
+    l = caps;
+    // Each allocation fits on its own. The combined peak is one byte too large.
+    Rotation sample;
+    ActionQuota available{100, 0};
+    auto result = largest_magnitude(sample, request, caps, available);
+    REQUIRE(result);
+    l.combined_bytes = result->diagnostics.bytes + result->diagnostics.backend_estimate_bytes;
+    REQUIRE(largest_magnitude(sample, request, l, available));
+    --l.combined_bytes;
     reject(request, l, Code::ResourceExceeded);
     l = caps;
     l.backend_estimate_bytes = 0;

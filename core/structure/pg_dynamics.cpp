@@ -222,9 +222,9 @@ struct Step {
             add(out.original[i], out.inertia[i], 1, w);
             add(out.original[i], load.values[i], -1, w);
         }
-        out.dual = take(chart.transpose({id, out.original}, limits.chart, w.stop));
-        const auto& g = chart.equations();
-        out.support = take(g.transpose({g.data().id, out.dual.lambda}, limits.chart, w.stop));
+        auto reactions = take(chart.reactions({id, out.original}, limits.chart, w.stop));
+        out.dual = std::move(reactions.dual);
+        out.support = std::move(reactions.support);
         // Certify f = C^T lambda + R^T (J^T f) on every original
         // Cartesian component, including the eliminated support columns.
         for (const auto& pivot : chart.data().pivots) {

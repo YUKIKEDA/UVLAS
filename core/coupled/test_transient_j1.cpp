@@ -1,6 +1,7 @@
 #include "coupled/material_parent.hpp"
 #include "coupled/recovery_j1.hpp"
 #include "coupled/test_j1_plate.hpp"
+#include "coupled/transient_history_detail.hpp"
 #include "coupled/transient_j1.hpp"
 #include "coupled/transient_newton.hpp"
 #include "structure/pg_history.hpp"
@@ -126,6 +127,23 @@ double work(const flow::UnsteadyTangent& a, bool tangent) {
 }
 void close(double a, double b, double tolerance = 1e-11) {
     REQUIRE(std::abs(a - b) < tolerance);
+}
+TEST_CASE("Only unconverged search rows may exceed the binary64 conversion allowance",
+          "[J1-D04][J1-D05]") {
+    using j1::step_detail::search_residual;
+    const Q delta(1, 1LL << 54);
+    const Q large = Q(8192) + delta;
+    const Q allowance(1, 1LL << 43);
+    for (int sign : {-1, 1}) {
+        const double value = search_residual(sign * large, 0, 0x1p-40, .25);
+        REQUIRE(value == sign * (8192 + 0x1p-39));
+        REQUIRE_THROWS_AS(search_residual(sign * large, 2 * allowance, 0x1p-40, .25),
+                          uvlas::numeric::Failure);
+        const Q small = allowance * (1 - delta);
+        REQUIRE_THROWS_AS(search_residual(sign * small, allowance, 0x1p-40, .25),
+                          uvlas::numeric::Failure);
+        REQUIRE(search_residual(sign * allowance, allowance, 0x1p-40, .25) == sign * 0x1p-43);
+    }
 }
 TEST_CASE("PG free wake trial matches the original shear balance and simultaneous perturbation",
           "[pg][J1-D01][J1-D02][SH-D05]") {
