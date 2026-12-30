@@ -34,4 +34,11 @@ inherit_prescribed(const structure::shell::PlateTrial&, const Equilibrium&,
                    std::uint64_t next_trial, std::span<const structure::PgPatchIncrement>,
                    std::span<const structure::PgInitialPoint>, const Limits&,
                    const std::stop_token& stop = {}, Inheritance = Inheritance::FixedAge) noexcept;
+// Keep the entire released material sheet. Fixed-age derivatives for a
+// prescribed translation do not apply to induced transport.
+[[nodiscard]] numeric::Result<InheritedFlow>
+inherit_free_material(const structure::shell::PlateTrial&, const FreeEquilibrium&,
+                      std::uint64_t next_trial, std::span<const structure::PgPatchIncrement>,
+                      std::span<const structure::PgInitialPoint>, const Limits&,
+                      const std::stop_token& stop = {}) noexcept;
 } // namespace uvlas::coupled::j1

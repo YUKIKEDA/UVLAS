@@ -456,7 +456,7 @@ TEST_CASE("Monolithic steady solve updates the plate and all free ages", "[J1-D0
     REQUIRE(stopped.error().code == uvlas::numeric::Code::Cancelled);
     for (int angle : {1, -1}) {
         a.wind = conditions(angle).wind;
-        const auto loaded = take(run());
+        auto loaded = take(run());
         REQUIRE(loaded.branch.history.size() > 1);
         REQUIRE(loaded.branch.free != seed);
         REQUIRE(loaded.wake[1].current[2].hi != 0);
@@ -467,6 +467,26 @@ TEST_CASE("Monolithic steady solve updates the plate and all free ages", "[J1-D0
         const auto actual = take(
             j1::evaluate_free(trial, {input.id, loaded.branch.free}, a, loaded.wake, cfg.tangent));
         REQUIRE(actual.age.residual == loaded.transport.residual);
+        const auto fields = std::array{take(initial_increment(trial.patch, {}, {}, cap))};
+        auto inherit_free = [&] {
+            return j1::inherit_free_material(trial, loaded, a.key.trial + 1, fields, {}, limits);
+        };
+        const auto start = take(inherit_free());
+        REQUIRE_FALSE(start.fixed_age);
+        REQUIRE(start.state.position == loaded.branch.solution.position);
+        for (std::size_t i = 0; i < start.flow.rows.size(); ++i)
+            REQUIRE(start.flow.rows[i].circulation ==
+                    loaded.branch.solution.wing.rows[i].circulation);
+        const auto carried = start.wing.contact->topology().input().points.last(wake.size());
+        for (std::size_t i = 0; i < wake.size(); ++i)
+            for (unsigned k = 0; k < 3; ++k) {
+                REQUIRE(carried[i].current[k].hi == loaded.wake[i].current[k].hi);
+                REQUIRE(carried[i].current[k].lo == loaded.wake[i].current[k].lo);
+            }
+        loaded.wake[1].current[2].lo = 1;
+        const auto stale = inherit_free();
+        REQUIRE_FALSE(stale);
+        REQUIRE(stale.error().code == uvlas::numeric::Code::StaleGeneration);
         for (std::size_t i = 0; i < actual.age.residual.size(); ++i)
             for (unsigned k = 0; k < 3; ++k)
                 REQUIRE(abs(actual.age.residual[i][k]) + actual.age.width[i][k] <=
