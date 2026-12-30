@@ -1,4 +1,5 @@
 #include "io/nastran_detail.hpp"
+#include "numeric/owned_array.hpp"
 
 namespace uvlas::io::deck_detail {
 using enum Type;
@@ -107,7 +108,7 @@ void Reader::verify() {
         validate(card);
     }
     // Follow RID links iteratively. No input-controlled recursion depth.
-    std::vector<Size> seen;
+    numeric::Array<Size> seen;
     room(seen, ids_.size());
     seen.resize(ids_.size(), SIZE_MAX);
     for (Size i = 0; i < ids_.size(); ++i) {

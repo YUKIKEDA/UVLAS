@@ -1,5 +1,6 @@
 #pragma once
 #include "numeric/execution.hpp"
+#include "numeric/owned_array.hpp"
 #include "structure/pg_plate_integration.hpp"
 #include "structure/pg_static_llt.hpp"
 
@@ -27,7 +28,7 @@ struct PlateStep {
 };
 struct PlateEquilibrium {
     PlateAction action;
-    std::vector<PlateStep> accepted; // reference trial first
+    numeric::Array<PlateStep> accepted; // reference trial first
 };
 struct PlateFailure {
     numeric::Failure cause;

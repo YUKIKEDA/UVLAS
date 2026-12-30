@@ -1,6 +1,7 @@
 #include "io/nastran_material.hpp"
 
 #include "io/nastran_units.hpp"
+#include "numeric/owned_array.hpp"
 
 namespace uvlas::io {
 namespace {
@@ -20,8 +21,8 @@ class Compare : public Plan {
     Units units_;
     ExternalLimits cap_;
     DocumentBudget& budget_;
-    std::vector<Mid> mids_;
-    std::vector<Pid> pids_;
+    numeric::Array<Mid> mids_;
+    numeric::Array<Pid> pids_;
     bool uniform_{true};
     void bounded(const Rational& x) {
         step();
@@ -105,7 +106,7 @@ public:
           units_(units),
           cap_(cap),
           budget_(budget) {}
-    std::vector<DeckLayerSi> run() {
+    numeric::Array<DeckLayerSi> run() {
         bounded(layer_.young);
         bounded(layer_.poisson);
         bounded(layer_.density);
@@ -135,7 +136,7 @@ public:
                 ++nf;
         }
         valid(nf > 0);
-        std::vector<DeckLayerSi> result;
+        numeric::Array<DeckLayerSi> result;
         reserve(pids_, np);
         reserve(mids_, nm);
         reserve(result, nf);
@@ -168,7 +169,7 @@ public:
     }
 };
 } // namespace
-numeric::Result<std::vector<DeckLayerSi>>
+numeric::Result<numeric::Array<DeckLayerSi>>
 nastran_material(const DeckSelection& deck, const CheckedJson& table, const IsotropicLayerSi& layer,
                  ExternalLimits cap, DocumentBudget& budget, std::stop_token stop) noexcept try {
     if (stop.stop_requested())

@@ -1,7 +1,6 @@
 #pragma once
 #include "io/si_value.hpp"
-
-#include <vector>
+#include "numeric/owned_array.hpp"
 
 namespace uvlas::io {
 struct FileRef {
@@ -61,8 +60,8 @@ private:
     explicit FieldCatalog(InputDocument doc) : source_(std::move(doc)) {}
     InputDocument source_;
     std::unique_ptr<char[]> paths_;
-    std::vector<SiTarget> targets_;
-    std::vector<FileRef> files_;
+    numeric::Array<SiTarget> targets_;
+    numeric::Array<FileRef> files_;
 };
 [[nodiscard]] numeric::Result<FieldCatalog>
 catalog_fields(const InputDocument& source, CatalogLimits limits, DocumentBudget& budget,

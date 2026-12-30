@@ -45,7 +45,7 @@ constexpr io::StaticFileLimits files{
     {2 * source_bytes, 2 * (source_bytes + 1), 2 * (source_bytes + 1), 2 * source_bytes},
     256 * 1024};
 
-std::uint64_t limb_limit(const io::CheckedCase& checked) {
+std::uint64_t case_memory_limit(const io::CheckedCase& checked) {
     using namespace io::schema_detail;
     const auto root = ExternalAccess::root(checked.input().catalog());
     const auto bytes = integer(field(field(root, "resources"), "maximum_memory_bytes"));
@@ -97,7 +97,9 @@ numeric::Result<void> prepare(const io::CheckedCase& source, const std::filesyst
     using namespace io::schema_detail;
     const auto analysis = field(ExternalAccess::root(source.input().catalog()), "analysis");
     if (tag(analysis) == "static" && tag(analysis, "physics") == "structural") {
-        numeric::LimbBudget limbs(limb_limit(source));
+        const auto limit = case_memory_limit(source);
+        numeric::ArrayBudget arrays(limit, source.acquisition_bytes());
+        numeric::LimbBudget limbs(limit);
         include_input(limbs, source);
         auto model = io::prepare_traction_files(source, si, files, stop);
         if (!model)
@@ -166,7 +168,9 @@ numeric::Result<std::string> run_static(const io::CheckedCase& checked,
         auto destination = static_destination(source);
         if (!destination)
             return std::unexpected(destination.error());
-        numeric::LimbBudget limbs(limb_limit(checked));
+        const auto limit = case_memory_limit(checked);
+        numeric::ArrayBudget arrays(limit, checked.acquisition_bytes());
+        numeric::LimbBudget limbs(limit);
         include_input(limbs, checked);
         auto input = io::prepare_traction_files(checked, si, files, stop);
         if (!input)

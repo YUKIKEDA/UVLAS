@@ -1,3 +1,4 @@
+#include "numeric/owned_array.hpp"
 #include "structure/pg_partition_detail.hpp"
 
 #include <algorithm>
@@ -7,7 +8,7 @@
 namespace uvlas::structure::partition_detail {
 namespace {
 using Line = std::array<Z, 3>;
-using Sources = std::map<Line, std::vector<PgLineOrigin>>;
+using Sources = std::map<Line, numeric::Array<PgLineOrigin>>;
 using Pair = std::pair<std::size_t, std::size_t>;
 Line homogeneous(const Point& p) {
     return {numerator(p.s) * denominator(p.t), numerator(p.t) * denominator(p.s),
@@ -79,13 +80,13 @@ void lines(Work& work) {
 }
 struct Arrangement {
     std::map<Pair, std::size_t> intersection;
-    std::vector<std::vector<std::size_t>> incident;
+    numeric::Array<numeric::Array<std::size_t>> incident;
     std::array<std::size_t, 4> square{};
 };
 Arrangement intersect(Work& work) {
     auto& d = work.out;
     using Key = std::pair<Q, Q>;
-    std::map<Key, std::vector<Pair>> points;
+    std::map<Key, numeric::Array<Pair>> points;
     const auto n = d.lines.size();
     for (std::size_t i = 0; i < n; ++i)
         for (auto j = i + 1; j < n; ++j) {
@@ -134,8 +135,8 @@ Arrangement intersect(Work& work) {
 struct Corner {
     std::size_t vertex, incoming;
 };
-using Ring = std::vector<Corner>;
-std::vector<Ring> split(const Arrangement& a, Work& work) {
+using Ring = numeric::Array<Corner>;
+numeric::Array<Ring> split(const Arrangement& a, Work& work) {
     const auto& d = work.out;
     Ring square;
     for (unsigned i = 0; i < 4; ++i) {
@@ -144,8 +145,8 @@ std::vector<Ring> split(const Arrangement& a, Work& work) {
     }
     if (work.limits.pieces == 0)
         throw Code::ResourceExceeded;
-    std::vector<Ring> pieces{square};
-    std::vector<int> signs(d.vertices.size());
+    numeric::Array<Ring> pieces{square};
+    numeric::Array<int> signs(d.vertices.size());
     for (std::size_t line = 0; line < d.lines.size(); ++line) {
         const auto& l = d.lines[line].coefficients;
         for (std::size_t i = 0; i < signs.size(); ++i) {
@@ -154,7 +155,7 @@ std::vector<Ring> split(const Arrangement& a, Work& work) {
             const Q value = l[0] * p.s + l[1] * p.t + l[2];
             signs[i] = value == 0 ? 0 : (value > 0 ? 1 : -1);
         }
-        std::vector<Ring> next;
+        numeric::Array<Ring> next;
         for (auto& ring : pieces) {
             bool plus = false, minus = false;
             for (const auto& corner : ring) {
@@ -196,8 +197,8 @@ std::vector<Ring> split(const Arrangement& a, Work& work) {
 }
 // On a fixed support line lexicographic vertex order is monotone.
 // Restore every incidence even on edges touched only at a junction.
-std::vector<std::size_t> atomize(const Ring& ring, const Arrangement& a, Work& work) {
-    std::vector<std::size_t> vertices;
+numeric::Array<std::size_t> atomize(const Ring& ring, const Arrangement& a, Work& work) {
+    numeric::Array<std::size_t> vertices;
     auto from = ring.back().vertex;
     for (const auto& c : ring) {
         const auto& on = a.incident[c.incoming];
@@ -218,7 +219,7 @@ std::vector<std::size_t> atomize(const Ring& ring, const Arrangement& a, Work& w
     std::ranges::rotate(vertices, std::ranges::min_element(vertices));
     return vertices;
 }
-Point interior(const std::vector<std::size_t>& ring, Work& work) {
+Point interior(const numeric::Array<std::size_t>& ring, Work& work) {
     const auto& points = work.out.vertices;
     for (std::size_t i = 2; i < ring.size(); ++i) {
         work.visit();

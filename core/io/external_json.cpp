@@ -1,4 +1,5 @@
 #include "io/external_detail.hpp"
+#include "numeric/owned_array.hpp"
 
 #include <boost/hash2/sha2.hpp>
 
@@ -76,7 +77,7 @@ class Condition {
         auto value = v.value();
         if (is<ObjectTag>(v)) {
             test_.charge(v.size(), sizeof(NodeView));
-            std::vector<NodeView> order;
+            numeric::Array<NodeView> order;
             order.reserve(v.size());
             for (auto item = v.first(); item; item = item->next()) {
                 auto key = *item->key();
@@ -154,7 +155,7 @@ void descriptor(Check& test, NodeView owner, NodeView observed, bool point, Unit
     }
 }
 void match_components(Check& test, NodeView list, NodeView ref, bool point, U id, Units units,
-                      std::vector<ReferenceComponent>& out) {
+                      numeric::Array<ReferenceComponent>& out) {
     auto columns = array(ref, "columns", 1), bounds = array(ref, "uncertainty", 1);
     check(columns.size() == list.size() && list.size() <= (point ? 3U : 6U));
     constexpr Text names[] = {"x", "y", "z", "Fx", "Fy", "Fz", "Mx", "My", "Mz"};
@@ -187,7 +188,7 @@ void match_components(Check& test, NodeView list, NodeView ref, bool point, U id
     }
     check(count == list.size());
 }
-void observations(Check& test, NodeView doc, std::vector<ReferenceComponent>& out) {
+void observations(Check& test, NodeView doc, numeric::Array<ReferenceComponent>& out) {
     auto owner = test.root;
     supported(tag(field(owner, "analysis")) == "static");
     auto units = read_detail::read_units(owner);

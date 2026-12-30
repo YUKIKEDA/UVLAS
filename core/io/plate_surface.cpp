@@ -3,6 +3,7 @@
 #include "io/nastran_material.hpp"
 #include "io/nastran_si.hpp"
 #include "io/traction_plate.hpp"
+#include "numeric/owned_array.hpp"
 
 namespace uvlas::io::plate_detail {
 namespace {
@@ -34,8 +35,8 @@ struct Edge {
 class Cover {
     const PlateFields& plate_;
     Check& test_;
-    std::vector<Vertex> vertices_;
-    std::vector<Edge> edges_;
+    numeric::Array<Vertex> vertices_;
+    numeric::Array<Edge> edges_;
     Rational twice_area_{};
     Size vertex(NodeView pair, U grid, const PgTriple& metres) {
         const PgPoint p{test_.number(at(pair, 0), {}, {}, true),

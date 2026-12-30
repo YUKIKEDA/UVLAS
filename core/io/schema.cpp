@@ -1,5 +1,6 @@
 #include "io/schema_detail.hpp"
 #include "io/si_catalog_detail.hpp"
+#include "numeric/owned_array.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -145,7 +146,7 @@ class Scan {
     std::stop_token cancel_;
     std::optional<CatalogIssue>& issue_;
     FieldCatalog result_;
-    std::vector<Id> ids_, refs_;
+    numeric::Array<Id> ids_, refs_;
     std::unique_ptr<char[]> path_;
     Size capacity_{}, used_{}, depth_{}, total_{}, count_{}, definitions_{}, references_{};
     // The first pass validates all shapes and counts every entry. Only then
@@ -159,7 +160,7 @@ class Scan {
         --limits_.work;
     }
     template <class T>
-    void reserve(std::vector<T>& values, Size n) {
+    void reserve(numeric::Array<T>& values, Size n) {
         admit(n <= (budget_.capacity - budget_.charged) / sizeof(T) && n <= values.max_size());
         values.reserve(n);
         admit(values.capacity() <= (budget_.capacity - budget_.charged) / sizeof(T));
@@ -167,7 +168,7 @@ class Scan {
     }
     std::unique_ptr<char[]> buffer(Size n) {
         admit(n <= budget_.capacity - budget_.charged);
-        auto storage = std::make_unique<char[]>(n);
+        auto storage = numeric::owned_array<char>(n);
         budget_.charged += n;
         return storage;
     }

@@ -127,14 +127,8 @@ PYBIND11_MODULE(uvlas, m) {
                 auto bytes = app::snapshot_dictionary(document);
                 if (!bytes)
                     return {bytes.error()};
-                return invoke([&] {
-                    io::DocumentBudget budget{app::memory_bytes};
-                    std::optional<io::ReferenceIssue> issue;
-                    return app::capture(io::ReferenceInput::memory(std::as_bytes(std::span{*bytes}),
-                                                                   {1}, root, app::acquisition,
-                                                                   budget, {}, issue),
-                                        budget, {}, issue);
-                });
+                return invoke(
+                    [&] { return app::load_memory(std::as_bytes(std::span{*bytes}), root); });
             };
             if (reference_root.is_none())
                 return capture(std::nullopt);

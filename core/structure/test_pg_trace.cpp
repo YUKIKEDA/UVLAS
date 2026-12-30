@@ -75,7 +75,7 @@ void work_identity(const PgTrace& trace, const PgTraceState& q, const PgTraceAct
         for (const auto& term : r.terms)
             plus(expected[term.column], reduced[i], term.weight);
     }
-    REQUIRE(expected == physical->values);
+    REQUIRE(std::ranges::equal(expected, physical->values));
     for (std::size_t j = 0; j < restored->size(); ++j) {
         const auto& r = d.original[j];
         PgTriple target{};

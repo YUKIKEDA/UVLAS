@@ -1,4 +1,5 @@
 #pragma once
+#include "numeric/owned_array.hpp"
 #include "structure/pg_partition.hpp"
 #include "structure/pg_transform.hpp"
 
@@ -50,18 +51,18 @@ using PgTraceId = std::array<unsigned char, 32>;
 struct PgTraceState {
     PgTraceId left;
     std::optional<PgTraceId> right;
-    std::vector<PgTriple> values;
+    numeric::Array<PgTriple> values;
 };
 struct PgTraceAction {
-    std::vector<PgTriple> product, residual;
+    numeric::Array<PgTriple> product, residual;
 };
 struct PgTraceData {
     PgTraceState reference; // physical q0
-    std::vector<Rational> translation;
+    numeric::Array<Rational> translation;
     unsigned left_columns{};
-    std::vector<PgTracePiece> pieces;
-    std::vector<PgSharedRow> normalized;
-    std::vector<PgTraceRow> original;
+    numeric::Array<PgTracePiece> pieces;
+    numeric::Array<PgSharedRow> normalized;
+    numeric::Array<PgTraceRow> original;
     std::uint64_t nonzeros{}, bytes{}, actions{};
 };
 class PgTrace {
@@ -80,7 +81,7 @@ public:
     [[nodiscard]] numeric::Result<PgTraceState>
     transpose(std::span<const PgTriple> original_duals, PgTraceLimits,
               const std::stop_token& stop = {}) const noexcept;
-    [[nodiscard]] numeric::Result<std::vector<PgTriple>>
+    [[nodiscard]] numeric::Result<numeric::Array<PgTriple>>
     restore(std::span<const PgTriple> normalized_duals, PgTraceLimits,
             const std::stop_token& stop = {}) const noexcept;
     PgTrace(PgTrace&&) noexcept = default;

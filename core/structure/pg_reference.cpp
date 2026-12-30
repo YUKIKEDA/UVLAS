@@ -1,5 +1,6 @@
 #include "structure/pg_reference.hpp"
 
+#include "numeric/owned_array.hpp"
 #include "structure/pg_transform.hpp"
 
 #include <algorithm>
@@ -39,7 +40,7 @@ Q cross(const PgPoint& a, const PgPoint& b, const PgPoint& c) {
 }
 // A connected triangle interior is inside D if one interior point is
 // inside and no edge of the simple polygon enters that open interior.
-void contained(const std::vector<PgPoint>& domain, const std::array<PgPoint, 3>& v, Work& work) {
+void contained(const numeric::Array<PgPoint>& domain, const std::array<PgPoint, 3>& v, Work& work) {
     const PgPoint p{(v[0].s + v[1].s + v[2].s) / 3, (v[0].t + v[1].t + v[2].t) / 3};
     std::int64_t winding = 0;
     for (std::size_t k = 0; k < domain.size(); ++k) {

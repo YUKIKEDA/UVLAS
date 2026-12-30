@@ -1,6 +1,7 @@
 #pragma once
 
 #include "numeric/failure.hpp"
+#include "numeric/owned_array.hpp"
 #include "structure/pg_coefficients.hpp"
 
 #include <array>
@@ -11,16 +12,16 @@ struct PgWeight {
     unsigned column;
     Rational weight;
 };
-using PgMap = std::vector<PgWeight>;
+using PgMap = numeric::Array<PgWeight>;
 
 struct PgDictionaryData {
     PgGraph graph;
-    std::vector<PgCell> cells; // cs*(2*n)+ct, same column ordering in every cell
+    numeric::Array<PgCell> cells; // cs*(2*n)+ct, same column ordering in every cell
     unsigned original_columns;
     // R and P lifts appended in source order. The column index of each
     // anchor names its source in S. C stays inside the existing hat space.
     // extension[i] expresses L_a T_a of original column i in full V.
-    std::vector<PgMap> extension;
+    numeric::Array<PgMap> extension;
     // X, Y, f, 8 global s-curvatures per component, normal X,Y,Z.
     std::array<PgMap, 30> required;
     // Scalar constant, repeated for each Cartesian translation.

@@ -1,5 +1,6 @@
 #pragma once
 #include "io/external_json.hpp"
+#include "numeric/owned_array.hpp"
 
 namespace uvlas::io {
 enum class BulkType {
@@ -88,11 +89,11 @@ private:
     friend class deck_detail::Reader;
     explicit DeckSelection(DeckOrigin origin) : origin_(origin) {}
     DeckOrigin origin_;
-    std::vector<std::byte> raw_;
-    std::vector<BulkField> fields_;
-    std::vector<BulkCard> cards_;
-    std::vector<DeckBinding> bound_;
-    std::vector<DeckSupport> supports_;
+    numeric::Array<std::byte> raw_;
+    numeric::Array<BulkField> fields_;
+    numeric::Array<BulkCard> cards_;
+    numeric::Array<DeckBinding> bound_;
+    numeric::Array<DeckSupport> supports_;
 };
 [[nodiscard]] numeric::Result<DeckSelection> read_nastran(const FieldCatalog&, const RootSnapshots&,
                                                           SourceId, const CheckedJson&, DeckLimit,

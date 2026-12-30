@@ -43,10 +43,16 @@ def main() -> None:
         "source_sha256": content.hexdigest(),
         "settings_sha256": hashlib.sha256(settings.read_bytes()).hexdigest(),
     }
-    if archive.is_file():
-        stamp["static_libstdcxx_sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
-    data = json.dumps(stamp, sort_keys=True, separators=(",", ":"))
-    header = f'constexpr char stamp[] = R"stamp({data})stamp";\n'.encode()
+    archive_hash = hashlib.sha256(archive.read_bytes()).hexdigest() if archive.is_file() else ""
+    parts = [
+        f'[[maybe_unused]] constexpr char archive_hash[] = "{archive_hash}";',
+        f"constexpr bool known_commit = {str(commit != 'unknown').lower()};",
+        "void add_stamp(Object& data) {",
+    ]
+    for name, value in sorted(stamp.items()):
+        parts.append(f'    data.set("{name}", {json.dumps(value)});')
+    parts.append("}")
+    header = ("\n".join(parts) + "\n").encode()
     if not output.exists() or output.read_bytes() != header:
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_bytes(header)

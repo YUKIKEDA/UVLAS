@@ -1,4 +1,5 @@
 #pragma once
+#include "numeric/owned_array.hpp"
 #include "structure/pg_rank.hpp"
 namespace uvlas::structure {
 using PgUnit = boost::multiprecision::number<
@@ -42,10 +43,10 @@ public:
     numeric::Result<PgMap> required(unsigned k) const noexcept;
 
 private:
-    PgTransform(PgRank&& rank, std::vector<PgUnit>&& t, unsigned bits) noexcept
+    PgTransform(PgRank&& rank, numeric::Array<PgUnit>&& t, unsigned bits) noexcept
         : rank_(std::move(rank)), t_(std::move(t)), bits_(bits) {}
     PgRank rank_;
-    std::vector<PgUnit> t_;
+    numeric::Array<PgUnit> t_;
     unsigned bits_;
 };
 } // namespace uvlas::structure

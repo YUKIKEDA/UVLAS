@@ -1,4 +1,5 @@
 #pragma once
+#include "numeric/owned_array.hpp"
 #include "structure/pg_plate_action.hpp"
 
 #include <memory>
@@ -12,7 +13,7 @@ struct PlateSystem {
     unsigned order{};
     // Packed upper columns K_ij at j*(j+1)/2+i; Cartesian-interleaved
     // free coordinates. Multiply force and tangent integers by the same scale.
-    std::vector<PlateInteger> force, tangent;
+    numeric::Array<PlateInteger> force, tangent;
     Rational scale, energy;
     Rational force_error, tangent_error, energy_error; // absolute, per entry
     std::uint64_t actions{}, bytes{};

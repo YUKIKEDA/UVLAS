@@ -1,3 +1,4 @@
+#include "numeric/owned_array.hpp"
 #include "structure/pg_rank_integer.hpp"
 
 #include <utility>
@@ -9,11 +10,11 @@ using Pair = std::pair<unsigned, Digit>;
 struct Factor {
     unsigned candidate, pivot;
     Digit inverse;
-    std::vector<Pair> lower, upper;
+    numeric::Array<Pair> lower, upper;
 };
 struct Discovery {
-    std::vector<Factor> factors;
-    std::vector<unsigned> prior;
+    numeric::Array<Factor> factors;
+    numeric::Array<unsigned> prior;
     Digit p;
 };
 Digit mul(Digit a, Digit b, Digit p) {
@@ -46,11 +47,11 @@ bool discover(const Matrix& m, Discovery& lu, Work& work) {
         if (mod(d, p) == 0)
             return false;
     const auto rows = m.row_scale.size();
-    std::vector<unsigned> density(rows);
+    numeric::Array<unsigned> density(rows);
     for (const auto& col : m.columns)
         for (const auto& term : col)
             ++density[term.row];
-    std::vector<Digit> column(rows);
+    numeric::Array<Digit> column(rows);
     for (unsigned j = 0; j < m.columns.size(); ++j) {
         work.charge(2 * rows);
         std::ranges::fill(column, 0);
@@ -58,7 +59,7 @@ bool discover(const Matrix& m, Discovery& lu, Work& work) {
             column[i] = mod(x, p);
         const auto prior = static_cast<unsigned>(lu.factors.size());
         lu.prior.push_back(prior);
-        std::vector<Pair> upper;
+        numeric::Array<Pair> upper;
         for (unsigned k = 0; k < prior; ++k) {
             const auto& f = lu.factors[k];
             const auto a = mul(column[f.pivot], f.inverse, p);
@@ -86,9 +87,9 @@ bool discover(const Matrix& m, Discovery& lu, Work& work) {
     return !lu.factors.empty();
 }
 struct Square {
-    std::vector<unsigned> index;
-    std::vector<Int> bound;
-    std::vector<std::vector<Term>> columns;
+    numeric::Array<unsigned> index;
+    numeric::Array<Int> bound;
+    numeric::Array<numeric::Array<Term>> columns;
 };
 Square restrict_rows(const Matrix& m, Discovery& lu, Work& work) {
     const auto r = static_cast<unsigned>(lu.factors.size());
@@ -100,7 +101,7 @@ Square restrict_rows(const Matrix& m, Discovery& lu, Work& work) {
         a.index[lu.factors[k].pivot] = k;
     for (unsigned k = 0; k < r; ++k) {
         auto& factor = lu.factors[k];
-        std::vector<Pair> lower;
+        numeric::Array<Pair> lower;
         for (const auto& [i, x] : factor.lower)
             if (a.index[i] < r)
                 lower.emplace_back(a.index[i], x);
@@ -119,7 +120,7 @@ Square restrict_rows(const Matrix& m, Discovery& lu, Work& work) {
 }
 // Solve the shared square system modulo p. Lower has the actual
 // pivot diagonal, upper is unit triangular.
-void solve(const Discovery& lu, const std::vector<Int>& rhs, std::vector<Digit>& digit,
+void solve(const Discovery& lu, const numeric::Array<Int>& rhs, numeric::Array<Digit>& digit,
            Work& work) {
     const auto p = lu.p;
     for (unsigned i = 0; i < rhs.size(); ++i)
@@ -170,19 +171,19 @@ Rational fraction(const Wide& x, const Wide& y) {
 // One workspace per prime. Published maps own all weights and never
 // refer to these temporary column coordinates.
 struct LiftWorkspace {
-    std::vector<Fraction> fractions;
-    std::vector<Int> rhs, bound;
-    std::vector<Digit> digits;
-    std::vector<Wide> residues;
+    numeric::Array<Fraction> fractions;
+    numeric::Array<Int> rhs, bound;
+    numeric::Array<Digit> digits;
+    numeric::Array<Wide> residues;
 };
 struct Trial {
     const Matrix& matrix;
     const Discovery& lu;
     const Square& square;
     Work& work;
-    std::vector<Wide> residual;
+    numeric::Array<Wide> residual;
     LiftWorkspace scratch{};
-    bool prove(unsigned j, const std::vector<Fraction>& y, PgMap& weights) {
+    bool prove(unsigned j, const numeric::Array<Fraction>& y, PgMap& weights) {
         Wide denominator = 1;
         for (const auto& x : y)
             include(denominator, x.den, work);
@@ -298,8 +299,8 @@ void certify(const Matrix& m, PgRankData& out, Work& work) {
         if (!discover(m, lu, work))
             continue;
         const auto square = restrict_rows(m, lu, work);
-        Trial trial{m, lu, square, work, std::vector<Wide>(m.row_scale.size())};
-        std::vector<PgMap> coordinates(m.columns.size());
+        Trial trial{m, lu, square, work, numeric::Array<Wide>(m.row_scale.size())};
+        numeric::Array<PgMap> coordinates(m.columns.size());
         unsigned used = 0;
         bool valid = true;
         for (unsigned j = 0; j < m.columns.size(); ++j) {

@@ -1,5 +1,7 @@
 #include "structure/pg_plate.hpp"
 
+#include "numeric/owned_array.hpp"
+
 #include <algorithm>
 #include <utility>
 
@@ -68,8 +70,9 @@ void check_input(const PgRankData& r, const PgPlateScale& scale, Meter& work) {
             throw Failure(Code::Unsupported, "pg.plate.cut");
     }
 }
-std::vector<PgBound> integrate_plate(const PgRankData& r, const PgPlateScale& scale, unsigned bits,
-                                     PgTransformLimits limits, const std::stop_token& stop) {
+numeric::Array<PgBound> integrate_plate(const PgRankData& r, const PgPlateScale& scale,
+                                        unsigned bits, PgTransformLimits limits,
+                                        const std::stop_token& stop) {
     Meter work{limits.actions, stop};
     work.tick();
     if (bits > 1535)
@@ -111,9 +114,9 @@ std::vector<PgBound> integrate_plate(const PgRankData& r, const PgPlateScale& sc
     std::array<Z, 43> moment{};
     for (unsigned k = 0; k <= 42; k += 2)
         moment[k] = work.divide(2 * mu, k + 1);
-    std::vector<Term> terms;
+    numeric::Array<Term> terms;
     terms.reserve(count);
-    std::vector<std::size_t> start(rank + 1);
+    numeric::Array<std::size_t> start(rank + 1);
     for (std::size_t i = 0; i < rank; ++i) {
         start[i] = terms.size();
         for (const auto& a : r.basis[i]) {
@@ -134,7 +137,7 @@ std::vector<PgBound> integrate_plate(const PgRankData& r, const PgPlateScale& sc
                   });
     }
     start.back() = terms.size();
-    std::vector<PgBound> result(packed);
+    numeric::Array<PgBound> result(packed);
     std::size_t p = 0;
     for (std::size_t j = 0; j < rank; ++j)
         for (std::size_t i = 0; i <= j; ++i) {
@@ -186,7 +189,7 @@ numeric::Result<PgTransform> PgPlate::condition(unsigned factor_bits, unsigned t
     auto result = PgTransform::generate(std::move(rank_), gram_, bits_, factor_bits, transform_bits,
                                         limits, stop);
     if (result)
-        std::vector<PgBound>().swap(gram_);
+        numeric::Array<PgBound>().swap(gram_);
     return result;
 }
 } // namespace uvlas::structure

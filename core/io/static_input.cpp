@@ -2,6 +2,7 @@
 #include "io/reference_native.hpp"
 #include "io/schema_detail.hpp"
 #include "io/static_files.hpp"
+#include "numeric/owned_array.hpp"
 
 #include <algorithm>
 #include <type_traits>
@@ -141,7 +142,7 @@ void debit_path(U& paths, const std::filesystem::path& path) {
 struct Request {
     Origin origin;
     Info before{};
-    std::vector<std::byte> bytes;
+    numeric::Array<std::byte> bytes;
     void pin(const std::filesystem::path& path, const std::optional<NativeId>& model,
              DocumentBudget& budget, const std::stop_token& stop) {
         before = pin_manifest(path, origin, budget, stop);

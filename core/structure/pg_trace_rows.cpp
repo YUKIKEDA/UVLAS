@@ -1,3 +1,4 @@
+#include "numeric/owned_array.hpp"
 #include "structure/pg_trace_detail.hpp"
 
 #include <algorithm>
@@ -7,7 +8,7 @@ namespace uvlas::structure::trace_detail {
 namespace {
 // P has degree at most 21. Cubing the Cartesian normal numerator
 // contributes at most 9 more powers of the local material coordinate.
-using Poly = std::vector<Q>;
+using Poly = numeric::Array<Q>;
 using Triple = std::array<Poly, 3>;
 void trim(Poly& v) {
     while (!v.empty() && v.back() == 0)
@@ -213,7 +214,7 @@ void append(Rows& rows, const PgTraceSide& side, const Restriction& restriction,
     // Restrict before changing basis. No temporary column over all volume cells
     // is needed, and a cancellation can interrupt the sparse row traversal.
     work.reserve<Triple>(b.basis.size());
-    std::vector<Triple> local(b.basis.size());
+    numeric::Array<Triple> local(b.basis.size());
     for (unsigned j = 0; j < b.basis.size(); ++j) {
         auto& terms = local[j];
         for (const auto& term : b.basis[j]) {

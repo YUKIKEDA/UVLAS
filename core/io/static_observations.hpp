@@ -1,5 +1,6 @@
 #pragma once
 #include "io/prepare_static_plate.hpp"
+#include "numeric/owned_array.hpp"
 
 namespace uvlas::io {
 // Borrowed fields of a single committed J1 state. The caller owns the
@@ -33,12 +34,12 @@ struct StaticObservation {
     ValueStatus status;
     // FD-09 world basis, SI. The radius propagates discrete algebraic
     // input widths only. No convergence or comparison error is included.
-    std::vector<ObservedComponent> components;
+    numeric::Array<ObservedComponent> components;
 };
 struct StaticObservations {
     InputDocument::Identity source, requirements;
     coupled::transfer::Key key;
-    std::vector<StaticObservation> rows;
+    numeric::Array<StaticObservation> rows;
 };
 [[nodiscard]] numeric::Result<StaticObservations>
 observe_static_plate(const FieldCatalog&, const PreparedStaticPlate&,

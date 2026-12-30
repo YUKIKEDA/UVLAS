@@ -599,12 +599,8 @@ io::RestartedJ1 case_replay(const io::J1RunView& view, const Trial& trial, const
     REQUIRE_FALSE(unresolved);
     REQUIRE(unresolved.error().code == Code::PrecisionUnresolved);
     const auto raw = read_image("nonzero.json");
-    io::DocumentBudget memory{uvlas::app::memory_bytes};
-    std::optional<io::ReferenceIssue> why;
-    auto embedded = take(uvlas::app::capture(
-        io::ReferenceInput::memory(std::as_bytes(std::span(raw)), {1}, std::filesystem::path("."),
-                                   uvlas::app::acquisition, memory, {}, why),
-        memory, {}, why));
+    auto embedded =
+        take(uvlas::app::load_memory(std::as_bytes(std::span(raw)), std::filesystem::path(".")));
     const auto bad_origin =
         io::resume_j1_standalone("moved/checkpoint-3", embedded, nonzero.matched, view,
                                  Budget::Clock::now(), {}, replay_plan);

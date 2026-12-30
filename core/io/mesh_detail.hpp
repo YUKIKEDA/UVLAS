@@ -1,5 +1,6 @@
 #pragma once
 #include "io/external_json.hpp"
+#include "numeric/owned_array.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -38,7 +39,7 @@ public:
         work_ -= amount;
     }
     template <class T>
-    void reserve(const std::vector<T>& target, U n) {
+    void reserve(const numeric::Array<T>& target, U n) {
         admit(n <= target.max_size() && memory_.charged <= memory_.capacity &&
               n <= (memory_.capacity - memory_.charged) / sizeof(T));
         memory_.charged += n * sizeof(T);

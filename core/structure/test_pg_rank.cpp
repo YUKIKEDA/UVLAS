@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <utility>
 
 namespace {
@@ -50,7 +51,7 @@ bool independent(std::map<PgRow, Column>& pivots, Column col) {
     return false;
 }
 void check(const PgDictionaryData& d, const PgRankData& rank, const std::vector<Q>& areas) {
-    REQUIRE(rank.area == areas);
+    REQUIRE(std::ranges::equal(rank.area, areas));
     const auto full = d.cells.front().columns.size();
     REQUIRE(rank.source.size() == full);
     std::vector<Column> raw(full), trace(full);
@@ -177,7 +178,7 @@ TEST_CASE("PG rank retries denominator primes and respects exact work and cancel
     std::stop_source cancel;
     cancel.request_stop();
     fails(p, budget, Code::Cancelled, cancel.get_token());
-    REQUIRE(rank->data().domain == p);
+    REQUIRE(std::ranges::equal(rank->data().domain, p));
 }
 TEST_CASE("A modular dependency cannot hide a missing row or borrow a later pivot",
           "[pg][SH-D05][N4-02]") {
@@ -202,7 +203,7 @@ TEST_CASE("A modular dependency cannot hide a missing row or borrow a later pivo
         Work work{budget, stop};
         certify(input, out, work);
         REQUIRE(out.prime == 2147483629U);
-        REQUIRE(out.selected == std::vector<unsigned>{0, 1});
+        REQUIRE(std::ranges::equal(out.selected, std::array{0U, 1U}));
         if (later) {
             REQUIRE(out.coordinates[2].size() == 2);
             REQUIRE(out.coordinates[2][0].weight == -Q(1, 2147483647));
@@ -225,7 +226,7 @@ TEST_CASE("PG column reuse preserves exact witnesses across pivots and empty col
     Work work{cap, stop};
     certify(input, out, work);
     REQUIRE(work.used == cap.actions);
-    REQUIRE(out.selected == std::vector<unsigned>{0, 2});
+    REQUIRE(std::ranges::equal(out.selected, std::array{0U, 2U}));
     const std::vector<PgMap> expected{{{0, 1}}, {{0, -Q(1, 3)}}, {{1, 1}}, {{0, 2}, {1, -Q(1, 2)}},
                                       {},       {{1, Q(3, 2)}}};
     const auto check_maps = [&] {

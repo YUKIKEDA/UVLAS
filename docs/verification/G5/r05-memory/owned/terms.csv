@@ -1,0 +1,7 @@
+entries,width_B,external_B,source,line
+672,32768,22020096,pg_global_constraints.cpp,157
+741,32768,24281088,pg_plate_integration.cpp,104
+2812,32768,92143616,pg_plate_integration.cpp,185
+3270,32768,107151360,pg_plate_action.cpp,348
+23652,32768,775028736,pg_stiffness.cpp,231
+25830,32768,846397440,pg_stiffness.cpp,245

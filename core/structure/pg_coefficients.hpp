@@ -1,12 +1,12 @@
 #pragma once
 
 #include "numeric/exact_storage.hpp"
+#include "numeric/owned_array.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <map>
-#include <vector>
 
 namespace uvlas::structure {
 using Rational = numeric::ExactRational;
@@ -42,7 +42,7 @@ struct PgColumn {
 struct PgCell {
     unsigned s, t;
     Coefficients g;
-    std::vector<PgColumn> columns; // pg_cell gives S. Full dictionaries append anchors.
+    numeric::Array<PgColumn> columns; // pg_cell gives S. Full dictionaries append anchors.
 };
 struct PgLimits {
     std::uint64_t degree, columns, terms, integer_bits, payload_bytes;

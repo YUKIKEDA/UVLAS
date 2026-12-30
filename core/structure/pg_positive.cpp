@@ -1,11 +1,13 @@
 #include "structure/pg_positive.hpp"
 
+#include "numeric/owned_array.hpp"
+
 namespace uvlas::structure::shell::plate_detail {
 namespace {
 using stiffness_detail::inspect;
 using Z = PlateInteger;
 struct Box {
-    std::vector<Z> net;
+    numeric::Array<Z> net;
     Z threshold;
 };
 struct Shape {
@@ -25,7 +27,7 @@ struct Shape {
 Box allocate(Size count, Work& work) {
     storage<Box>(work, 1, 1);
     storage<Z>(work, count, 1);
-    return {std::vector<Z>(count), 0};
+    return {numeric::Array<Z>(count), 0};
 }
 // Horner on x=2t-1. Multiplication by x raises the Bernstein degree
 // k-1 to k. Keep coefficients scaled by k! to avoid divisions.
@@ -35,7 +37,7 @@ void convert(Box& box, const Shape& s, Work& work) {
         if (n == 0)
             continue;
         storage<Z>(work, n + 1, 1);
-        std::vector<Z> row(n + 1);
+        numeric::Array<Z> row(n + 1);
         s.lines(a, work, [&](Size start, Size step, unsigned degree) {
             row[0] = box.net[start + degree * step];
             Z factor = 1;
@@ -65,7 +67,7 @@ Box bisect(Box& left, const Shape& s, unsigned axis, Work& work) {
     Box right = allocate(s.count, work);
     const unsigned n = s.degree[axis];
     storage<Z>(work, n + 1, 1);
-    std::vector<Z> row(n + 1);
+    numeric::Array<Z> row(n + 1);
     s.lines(axis, work, [&](Size start, Size step, unsigned degree) {
         for (unsigned i = 0; i <= degree; ++i)
             row[i] = left.net[start + i * step];
@@ -107,7 +109,7 @@ unsigned varying_axis(const Box& b, const Shape& s, Work& work) {
 }
 void certify(Box box, const Shape& s, unsigned& splits, Work& work) {
     convert(box, s, work);
-    std::vector<Box> stack;
+    numeric::Array<Box> stack;
     stack.push_back(std::move(box));
     while (!stack.empty()) {
         Box b = std::move(stack.back());

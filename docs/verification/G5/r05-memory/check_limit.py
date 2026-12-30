@@ -1,4 +1,4 @@
-"""Check the measured R-05 external admission boundary on fresh copies of one input."""
+"""Check the measured R-05 external and cumulative limits on fresh copies of one input."""
 
 import csv
 import hashlib
@@ -17,7 +17,11 @@ def check(build, measured, reference):
     limits = {int(r["case_forecast_B"]) for r in rows if r["input"] == "gmsh"}
     if len(limits) != 1:
         raise ValueError(limits)
-    threshold = limits.pop()
+    external = limits.pop()
+    amounts = {int(r["product_owned_B"]) for r in rows if r["input"] == "gmsh"}
+    if len(amounts) != 1 or min(amounts) <= external:
+        raise ValueError(amounts)
+    threshold = amounts.pop()
     sys.path.insert(0, str(build))
     uvlas = importlib.import_module("uvlas")
 
@@ -27,7 +31,7 @@ def check(build, measured, reference):
     expected = (reference / "1-gmsh-cli" / "results" / "comparison-input.csv").read_bytes()
     with TemporaryDirectory() as tmp:
         path = Path(tmp)
-        for budget in (threshold - 1, threshold):
+        for budget in (external - 1, external, threshold - 1, threshold):
             data = raw.replace(
                 b'"maximum_memory_bytes":67108864,',
                 f'"maximum_memory_bytes":{budget},'.encode(),
@@ -37,7 +41,7 @@ def check(build, measured, reference):
             si = path / "requirements.json"
             si.write_bytes(requirements.replace(sha, hashlib.sha256(data).hexdigest().encode()))
             accepted = budget == threshold
-            for api in ("cli", "python"):
+            for api in ("cli", "python", "loaded"):
                 folder = path / f"{api}-{budget}"
                 shutil.copytree(
                     reference / "1-gmsh-cli", folder, ignore=shutil.ignore_patterns("results")
@@ -53,7 +57,8 @@ def check(build, measured, reference):
                     if answer.returncode != (0 if accepted else 5):
                         raise ValueError(answer.stderr)
                 else:
-                    result = uvlas.run(case, si_requirements=si)
+                    source = uvlas.load_case(case).value if api == "loaded" else case
+                    result = uvlas.run(source, si_requirements=si)
                     if result.ok != accepted or (
                         not accepted and result.failure.code != uvlas.FailureCode.ResourceExceeded
                     ):

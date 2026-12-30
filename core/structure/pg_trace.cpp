@@ -1,3 +1,4 @@
+#include "numeric/owned_array.hpp"
 #include "structure/pg_trace_hash.hpp"
 
 #include <algorithm>
@@ -186,7 +187,7 @@ numeric::Result<PgTraceState> PgTrace::transpose(std::span<const PgTriple> lambd
         return out;
     });
 }
-numeric::Result<std::vector<PgTriple>>
+numeric::Result<numeric::Array<PgTriple>>
 PgTrace::restore(std::span<const PgTriple> dual, PgTraceLimits limits,
                  const std::stop_token& stop) const noexcept {
     return attempt([&] {
@@ -195,7 +196,7 @@ PgTrace::restore(std::span<const PgTriple> dual, PgTraceLimits limits,
         if (dual.size() != data_.normalized.size())
             throw Code::InvalidInput;
         work.reserve<PgTriple>(data_.original.size());
-        std::vector<PgTriple> result(data_.original.size());
+        numeric::Array<PgTriple> result(data_.original.size());
         for (std::size_t i = 0; i < dual.size(); ++i) {
             const auto j = data_.normalized[i].first;
             for (unsigned c = 0; c < 3; ++c) {

@@ -1,6 +1,7 @@
 #pragma once
 #include "coupled/static_j1.hpp"
 #include "io/schema.hpp"
+#include "numeric/owned_array.hpp"
 
 namespace uvlas::io {
 struct StaticPlateLimits {
@@ -26,7 +27,7 @@ struct PlateFields {
     Rational speed, fluid_density, core_radius;
     structure::PgTriple wind, transport, moment_origin;
     Rational reference_density, reference_speed, area, chord, span;
-    std::vector<ConvertedQuantity> quantities;
+    numeric::Array<ConvertedQuantity> quantities;
 };
 namespace plate_detail {
 class Reader;

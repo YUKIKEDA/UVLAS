@@ -1,3 +1,4 @@
+#include "numeric/owned_array.hpp"
 #include "structure/pg_positive.hpp"
 #include "structure/pg_stiffness_detail.hpp"
 
@@ -16,7 +17,7 @@ unsigned packed(unsigned i, unsigned j) {
     return j * (j + 1) / 2 + i;
 }
 struct Input {
-    std::vector<std::array<Z, 3>> x;
+    numeric::Array<std::array<Z, 3>> x;
     Q delta, maximum;
 };
 Input project(const Data& d, PgChartInput q, Work& work) {
@@ -40,7 +41,7 @@ Input project(const Data& d, PgChartInput q, Work& work) {
     work.check(state.delta);
     return state;
 }
-Q deformation(const Data& d, const Cell& cell, const Input& state, std::vector<Field>& f,
+Q deformation(const Data& d, const Cell& cell, const Input& state, numeric::Array<Field>& f,
               Work& work) {
     Field norm{};
     for (const auto& row : cell) {
@@ -58,7 +59,8 @@ Q deformation(const Data& d, const Cell& cell, const Input& state, std::vector<F
     }
     return Q(*std::ranges::max_element(norm), d.den) + state.delta;
 }
-void products(const Data& d, const std::vector<Field>& f, std::vector<Products>& ff, Work& work) {
+void products(const Data& d, const numeric::Array<Field>& f, numeric::Array<Products>& ff,
+              Work& work) {
     for (unsigned i = 0; i < f.size(); ++i)
         for (unsigned j = 0; j < f.size(); ++j) {
             auto& values = ff[d.pair(i, j)];
@@ -71,7 +73,7 @@ void products(const Data& d, const std::vector<Field>& f, std::vector<Products>&
             }
         }
 }
-void orientation(const Data& d, const std::vector<Field>& f, const std::vector<Products>& ff,
+void orientation(const Data& d, const numeric::Array<Field>& f, const numeric::Array<Products>& ff,
                  const Q& delta, const Q& maximum, unsigned& splits, Work& work) {
     // The determinant contains six signed triple products. Bound the
     // perturbation of each by 3 * max|F|^2 * delta over the entire cell.
@@ -99,8 +101,8 @@ void orientation(const Data& d, const std::vector<Field>& f, const std::vector<P
 }
 // All moments use denominator 2*material*common*den^2 for the stress
 // and tangent tensor. Diagonalize neither the material nor the strain.
-void kernels(const Data& d, const std::vector<Products>& ff, unsigned zero, std::vector<Kernel>& k,
-             Work& work) {
+void kernels(const Data& d, const numeric::Array<Products>& ff, unsigned zero,
+             numeric::Array<Kernel>& k, Work& work) {
     for (unsigned i = 0; i < k.size(); ++i) {
         auto& m = k[i];
         Z unit = 0;
@@ -140,8 +142,8 @@ Z elasticity(const Data& d, const Kernel& m, unsigned a, unsigned b, unsigned i,
         value += m.left[3 * a + b];
     return value;
 }
-void assemble_cell(const Data& d, const Cell& cell, const std::vector<Field>& f,
-                   const std::vector<Kernel>& kernel, unsigned zero, PlateSystem& out,
+void assemble_cell(const Data& d, const Cell& cell, const numeric::Array<Field>& f,
+                   const numeric::Array<Kernel>& kernel, unsigned zero, PlateSystem& out,
                    std::span<Z> tmp, Work& work) {
     // First Piola against each gradient monomial. The same contraction
     // yields 4W = (F^T F - I):S for the StVK energy.
@@ -242,10 +244,10 @@ numeric::Result<PlateSystem> PlateStiffness::assemble(PgChartInput q, PgTraceLim
         storage<Products>(work, d.pairs.size(), 45);
         storage<Kernel>(work, d.pairs.size(), 63);
         storage<Z>(work, d.n, 1);
-        std::vector<Field> f(d.powers.size());
-        std::vector<Products> ff(d.pairs.size());
-        std::vector<Kernel> k(d.pairs.size());
-        std::vector<Z> tmp(d.n);
+        numeric::Array<Field> f(d.powers.size());
+        numeric::Array<Products> ff(d.pairs.size());
+        numeric::Array<Kernel> k(d.pairs.size());
+        numeric::Array<Z> tmp(d.n);
         for (const auto& cell : d.cells) {
             // A cell can omit powers present in its predecessor. Products
             // and kernel moments also accumulate from zero on each cell.

@@ -1,4 +1,5 @@
 #include "io/external_detail.hpp"
+#include "numeric/owned_array.hpp"
 
 namespace uvlas::io::external_detail {
 namespace {
@@ -28,7 +29,7 @@ void chart(Check& test, NodeView v) {
     }
 }
 class Unique {
-    std::vector<std::pair<U, U>> keys_;
+    numeric::Array<std::pair<U, U>> keys_;
     Check& test_;
 
 public:

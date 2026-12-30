@@ -1,5 +1,7 @@
 #include "structure/pg_coefficients.hpp"
 
+#include "numeric/owned_array.hpp"
+
 #include <algorithm>
 #include <array>
 #include <new>
@@ -98,13 +100,13 @@ Poly coordinate(unsigned n, unsigned cell, PgAxis axis) {
 
 // Open uniform knot vector. Repeated knots contribute no zero-denominator
 // branch. The containing interval fixes the side even at its endpoints.
-std::vector<Poly> basis(unsigned n, unsigned cell, unsigned degree, unsigned repeat,
-                        const Poly& z) {
-    std::vector<unsigned> knots(degree + 1, 0);
+numeric::Array<Poly> basis(unsigned n, unsigned cell, unsigned degree, unsigned repeat,
+                           const Poly& z) {
+    numeric::Array<unsigned> knots(degree + 1, 0);
     for (unsigned j = 1; j < n; ++j)
         knots.insert(knots.end(), repeat, j);
     knots.insert(knots.end(), degree + 1, n);
-    std::vector<Poly> b(knots.size() - 1);
+    numeric::Array<Poly> b(knots.size() - 1);
     b[degree + repeat * (cell / 2)] = constant(1);
     const Poly x = z * Q(n);
     for (unsigned d = 1; d <= degree; ++d) {

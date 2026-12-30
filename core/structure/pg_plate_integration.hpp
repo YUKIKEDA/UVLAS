@@ -1,4 +1,5 @@
 #pragma once
+#include "numeric/owned_array.hpp"
 #include "structure/pg_quadrature.hpp"
 #include "structure/pg_stiffness.hpp"
 
@@ -7,23 +8,23 @@ struct PlateRuleSpec {
     unsigned surface_degree{}, thickness_points{};
 };
 struct PlateAxis {
-    std::vector<PgRuleNode> nodes; // unit interval, increasing, strictly interior
-    std::vector<Rational> moments;
+    numeric::Array<PgRuleNode> nodes; // unit interval, increasing, strictly interior
+    numeric::Array<Rational> moments;
 };
 struct PlateRule {
     PlateAxis first, second, thickness; // Duffy first, second (= edge), depth
     // (i,j) at (i+j)*(i+j+1)/2 + j. Triangle on the unit simplex;
     // cell means in local [-1,1]^2, depth means in [-1,1].
-    std::vector<Rational> triangle, cell, depth, edge;
+    numeric::Array<Rational> triangle, cell, depth, edge;
     std::uint64_t volume_points{}, lateral_points{};
 };
 struct PlateProof {
     PgTraceId chart{}, partition{};
     unsigned surface{}, depth{}; // envelope certified for both rules
-    std::vector<PgVolumeTriangle> volumes;
-    std::vector<PgLateralFace> lateral;
+    numeric::Array<PgVolumeTriangle> volumes;
+    numeric::Array<PgLateralFace> lateral;
     PlateRule primary, independent;
-    std::vector<Rational> continuous_cell, continuous_depth;
+    numeric::Array<Rational> continuous_cell, continuous_depth;
     Rational primary_error, independent_error,
         rule_difference; // maximum absolute moment differences
     std::uint64_t bytes{}, actions{};

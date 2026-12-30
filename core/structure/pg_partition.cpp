@@ -1,3 +1,4 @@
+#include "numeric/owned_array.hpp"
 #include "structure/pg_partition_detail.hpp"
 
 #include <algorithm>
@@ -208,7 +209,7 @@ Trace trace(std::size_t piece, const Point& start, const Point& end, Work& work)
     }
     throw Code::RankUnresolved;
 }
-void perimeter(std::size_t index, std::vector<Q>& domain, std::vector<Q>& named, Work& work) {
+void perimeter(std::size_t index, numeric::Array<Q>& domain, numeric::Array<Q>& named, Work& work) {
     auto& d = work.out;
     auto& e = d.edges[index];
     const auto& a = d.vertices[e.first];
@@ -253,7 +254,7 @@ void perimeter(std::size_t index, std::vector<Q>& domain, std::vector<Q>& named,
         d.lateral.push_back({index, piece, l, delta, h0, h1, ref.first_volume + l, ref.u, ref.v});
     }
 }
-std::size_t root(std::vector<std::size_t>& parent, std::size_t i) {
+std::size_t root(numeric::Array<std::size_t>& parent, std::size_t i) {
     while (parent[i] != i) {
         parent[i] = parent[parent[i]];
         i = parent[i];
@@ -263,9 +264,9 @@ std::size_t root(std::vector<std::size_t>& parent, std::size_t i) {
 void connect(Work& work) {
     auto& d = work.out;
     gather(work);
-    std::vector<std::size_t> parent(d.pieces.size());
+    numeric::Array<std::size_t> parent(d.pieces.size());
     std::iota(parent.begin(), parent.end(), std::size_t{0});
-    std::vector<Q> domain(d.domain.size()), named(d.mesh.boundaries.size());
+    numeric::Array<Q> domain(d.domain.size()), named(d.mesh.boundaries.size());
     for (std::size_t i = 0; i < d.edges.size(); ++i) {
         const auto& e = d.edges[i];
         if (!e.left || !e.right) {
