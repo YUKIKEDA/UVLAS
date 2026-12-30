@@ -94,6 +94,11 @@ void geometry(const Input& in, Work& work) {
     work.norm(in.strength);
     work.norm(in.direction_strength);
     work.norm(in.direction_rate);
+    work.norm(in.wind_gap);
+    work.norm(in.wind_direction);
+    work.norm(in.wind_direction_gap);
+    if (in.stationary && in.trailing_only)
+        throw Code::InvalidInput;
     for (const auto& x : in.wind)
         work.scalar(x);
     Q gap{}, diameter{};
@@ -164,7 +169,9 @@ Radii evaluate(const Input& in, Work& work) {
     work.charge();
     geometry(in, work);
     const auto p = in.stations.size(), n = in.surface_velocity.size();
-    const Envelope strength{in.strength, in.direction_strength}, wind{magnitude(in.wind)},
+    const Envelope strength{in.strength, in.direction_strength},
+        wind{magnitude(in.wind) + in.wind_gap, in.wind_direction + in.wind_direction_gap,
+             in.wind_gap, in.wind_direction_gap},
         rho{in.density}, half{Q(1, 2)};
     const Q inv = 1 / in.radius, cube = inv * inv * inv;
     std::vector<Envelope> points, areas;
@@ -199,10 +206,12 @@ Radii evaluate(const Input& in, Work& work) {
         return result;
     };
     Radii out;
-    if (in.trailing_only) {
+    if (in.trailing_only || in.stationary) {
         out.trailing_speed.reserve(p + 1);
         for (std::size_t i = p + 1; i < n; ++i)
             out.trailing_speed.push_back(field(points[i]).mixed);
+    }
+    if (in.trailing_only) {
         work.charge(0);
         out.actions = work.used;
         return out;

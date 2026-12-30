@@ -1,6 +1,9 @@
 #include "coupled/free_age.hpp"
 #include "coupled/inherited_flow.hpp"
+#include "coupled/static_rank.hpp"
 #include "coupled/test_j1_plate.hpp"
+
+#include <iostream>
 
 namespace {
 namespace ad = uvlas::aero::detail;
@@ -636,5 +639,83 @@ TEST_CASE("Speed prediction moves the full free sheet before Newton correction",
     SECTION("inclined wing with two ages") {
         check(1);
     }
+}
+TEST_CASE("Loaded steady free sheet has regular original static columns",
+          "[.static-rank][J1-D08][J1-D04]") {
+    const auto p = make_plate(Q(1, 8));
+    auto trial = p.trial();
+    trial.material.young = 10000000;
+    auto a = conditions(0);
+    a.spanwise = 1;
+    a.intervals = 2;
+    // Exact Pythagorean triple. The SI speed is dyadic, but its
+    // fixed-direction derivative needs more than two words.
+    a.wind = xyz(0, -16383. / 8192, 256. / 8192);
+    a.transport = {0, -2, 0};
+    a.core_radius = {.75, 0};
+    const auto cfg = settings();
+    const auto values = p.free(p.reference);
+    const PgChartInput seed{p.chart.data().id, values};
+    const auto tail = take(j1::seed_free(trial, seed, a, limits));
+    const Q tol(1, 1000000000000LL);
+    const auto eq =
+        take(j1::solve_free(trial, seed, a, tail, {{2, 2, 2}, {tol, tol, tol}, {1, 1, 1}}, cfg));
+    REQUIRE(std::abs(eq.branch.solution.wing.rows.front().circulation) > 1e-4);
+    const uvlas::numeric::ComparisonLimits budget{229, 64ULL << 20, 100000000, 131072};
+    const Q speed(16385, 8192);
+    REQUIRE(bool(Q(a.wind[1].hi) * a.wind[1].hi + Q(a.wind[2].hi) * a.wind[2].hi == speed * speed));
+    const auto mismatch = j1::static_rank(trial, eq, 2, cfg, budget);
+    REQUIRE_FALSE(mismatch);
+    REQUIRE(mismatch.error().code == Code::InvalidInput);
+    auto shortfall = budget;
+    --shortfall.order;
+    auto limited = j1::static_rank(trial, eq, speed, cfg, shortfall);
+    REQUIRE_FALSE(limited);
+    REQUIRE(limited.error().code == Code::ResourceExceeded);
+    auto changed = trial;
+    changed.material.young += 1;
+    auto stale = j1::static_rank(changed, eq, speed, cfg, budget);
+    REQUIRE_FALSE(stale);
+    REQUIRE(stale.error().code == Code::StaleGeneration);
+    std::stop_source stop;
+    stop.request_stop();
+    auto cancelled = j1::static_rank(trial, eq, speed, cfg, budget, stop.get_token());
+    REQUIRE_FALSE(cancelled);
+    REQUIRE(cancelled.error().code == Code::Cancelled);
+    const auto result = take(j1::static_rank(trial, eq, speed, cfg, budget));
+    REQUIRE(result.rank.kind == uvlas::numeric::BranchKind::Regular);
+    REQUIRE(result.rank.state.lower == 229);
+    REQUIRE(result.rank.augmented.lower == 229);
+    REQUIRE(result.rank.contraction);
+    REQUIRE(*result.rank.contraction < 1);
+    REQUIRE(result.speed.size() == 229);
+    // Independently check n dot (wind / U) without rounding a square root.
+    const auto& st = eq.branch.solution.wing.rows.front().station;
+    auto exact = [](uvlas::numeric::WordPair x) -> Q { return Q(x.hi) + Q(x.lo); };
+    Q norm2{}, dot{};
+    for (unsigned k = 0; k < 3; ++k) {
+        const auto i = (k + 1) % 3, j = (k + 2) % 3;
+        const Q area = exact(st.chord_tangent[i]) * exact(st.span_tangent[j]) -
+                       exact(st.chord_tangent[j]) * exact(st.span_tangent[i]);
+        norm2 += area * area;
+        dot += area * exact(a.wind[k]) / speed;
+    }
+    const auto& row216 = result.speed.at(216);
+    const Q lower = abs(row216.center) - row216.radius, upper = abs(row216.center) + row216.radius;
+    REQUIRE(bool(dot * row216.center > 0));
+    REQUIRE(lower > 0);
+    REQUIRE(bool(lower * lower * norm2 <= dot * dot));
+    REQUIRE(bool(upper * upper * norm2 >= dot * dot));
+    for (std::size_t k = 217; k < 229; ++k) {
+        const auto& row = result.speed[k];
+        const auto w = a.wind[(k - 217) % 3];
+        REQUIRE(bool(abs(row.center + (Q(w.hi) + Q(w.lo)) / speed) <= row.radius));
+    }
+    std::cout << "q=" << result.rank.contraction->convert_to<double>()
+              << " bytes=" << result.comparison_bytes << " actions=" << result.comparison_actions
+              << " widths=";
+    for (const auto& w : result.peak_width)
+        std::cout << w.convert_to<double>() << " ";
+    std::cout << '\n';
 }
 } // namespace

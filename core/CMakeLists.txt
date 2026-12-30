@@ -75,6 +75,8 @@ add_library(uvlas_operators STATIC
     io/flutter_search.cpp
     io/flutter_queue.cpp
     io/branch_metric.cpp
+    io/branch_plane.cpp
+    io/branch_corrector.cpp
     io/flutter_arnoldi.cpp
     io/flutter_extraction.cpp
     io/flutter_mode.cpp
@@ -106,6 +108,7 @@ add_library(uvlas_operators STATIC
     coupled/ritz_history.cpp
     coupled/advance_j1.cpp
     coupled/static_newton.cpp
+    coupled/static_rank.cpp
     coupled/inherited_flow.cpp
     coupled/pg_transfer.cpp
     coupled/pg_wing.cpp
@@ -133,6 +136,7 @@ add_library(uvlas_operators STATIC
     numeric/subspace_angle.cpp
     numeric/eigenpair.cpp
     numeric/verified_comparison.cpp
+    numeric/branch_rank.cpp
     numeric/arnoldi.cpp
     structure/beam.cpp
     structure/pg_arrangement.cpp
@@ -236,6 +240,7 @@ operator_test(multiplier_rates numeric/test_multiplier_rates.cpp)
 operator_test(subspace_angle numeric/test_subspace_angle.cpp)
 operator_test(eigenpair numeric/test_eigenpair.cpp)
 operator_test(verified_comparison numeric/test_verified_comparison.cpp)
+operator_test(branch_rank numeric/test_branch_rank.cpp)
 operator_test(mapping_radii coupled/test_mapping_radii.cpp)
 operator_test(arnoldi numeric/test_arnoldi.cpp)
 operator_test(induction aero/test_induction.cpp)

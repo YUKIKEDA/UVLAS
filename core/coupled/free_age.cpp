@@ -23,8 +23,8 @@ Rational exact(numeric::WordPair x) {
 numeric::Result<AgeBalance> transport(const ad::WingSolution& wing, const Conditions& a,
                                       const TangentLimits& limits, const std::stop_token& stop,
                                       bool derivative, std::span<const ad::PointVariation> motion,
-                                      std::span<const ad::WingRowVariation> circulation) noexcept
-    try {
+                                      std::span<const ad::WingRowVariation> circulation,
+                                      const aero::Position& delta_wind) noexcept try {
     grid::Work work{limits.value.actions, stop};
     work.tick();
     if (!wing.geometry || !wing.mapping ||
@@ -128,7 +128,7 @@ numeric::Result<AgeBalance> transport(const ad::WingSolution& wing, const Condit
         p1::combine(out.usage, field.usage);
         for (unsigned k = 0; k < 3; ++k) {
             const auto [u, r] = grid::read((derivative ? field.jvp : field.velocity)[k].real);
-            out.velocity[i][k] = derivative ? u : exact(a.wind[k]) + u;
+            out.velocity[i][k] = exact(derivative ? delta_wind[k] : a.wind[k]) + u;
             out.velocity_width[i][k] = r;
             if (i < width)
                 continue;
@@ -162,13 +162,14 @@ numeric::Result<AgeBalance> transport(const ad::WingSolution& wing, const Condit
 numeric::Result<AgeBalance> free_age_balance(const ad::WingSolution& wing, const Conditions& a,
                                              const TangentLimits& limits,
                                              const std::stop_token& stop) noexcept {
-    return transport(wing, a, limits, stop, false, {}, {});
+    return transport(wing, a, limits, stop, false, {}, {}, {});
 }
 numeric::Result<AgeBalance> detail::age_action(const ad::WingSolution& wing, const Conditions& a,
                                                const TangentLimits& limits,
                                                std::span<const ad::PointVariation> motion,
                                                std::span<const ad::WingRowVariation> circulation,
-                                               const std::stop_token& stop) noexcept {
-    return transport(wing, a, limits, stop, true, motion, circulation);
+                                               const std::stop_token& stop,
+                                               const aero::Position& delta_wind) noexcept {
+    return transport(wing, a, limits, stop, true, motion, circulation, delta_wind);
 }
 } // namespace uvlas::coupled::j1

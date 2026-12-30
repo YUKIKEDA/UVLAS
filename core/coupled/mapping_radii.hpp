@@ -28,7 +28,7 @@ struct Input {
     Vector wind;
     // Envelopes over all signed traces including old releases. The last
     // value bounds the directional BDF2 rate of bound circulation. Its
-    // equilibrium rate must be zero. Wind has no perturbation.
+    // equilibrium rate must be zero.
     Scalar strength, direction_strength, direction_rate;
     // One chordwise panel, two free age rows, all material IDs after
     // surface IDs. Use the actual facets and active load edges.
@@ -37,6 +37,8 @@ struct Input {
     std::span<const Facet> facets;
     std::span<const std::array<std::size_t, 2>> edges;
     bool trailing_only{}; // Parent TE probes for the birth stencil.
+    bool stationary{};    // Include the TE as well as material probes.
+    Scalar wind_direction{}, wind_direction_gap{}, wind_gap{};
 };
 struct Limits {
     std::uint64_t panels, input_bits, actions;
@@ -46,7 +48,7 @@ struct Radii {
     // values in absolute value to force. Use both endpoints and h/2
     // when converting the induced speed to a birth distance.
     std::vector<Scalar> vertex_force, normal_speed, material_speed;
-    std::vector<Scalar> trailing_speed; // Instead of the three endpoint outputs above.
+    std::vector<Scalar> trailing_speed; // TE probes when requested.
     std::uint64_t actions{};
 };
 [[nodiscard]] numeric::Result<Radii> propagate(const Input&, Limits, const std::stop_token& = {},
