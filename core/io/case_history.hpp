@@ -62,6 +62,10 @@ public:
     extract(const coupled::j1::HistoryScaling&, double projection_limit,
             const numeric::ArnoldiRequest&, numeric::ArnoldiLimits, numeric::ActionQuota&,
             const std::stop_token& = {}) noexcept;
+    // D in D^-1 P D, in the same order as apply_history_vector.
+    [[nodiscard]] numeric::Result<std::vector<double>>
+    history_diagonal(ExactLimits each, std::uint64_t bytes,
+                     const std::stop_token& = {}) const noexcept;
     // Same native SI ordering and two-word conversion bound as apply_history_vector.
     [[nodiscard]] numeric::Result<coupled::j1::HistoryProduct>
     apply(std::span<const numeric::WordPair>, const Rational&,
