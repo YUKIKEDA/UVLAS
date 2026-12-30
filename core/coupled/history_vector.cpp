@@ -202,4 +202,91 @@ apply_history_vector(const TransientModel& m, const TransientInput& x,
         return HistoryProduct{std::move(y), peak, std::move(step), std::move(errors)};
     });
 }
+numeric::Result<std::vector<HistoryResidual>>
+history_residuals(const TransientModel& m, const StepLinearization& step, PgTraceLimits limits,
+                  const std::stop_token& stop) noexcept {
+    namespace flow = aero::detail;
+    using Kind = HistoryEquation;
+    return attempt([&] {
+        Work work{limits, stop};
+        work.charge();
+        const auto& a = step.action;
+        const auto size = checked(history_dimension(m, a.parent));
+        if (!a.candidate || !a.candidate->matches_model(m) || step.next.owner != a.parent ||
+            a.flow.value.parent != a.parent->wake() ||
+            a.flow.value.candidate != a.candidate->wake() || !a.candidate->wake()->shifted_window())
+            throw Code::StaleGeneration;
+        const auto& chart = m.plate.trial.chart;
+        const auto& free = chart.data().free_columns;
+        const auto& plate = a.structure.derivative;
+        const auto& force = plate.balance.dual.free_force;
+        const auto gamma = a.parent->wake()->circulation();
+        const auto old = a.parent->wake()->rows();
+        const auto rows = a.candidate->wake()->rows();
+        if (plate.endpoint.id != chart.data().id || force.size() != free.size() ||
+            a.derivative_width.size() != free.size() || plate.kinematic.size() != free.size() ||
+            a.flow.rows.size() != gamma.size() || step.next.circulation.size() != gamma.size() ||
+            old.size() != rows.size() || a.flow.transport.size() != rows.size() ||
+            step.next.material.size() != rows.size())
+            throw Code::StaleGeneration;
+        // history_dimension already checked the larger layout including
+        // both times and every released strength.
+        const auto n = 6 * free.size() + gamma.size() + 3 * rows.size();
+        if (n > limits.rows)
+            throw Code::ResourceExceeded;
+        storage<HistoryResidual>(work, n, 2);
+        std::vector<HistoryResidual> result;
+        result.reserve(n);
+        auto put = [&](std::size_t slot, Kind kind, const Q& value, const Q& radius) {
+            if (slot >= size || (!result.empty() && slot <= result.back().output))
+                throw Code::StaleGeneration;
+            if (radius < 0)
+                throw Code::PrecisionUnresolved;
+            work.check(value);
+            work.check(radius);
+            work.check(abs(value) + radius);
+            result.push_back({slot, kind, value, radius});
+        };
+        auto enclosed = [&](std::size_t slot, Kind kind, const flow::P1Enclosure& e) {
+            const auto [value, radius] = grid::read(e);
+            put(slot, kind, value, radius);
+        };
+        for (std::size_t i = 0; i < free.size(); ++i)
+            for (unsigned axis = 0; axis < 3; ++axis)
+                put(3 * i + axis, Kind::BalanceN, force[i][axis], a.derivative_width[i][axis]);
+        // BDF2 eliminates the free velocity algebraically. Every free
+        // kinematic row must still vanish exactly in the original check.
+        for (const auto& k : plate.kinematic) {
+            work.charge();
+            if (k != PgTriple{})
+                throw Failure(Code::PrecisionUnresolved, "j1.history.kinematic");
+        }
+        for (std::size_t i = 0; i < free.size(); ++i)
+            for (unsigned axis = 0; axis < 3; ++axis)
+                put(3 * (free.size() + i) + axis, Kind::KinematicSpeed, plate.kinematic[i][axis],
+                    0);
+        const auto bound = 12 * free.size();
+        for (std::size_t i = 0; i < gamma.size(); ++i) {
+            const auto& r = a.flow.rows[i].equation;
+            if (r.face != gamma[i].face || r.face != step.next.circulation[i].face)
+                throw Code::StaleGeneration;
+            enclosed(bound + i, Kind::NormalSpeed, r.residual);
+        }
+        const auto material = bound + 2 * gamma.size();
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            const auto& r = rows[i];
+            const auto& dr = a.flow.transport[i];
+            if (r.id != dr.id || old[i].id != step.next.material[i].id ||
+                r.id.point != old[i].id.point || r.id.epoch.value != old[i].id.epoch.value + 1)
+                throw Code::StaleGeneration;
+            if (r.stencil != flow::Stencil::Birth && r.stencil != flow::Stencil::Bdf2)
+                throw Code::Unsupported;
+            const auto kind =
+                r.stencil == flow::Stencil::Birth ? Kind::BirthDistance : Kind::Bdf2Speed;
+            for (unsigned axis = 0; axis < 3; ++axis)
+                enclosed(material + 6 * i + axis, kind, dr.residual[axis]);
+        }
+        return result;
+    });
+}
 } // namespace uvlas::coupled::j1
