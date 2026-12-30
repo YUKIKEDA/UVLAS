@@ -148,7 +148,7 @@ PYBIND11_MODULE(uvlas, m) {
         "prepare",
         [](const io::CheckedCase& source, py::handle si) {
             return with_path(si, [&](const auto& requirements) {
-                return invoke([&] { return app::prepare(source.input(), requirements); });
+                return invoke([&] { return app::prepare(source, requirements); });
             });
         },
         py::arg("case").none(false), py::kw_only(), py::arg("si_requirements"));

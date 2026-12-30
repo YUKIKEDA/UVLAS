@@ -23,3 +23,57 @@ for run in 1 2 3; do
   done
 done
 ```
+
+## 公開入口の停止箇所
+
+4be61ee5 の `run` は[18回すべて](r05-public-linux.csv)で `Unsupported` を返した。CLIとPythonが各3形式を3回ずつ読み、外部参照を含むCaseを [static.external](../../../core/io/static_input.cpp) で拒否した。パラメトリック入力にも観測値の参照ファイルがある。
+
+3形式とも数量の一覧は独立に生成した辞書と一致した。停止したのはSI条件の読込みと平衡計算の前で、受理状態も観測値の出力もない。Python欄の終了値0は検査スクリプトが失敗の種類を確認できたことを表す。CLIは終了値2を返した。いずれも失敗結果を書いて終了するまでの計測であり、旧実装との速度比較には使えない。
+
+Caseが定義する9成分のうち、出力に指定した観測IDは1（変位3成分）のみ。比較には、ID 2の反力とモーメントも計算した証拠を別途残す必要がある。
+
+### 公開入口の再現方法
+
+Linux x86_64、GCC 14.2.0、Release、Python 3.12.3。CPU 6に固定し、プロセスを毎回起動した。経過時間にはGNU timeの起動、Pythonの読込みと失敗結果の書込みを含む。最大常駐量はGNU timeで測った。SI条件の生成と辞書照合は計測外とした。Caseに記載された上限は1スレッド、10秒、64 MiB。CLIとPythonに同じ後流の年齢刻みを引数として与えた。構造単独のCaseには後流がない。
+
+[再現スクリプト](r05_public.py)に、上記の版からビルドしたCLIとPython拡張を置いたディレクトリを渡す。再実行のたびに空の作業場所を使う。
+
+```sh
+work=$(mktemp -d)
+taskset -c 6 python3 -B docs/verification/G5/r05_public.py "$build" "$work/sample"
+```
+
+| 実行ファイル | SHA-256 |
+|---|---|
+| uvlas | `e7de5d23b28573a904bfd862622d11431c07c09d5395db44f8ccf82532624f7a` |
+| uvlas.cpython-312-x86_64-linux-gnu.so | `84d3e3e3c5c2a4d559b57f7187c7eb58775144ec4365cd6a569c17f86aeef160` |
+
+## 外部参照を含む載荷平板の準備
+
+8181d801 では、[公開入口での準備](../../../core/app/test_prepare.py)が3形式とも完了した。CLIとPythonは同じCaseの外部参照を検査し、数量別SI条件、PG基底、支持、材料、面力、主則と独立則の積分を確認した。構造単独のCaseに空力の尺度や後流の刻みは与えていない。
+
+[準備の全18回](r05-prepare-linux.csv)と[同じ版で求解を試みた全18回](r05-run-linux.csv)を別々に記録した。表は `prepare` の費用で、各行は新しいプロセスで3回測った。結果ファイルの作成は含まない。
+
+| 形式 | 入口 | 実時間の中央値（秒） | 最小〜最大（秒） | 最大常駐量の最大値（KiB） |
+|---|---|---:|---:|---:|
+| パラメトリック | CLI | 0.847 | 0.844〜0.849 | 23,728 |
+| パラメトリック | Python | 0.873 | 0.869〜0.880 | 34,236 |
+| Gmsh | CLI | 0.846 | 0.821〜0.851 | 23,944 |
+| Gmsh | Python | 0.874 | 0.843〜0.880 | 34,524 |
+| Nastran | CLI | 0.840 | 0.819〜0.845 | 23,912 |
+| Nastran | Python | 0.875 | 0.846〜0.876 | 34,448 |
+
+`run` は18回とも `static.external` で停止した。既存の連成経路は後流の指定を求め、構造単独の載荷平板を求解できない。次は[平面シェルの平衡契約](../../specs/structure/pg-flat-static-equilibrium-contract.md)に従って、全自由行の疎LLT、観測の反復間差、受理状態での世界座標の反力と変位を接続する。内部試験では一様伸長に制限した接線で補正を求めて全自由行を検査している。準備処理はホストの作業上限で実行した。累積確保量と外部見積もりは未計測で、10秒・64 MiBでの完走は未確認。
+
+再現には前節と同じ環境で8181d801をビルドし、次の2コマンドを実行する。
+
+```sh
+work=$(mktemp -d)
+taskset -c 6 python3 -B docs/verification/G5/r05_public.py "$build" "$work/prepared" --prepare
+taskset -c 6 python3 -B docs/verification/G5/r05_public.py "$build" "$work/run"
+```
+
+| 実行ファイル | SHA-256 |
+|---|---|
+| uvlas | `69feaf1e0ff0284877cb2d36d92316929aa3f0718f5cddb8cfb205f7af0e2158` |
+| uvlas.cpython-312-x86_64-linux-gnu.so | `f82faebffab787db63d3e70d8514090180eaeef24dc49a6a565c2af2a7f031d5` |
