@@ -536,6 +536,7 @@ bool same_limits(const UnsteadyLimits& x, const UnsteadyLimits& y) {
 }
 } // namespace
 struct FixedTangentPoint::State {
+    endpoint::Request request;
     GeometryKey geometry;
     UnsteadyLimits limits;
     std::vector<Station> stations;
@@ -578,8 +579,8 @@ linearize_unsteady(const UnsteadyInput& input, const UnsteadyDirection& d, Unste
     require(std::isfinite(residual_scale) && residual_scale > 0);
     const bool implicit = std::holds_alternative<EliminateCirculation>(d.circulation);
     const auto request = implicit ? endpoint::Request::Implicit : endpoint::Request::Explicit;
-    const bool save = point && implicit && input.window && input.parent && input.mapping &&
-                      input.bound && input.parent->epoch().value && input.initial.empty();
+    const bool save = point && input.window && input.parent && input.mapping && input.bound &&
+                      input.parent->epoch().value && input.initial.empty();
     const FixedTangentPoint::State* cached = nullptr;
     GeometryKey key{};
     if (save) {
@@ -587,13 +588,16 @@ linearize_unsteady(const UnsteadyInput& input, const UnsteadyDirection& d, Unste
         if (!identified)
             return std::unexpected(identified.error());
         key = *identified;
-        if (point->state_ && point->state_->matches(input, limits, key, stop))
+        // Explicit and implicit directions have different P1 reservations.
+        if (point->state_ && point->state_->request == request &&
+            point->state_->matches(input, limits, key, stop))
             cached = point->state_.get();
     }
     // Factor directly into its final storage, avoiding a second dense LU.
     auto pending = save && !cached ? std::make_shared<FixedTangentPoint::State>() : nullptr;
     endpoint::Factor scratch;
-    auto& lu = pending ? pending->factor : scratch;
+    // Explicit columns need the solved value but never solve for dGamma.
+    auto& lu = pending && implicit ? pending->factor : scratch;
     UnsteadyTangent result{};
     if (cached) {
         result.value = cached->value;
@@ -607,6 +611,7 @@ linearize_unsteady(const UnsteadyInput& input, const UnsteadyDirection& d, Unste
             return std::unexpected(solved.error());
         result.value = std::move(*solved);
         if (pending) {
+            pending->request = request;
             pending->geometry = key;
             pending->limits = limits;
             pending->stations.assign(input.stations.begin(), input.stations.end());
