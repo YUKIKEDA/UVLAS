@@ -13,6 +13,7 @@
 #include <Eigen/Cholesky>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <iostream>
 #include <limits>
 
 namespace {
@@ -454,6 +455,83 @@ void loaded_window(F run) {
                          {}};
     run(t, model, parent, x, c, a, e);
 }
+// Reconstruct signed differences at the four vertices and one station
+// independently from the packed value and direction. The linear map is
+// fixed. Its velocity must be replayed with the actual packed coefficients.
+struct SampleGaps {
+    PgTriple location{}, speed{}, chord{}, span{};
+};
+std::vector<SampleGaps> sample_gaps(const j1::grid::Mesh& mesh, const j1::MovingWing& motion,
+                                    const PgValues& q, const PgValues& v, bool delta) {
+    const auto jac = motion.value.kinematics->motion();
+    const auto points = motion.value.contact->topology().input().points;
+    const auto& widths = delta ? motion.direction_error : motion.value.error;
+    const auto& stations = delta ? motion.stations : motion.value.stations;
+    std::vector<SampleGaps> result;
+    auto scalar = [](W a) -> Q { return Q(a.hi) + Q(a.lo); };
+    auto real = [](const PgRadical& a) -> Q { return a.a + a.b; };
+    REQUIRE(points.size() == 4);
+    REQUIRE(stations.size() == 1);
+    REQUIRE(mesh.sites.size() == 5);
+    for (std::size_t i = 0; i < mesh.sites.size(); ++i) {
+        const auto& site = mesh.sites[i];
+        const auto& geo = mesh.rows.geometry.at(i);
+        const bool vertex = site.kind == uvlas::coupled::transfer::Kind::Vertex;
+        REQUIRE(geo.g == 1);
+        SampleGaps gap;
+        for (std::size_t j = 0; j < q.size(); ++j) {
+            const auto& s = mesh.rows.shapes.at(i * q.size() + j);
+            const Q w = real(s.value);
+            Q dc{}, ds{};
+            if (!vertex) {
+                for (unsigned k = 0; k < 3; ++k) {
+                    dc -= real(s.gradient[k]) * real(geo.jacobian[k][1]);
+                    ds += real(s.gradient[k]) * real(geo.jacobian[k][0]);
+                }
+            }
+            for (unsigned k = 0; k < 3; ++k) {
+                gap.location[k] += w * q[j][k];
+                gap.speed[k] += w * v[j][k];
+                gap.chord[k] += dc * q[j][k];
+                gap.span[k] += ds * q[j][k];
+            }
+        }
+        const auto n = static_cast<std::size_t>(site.id);
+        if (vertex) {
+            REQUIRE(n < points.size());
+            REQUIRE(points[n].id.value == site.id);
+            REQUIRE(motion.bound.at(n).point == points[n].id);
+        } else {
+            REQUIRE(stations.front().face.value == site.id);
+        }
+        for (unsigned k = 0; k < 3; ++k) {
+            if (vertex) {
+                gap.location[k] -=
+                    scalar(delta ? motion.bound.at(n).location[k] : points[n].current[k]);
+                const auto row = 3 * n + k;
+                for (auto j = jac.offsets[row]; j < jac.offsets[row + 1]; ++j) {
+                    const auto& term = jac.jacobian[static_cast<std::size_t>(j)];
+                    const auto column = term.column.value;
+                    const auto velocity =
+                        delta ? motion.dofs.at(column).velocity : jac.dofs[column].velocity;
+                    gap.speed[k] -= scalar(term.coefficient) * scalar(velocity);
+                }
+            } else {
+                const auto& st = stations.front();
+                gap.location[k] -= scalar(st.location[k]);
+                gap.speed[k] -= scalar(st.surface_velocity[k]);
+                gap.chord[k] -= scalar(st.chord_tangent[k]);
+                gap.span[k] -= scalar(st.span_tangent[k]);
+            }
+            REQUIRE(abs(gap.location[k]) <= widths.metres);
+            REQUIRE(abs(gap.speed[k]) <= widths.speed);
+            REQUIRE(abs(gap.chord[k]) <= widths.tangent);
+            REQUIRE(abs(gap.span[k]) <= widths.tangent);
+        }
+        result.push_back(std::move(gap));
+    }
+    return result;
+}
 // Assemble uncondensed columns with the same two-word aerodynamic inputs
 // used by the production tangent. Local widths below are conditional on
 // those inputs. They do not certify the preceding map or a solved history.
@@ -461,19 +539,22 @@ struct OriginalColumn {
     std::vector<std::pair<Q, Q>> rows;
     uvlas::coupled::transfer::Widths base, direction;
     std::uint64_t steps;
+    std::vector<SampleGaps> base_sites{}, direction_sites{};
 };
 OriginalColumn original_column(const Trial& t, const j1::TransientInput& x,
-                               const j1::TransientLimits& e, shell::Bdf2Point& point, bool plate,
-                               W gamma, bool material) {
+                               const j1::TransientLimits& e, shell::Bdf2Point& point,
+                               unsigned column, double low = 0) {
+    REQUIRE(column < 229);
+    const W gamma{column == 216 ? 1. : 0., low};
     const auto& model = t.model;
     const auto& trial = model.plate.trial;
     const auto& chart = trial.chart;
     auto grid = model.grid;
     grid.key = x.key;
     auto dr = t.u, du = t.u;
-    if (plate) {
-        dr.front()[2] = 1;
-        du.front()[2] = 3 / (2 * model.plate.step);
+    if (column < 216) {
+        dr.at(column / 3)[column % 3] = 1;
+        du.at(column / 3)[column % 3] = 3 / (2 * model.plate.step);
     }
     const auto q = take(chart.position(x.structure.position, e.plate.chart));
     const auto v = take(chart.tangent(x.structure.velocity, e.plate.chart));
@@ -486,8 +567,8 @@ OriginalColumn original_column(const Trial& t, const j1::TransientInput& x,
     std::vector<flow::MaterialPosition> d;
     for (const auto& p : x.positions)
         d.push_back({p.id, {}});
-    if (material)
-        d.front().position[2].hi = 1;
+    if (column > 216)
+        d.at((column - 217) / 3).position[(column - 217) % 3].hi = 1;
     const std::array given{
         flow::CirculationVariation{parent.wake()->circulation().front().face, gamma}};
     const flow::UnsteadyDirection direction{parent.wake(),
@@ -548,30 +629,17 @@ OriginalColumn original_column(const Trial& t, const j1::TransientInput& x,
     REQUIRE(result.base.metres > 0);
     REQUIRE(result.base.tangent > 0);
     REQUIRE(result.base.coefficient > 0);
-    if (plate) {
+    j1::grid::Work mesh_work{e.mapping.actions, stop};
+    const auto mesh = j1::grid::build(trial.patch, grid, 0, e.mapping, mesh_work);
+    result.base_sites = sample_gaps(mesh, motion, q, v, false);
+    result.direction_sites = sample_gaps(mesh, motion, dq, dv, true);
+    if (column == 2) {
         REQUIRE(result.direction.metres > 0);
         REQUIRE(result.direction.speed > 0);
         REQUIRE(result.direction.tangent > 0);
-        // Re-evaluate the unrounded station speed from the physical
-        // PG coefficients. This plate has unit metric radical.
-        j1::grid::Work mesh_work{e.mapping.actions, stop};
-        const auto mesh = j1::grid::build(trial.patch, grid, 0, e.mapping, mesh_work);
-        auto scalar = [](W word) -> Q { return Q(word.hi) + Q(word.lo); };
-        REQUIRE(m.stations.size() == 1);
         const auto& station = m.stations.front();
-        Q speed{};
-        for (std::size_t i = 0; i < mesh.sites.size(); ++i) {
-            const auto& site = mesh.sites[i];
-            if (site.kind != uvlas::coupled::transfer::Kind::Collocation)
-                continue;
-            REQUIRE(site.id == station.face.value);
-            REQUIRE(mesh.rows.geometry.at(i).g == 1);
-            for (std::size_t j = 0; j < dv.size(); ++j) {
-                const auto& shape = mesh.rows.shapes.at(i * dv.size() + j).value;
-                speed += (shape.a + shape.b) * dv[j][2];
-            }
-        }
-        const Q gap = abs(speed - scalar(motion.stations.at(0).surface_velocity[2]));
+        auto scalar = [](W word) -> Q { return Q(word.hi) + Q(word.lo); };
+        const Q gap = abs(result.direction_sites.at(4).speed[2]);
         REQUIRE(gap <= result.direction.speed);
         PgTriple area{};
         for (unsigned k = 0; k < 3; ++k) {
@@ -594,21 +662,70 @@ OriginalColumn original_column(const Trial& t, const j1::TransientInput& x,
     }
     return result;
 }
+// Extended diagnostic only. Redirect stdout to preserve exact rationals.
+TEST_CASE("Uncondensed fixed-window matrix with per-site input errors",
+          "[.g4-matrix][J1-D04][J1-D05][UW-D04]") {
+    SECTION("residual") {
+        loaded_window([](const Trial&, const auto& model, const auto&, const auto& x, const auto& c,
+                         const auto&, const auto& e) {
+            std::vector<W> values(892);
+            values[881].hi = 0x1p-9;
+            const auto product = take(j1::apply_history_vector(model, x, {2}, values, width, c));
+            const auto rows = take(j1::history_residuals(model, product.step, e.plate.integration));
+            REQUIRE(rows.size() == 445);
+            for (const auto& row : rows) {
+                if (row.equation != j1::HistoryEquation::KinematicSpeed)
+                    std::cout << "residual " << row.output << " " << row.center << " " << row.radius
+                              << "\n";
+            }
+            REQUIRE(std::cout.good());
+        });
+    }
+    for (unsigned part = 0; part < 5; ++part) {
+        DYNAMIC_SECTION("matrix-" << part) {
+            loaded_window([part](const Trial& t, const auto&, const auto&, const auto& x,
+                                 const auto&, const auto&, const auto& e) {
+                shell::Bdf2Point point;
+                for (unsigned j = part; j < 229; j += 5) {
+                    const auto col = original_column(t, x, e, point, j);
+                    REQUIRE(col.rows.size() == 229);
+                    std::cout << "column " << j << " " << col.steps << "\n";
+                    for (const auto& [c, w] : col.rows) {
+                        REQUIRE(w >= 0);
+                        std::cout << "entry " << j << " " << c << " " << w << "\n";
+                    }
+                    for (const auto* sites : {&col.base_sites, &col.direction_sites}) {
+                        for (const auto& site : *sites) {
+                            std::cout << "site " << j;
+                            for (const auto& field :
+                                 {site.location, site.speed, site.chord, site.span})
+                                for (const auto& value : field)
+                                    std::cout << " " << value;
+                            std::cout << "\n";
+                        }
+                    }
+                    std::cout.flush();
+                    REQUIRE(std::cout.good());
+                }
+            });
+        }
+    }
+}
 TEST_CASE("Original fixed-window columns reproduce the condensed tangent at packed inputs",
           "[J1-D04][J1-D05][UW-D04]") {
     loaded_window([](const Trial& t, const auto& model, const auto& parent, const auto& x,
                      const auto&, const auto&, const auto& e) {
         shell::Bdf2Point point;
-        const auto p = original_column(t, x, e, point, true, {}, false);
-        const auto g = original_column(t, x, e, point, false, {1, 0}, false);
-        const auto z = original_column(t, x, e, point, false, {}, true);
+        const auto p = original_column(t, x, e, point, 2);
+        const auto g = original_column(t, x, e, point, 216);
+        const auto z = original_column(t, x, e, point, 219);
         REQUIRE(abs(p.rows[216].first) > p.rows[216].second);
         REQUIRE(abs(g.rows[216].first) > g.rows[216].second);
         REQUIRE(abs(z.rows[216].first) > z.rows[216].second);
         // A low-order circulation term must change the uncondensed
         // normal equation even when binary64 rounds it away.
         constexpr double low = 0x1p-60;
-        const auto both = original_column(t, x, e, point, false, {1, low}, false);
+        const auto both = original_column(t, x, e, point, 216, low);
         const auto& [cg0, wg0] = g.rows[216];
         const auto& [cg1, wg1] = both.rows[216];
         REQUIRE(abs(cg1 - cg0) > wg1 + wg0);
