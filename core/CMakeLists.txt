@@ -133,6 +133,7 @@ add_library(uvlas_operators STATIC
     structure/pg_rank.cpp
     structure/pg_reference.cpp
     structure/pg_wing_mass.cpp
+    structure/pg_spar.cpp
     structure/pg_rank_activity.cpp
     structure/pg_rank_proof.cpp
     structure/pg_chart.cpp

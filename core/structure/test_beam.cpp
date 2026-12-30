@@ -2,7 +2,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cmath>
 #include <limits>
+#include <numbers>
 
 namespace {
 using namespace uvlas::structure::beam;
@@ -182,5 +184,59 @@ TEST_CASE("Invalid sections and trial states cannot replace accepted geometry",
     const auto parent = e.evaluate(straight());
     REQUIRE(parent.has_value());
     close_to(parent->energy, 0);
+}
+TEST_CASE("Rectangular free torsion agrees with the transverse Poisson sine series",
+          "[BM-D02][BM-D07]") {
+    Rectangle r{Real(".004"), Real(".025"),   2700,           Real("70e9"),
+                Real(".33"),  Real(".00008"), Real(".00007"), "Poisson verification"};
+    const auto sec = rectangular_section(r);
+    REQUIRE(sec);
+    const Real g = r.young / (2 * (1 + r.poisson));
+    close_to(sec->stiffness[1][1], g * r.shear_area_y);
+    close_to(sec->stiffness[2][2], g * r.shear_area_z);
+    close_to(sec->line_mass, Real(".27"));
+    // Solve -Delta phi=2 on an a by b rectangle with phi=0 on
+    // its boundary. J=2 integral(phi). Bound both omitted tails by
+    // sum(m>N) m^-4 <= 1/(3N^3) and sum(n>=1) n^-2 < 2.
+    constexpr double a = .004, b = .025;
+    const double scale = 256 * a * b / std::pow(std::numbers::pi, 6);
+    const double j = (sec->stiffness[3][3] / g).convert_to<double>();
+    for (const int count : {63, 255, 1023}) {
+        double partial = 0;
+        for (int m = 1; m <= count; m += 2)
+            for (int n = 1; n <= count; n += 2) {
+                const double u = m * m, v = n * n;
+                partial += 1 / (u * v * (u / (a * a) + v / (b * b)));
+            }
+        const double tail = 2 * (a * a + b * b) / (3 * std::pow(count, 3));
+        REQUIRE(j > scale * partial);
+        REQUIRE(j < scale * (partial + tail));
+    }
+    std::swap(r.width, r.height);
+    const auto rotated = rectangular_section(r);
+    REQUIRE(rotated);
+    close_to(rotated->stiffness[3][3], sec->stiffness[3][3]);
+    close_to(rotated->inertia[1][1], sec->inertia[2][2]);
+    r.shear_area_z = 0;
+    REQUIRE_FALSE(rectangular_section(r));
+    r.shear_area_z = r.shear_area_y;
+    r.poisson = Real(".5");
+    REQUIRE_FALSE(rectangular_section(r));
+}
+TEST_CASE("Attachment offsets retain all components outside material sections",
+          "[BM-D06][CN-D02]") {
+    auto n = straight();
+    const auto length = arc_length(n);
+    REQUIRE(length);
+    close_to(*length, 2);
+    const auto e = make();
+    const auto p = e.attachment(n, 1, {Real(".02"), 0, Real(".12")}, {});
+    REQUIRE(p);
+    close_to(p->position[0], Real("1.02"));
+    close_to(p->position[2], Real(".12"));
+    REQUIRE_FALSE(e.point(n, 1, 0, Real(".12"), {}));
+    REQUIRE_FALSE(e.attachment(n, 3, {}, {}));
+    n[1] = n[0];
+    REQUIRE_FALSE(arc_length(n));
 }
 } // namespace

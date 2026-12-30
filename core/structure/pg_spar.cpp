@@ -1,0 +1,146 @@
+#include "structure/pg_spar.hpp"
+
+namespace uvlas::structure::shell {
+namespace {
+using S = Scalar;
+using numeric::Code;
+using numeric::Failure;
+void check(bool valid, Code code = Code::InvalidInput) {
+    if (!valid)
+        throw Failure(code, "pg.spar");
+}
+template <class T>
+T take(numeric::Result<T> x) {
+    if (!x)
+        throw x.error();
+    return std::move(*x);
+}
+template <class F>
+auto guard(F f) noexcept -> numeric::Result<decltype(f())> {
+    try {
+        return f();
+    } catch (const Failure& e) {
+        return std::unexpected(e);
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(Failure(Code::ResourceExceeded, "pg.spar"));
+    } catch (...) {
+        return std::unexpected(Failure(Code::PrecisionUnresolved, "pg.spar"));
+    }
+}
+struct Foot {
+    Vec position;
+    S a, dz, area;
+};
+// Solve the horizontal strip equation on a fixed material span line.
+// Increasing width points in the (-1,b,0) direction, not along x.
+Foot foot(const WingSkin& s, const WingSpar& f, const S& v, const S& width) {
+    const S b = s.sweep - s.taper * f.fraction;
+    const S c = s.root - s.taper * v, base = f.fraction * c - width * sqrt(1 + b * b);
+    S a = base;
+    for (unsigned i = 0; i < 32; ++i) {
+        const S p = s.camber * (c - 2 * a), q = s.rise - s.sweep * p - s.camber * s.taper * a;
+        const S h = s.thickness / (2 * sqrt(1 + p * p + q * q)), next = base - h * (p - b * q);
+        if (abs(next - a) <= s.span * S("1e-70")) {
+            check(a >= 0 && a <= c, Code::GeometryInvalid);
+            // Area of the normal offset per da dv, divided by the
+            // derivative of the projected width coordinate at fixed v.
+            const S nz = 2 * h / s.thickness, xx = -2 * s.camber,
+                    xy = s.camber * (2 * s.sweep - s.taper),
+                    yy = 2 * s.camber * s.sweep * (s.taper - s.sweep);
+            const S trace = xx + yy - nz * nz * (xx * p * p + 2 * xy * p * q + yy * q * q);
+            const S area = 1 / nz + s.thickness * trace / 2 + h * h * nz * (xx * yy - xy * xy);
+            const S dr = 1 + h * (xx - b * xy - nz * nz * (p - b * q) * (p * xx + q * xy));
+            check(area > 0 && dr > 0, Code::GeometryInvalid);
+            return {{s.x + s.sweep * v + a + h * p, v + h * q,
+                     s.z + s.rise * v + s.camber * a * (c - a) - h},
+                    a,
+                    b * p + q,
+                    area * sqrt(1 + b * b) / dr};
+        }
+        a = next;
+    }
+    throw Failure(Code::NonlinearUnconverged, "pg.spar.foot");
+}
+beam::Frame frame(const WingSkin& s, const WingSpar& f, const S& v) {
+    auto point = foot(s, f, v, 0);
+    point.position[2] -= f.offset;
+    // Rz(azimuth) Ry(-elevation): e1=tangent, e3=projected vertical.
+    const S b = s.sweep - s.taper * f.fraction;
+    const S z = atan2(S(1), b) / 2, y = -atan2(point.dz, sqrt(1 + b * b)) / 2;
+    const S w = cos(z) * cos(y);
+    Vec axis{-sin(z) * sin(y), cos(z) * sin(y), sin(z) * cos(y)};
+    const S norm = sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+    for (auto& x : axis)
+        x *= 2 * atan2(norm, w) / norm;
+    return {point.position, take(beam::Rotation::exponential(axis))};
+}
+void verify(const WingSkin& s, const WingSpar& f, const S& density, const beam::Section& section) {
+    for (const auto* x : {&f.fraction, &f.width, &f.height, &f.offset, &density})
+        check(isfinite(*x), Code::Nonfinite);
+    check(f.width > 0 && f.height > 0 && f.offset > 0 && density > 0);
+    const S b = s.sweep - s.taper * f.fraction;
+    check(b > 0 && b <= 1 &&
+              std::min(f.fraction, 1 - f.fraction) * std::min(s.root, s.root - s.span * s.taper) >
+                  f.width * sqrt(1 + b * b) / 2 + s.thickness * (1 + b) / 2,
+          Code::Unsupported);
+    check(section.half_y == f.width / 2 && section.half_z == f.height / 2 &&
+          section.centre == Vec{});
+    const S line = f.width * f.height * density, iy = line * f.height * f.height / 12,
+            iz = line * f.width * f.width / 12;
+    const Vec j{iy + iz, iy, iz};
+    check(abs(section.line_mass - line) <= line * S("1e-70"));
+    for (unsigned i = 0; i < 3; ++i)
+        for (unsigned k = 0; k < 3; ++k)
+            check(abs(section.inertia[i][k] - (i == k ? j[i] : S(0))) <= j[i] * S("1e-70"));
+}
+} // namespace
+numeric::Result<PgSparMesh> PgSparMesh::make(const WingSkin& s, WingGrid grid,
+                                             const WingSpar& front, const S& density,
+                                             const beam::Section& section,
+                                             const std::stop_token& stop) noexcept {
+    return guard([&] {
+        // Validate geometry and order before assigning contact chart IDs.
+        take(pg_tiled_wing_mass(s, grid, std::nullopt, stop));
+        verify(s, front, density, section);
+        PgSparMesh mesh;
+        mesh.skin_ = s;
+        mesh.spar_ = front;
+        mesh.columns_ = grid.columns;
+        mesh.segments_.reserve(grid.rows);
+        auto start = frame(s, front, 0);
+        for (unsigned i = 0; i < grid.rows; ++i) {
+            check(!stop.stop_requested(), Code::Cancelled);
+            const auto end = frame(s, front, s.span * (i + 1) / grid.rows);
+            const beam::Nodes nodes{start, end};
+            const auto length = take(beam::arc_length(nodes));
+            mesh.segments_.push_back(
+                {nodes, length, take(beam::Element::prepare(nodes, length, 1, section))});
+            start = end;
+        }
+        return mesh;
+    });
+}
+numeric::Result<SparTrace> PgSparMesh::trace(unsigned row, const S& t,
+                                             const S& width) const noexcept {
+    return guard([&] {
+        check(isfinite(t) && isfinite(width), Code::Nonfinite);
+        check(row < segments_.size() && t >= 0 && t <= 1 && abs(width) <= spar_.width / 2);
+        const S v = skin_.span * (row + t) / segments_.size();
+        const auto p = foot(skin_, spar_, v, width);
+        const S c = skin_.root - skin_.taper * v;
+        const S root = skin_.root - skin_.taper * skin_.span * row / segments_.size();
+        const auto col = floor(p.a * columns_ / c).convert_to<unsigned>();
+        check(col < columns_, Code::GeometryInvalid);
+        const auto& seg = segments_[row];
+        const S coordinate = t * seg.length;
+        const auto ref = take(seg.element.point(seg.nodes, coordinate, 0, 0, {}));
+        Vec eta{};
+        for (unsigned j = 0; j < 3; ++j)
+            for (unsigned k = 0; k < 3; ++k)
+                eta[j] += ref.rotation[k][j] * (p.position[k] - ref.position[k]);
+        return SparTrace{row,        col,        (p.a * columns_ - col * c) / root,
+                         t,          p.position, p.area * skin_.span / segments_.size(),
+                         coordinate, eta};
+    });
+}
+} // namespace uvlas::structure::shell

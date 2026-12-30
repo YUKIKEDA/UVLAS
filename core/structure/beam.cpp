@@ -1,5 +1,8 @@
 #include "structure/beam.hpp"
 
+#include <boost/math/constants/constants.hpp>
+#include <boost/math/special_functions/zeta.hpp>
+
 #include <algorithm>
 #include <utility>
 
@@ -357,6 +360,54 @@ numeric::Result<Rotation> Rotation::exponential(const Point& angle) noexcept {
     });
 }
 
+numeric::Result<Section> rectangular_section(const Rectangle& r) noexcept {
+    return guard([&] {
+        for (const auto* v : {&r.width, &r.height, &r.density, &r.young, &r.poisson,
+                              &r.shear_area_y, &r.shear_area_z})
+            check(*v);
+        if (r.width <= 0 || r.height <= 0 || r.density <= 0 || r.young <= 0 || r.poisson <= -1 ||
+            r.poisson >= Real("0.5") || r.shear_area_y <= 0 || r.shear_area_z <= 0 ||
+            r.source.empty())
+            throw Failure(Code::InvalidInput, "beam.rectangle");
+        const Real pi = boost::math::constants::pi<Real>();
+        const Real a = std::max(r.width, r.height), b = std::min(r.width, r.height);
+        // Sum the 1/n^5 tail analytically. The omitted odd exponential
+        // terms beyond index n are bounded by 2 exp(-pi*(n+2))/(1-exp(-2pi)).
+        Real series = boost::math::zeta(Real(5)) * 31 / 32;
+        for (unsigned n = 1; n <= 61; n += 2) {
+            const Real x = exp(-pi * n * a / b);
+            series -= 2 * x / ((1 + x) * pow(Real(n), 5));
+        }
+        const Real j = a * b * b * b * (1 - 192 * b * series / (a * pow(pi, 5))) / 3;
+        const Real g = r.young / (2 * (1 + r.poisson)), area = a * b;
+        const Real iy = area * r.height * r.height / 12, iz = area * r.width * r.width / 12;
+        Section out{};
+        out.half_y = r.width / 2;
+        out.half_z = r.height / 2;
+        out.free_warping = true;
+        out.source = r.source;
+        out.line_mass = r.density * area;
+        out.inertia[0][0] = r.density * (iy + iz);
+        out.inertia[1][1] = r.density * iy;
+        out.inertia[2][2] = r.density * iz;
+        const Twist diagonal{r.young * area, g * r.shear_area_y, g * r.shear_area_z,
+                             g * j,          r.young * iy,       r.young * iz};
+        for (unsigned i = 0; i < 6; ++i)
+            out.stiffness[i][i] = diagonal[i];
+        validate(out);
+        return out;
+    });
+}
+numeric::Result<Real> arc_length(const Nodes& nodes) noexcept {
+    return guard([&] {
+        const auto s = screw(nodes, {}, {});
+        const Real result = sqrt(dot(s.linear, s.linear).v);
+        check(result);
+        if (result <= 0)
+            throw Failure(Code::GeometryInvalid, "beam.arc_length");
+        return result;
+    });
+}
 numeric::Result<Element> Element::prepare(const Nodes& ref, const Real& length,
                                           const Real& arc_scale, const Section& section) noexcept {
     return guard([&] {
@@ -435,6 +486,19 @@ numeric::Result<PointResponse> Element::point(const Nodes& nodes, const Real& s,
             throw Failure(Code::InvalidInput, "beam.location");
         strain(screw(nodes, {}, {}), length_, section_);
         return station(nodes, s / length_, {0, y, z}, velocity);
+    });
+}
+numeric::Result<PointResponse> Element::attachment(const Nodes& nodes, const Real& s,
+                                                   const Point& eta,
+                                                   const Increment& velocity) const noexcept {
+    return guard([&] {
+        check(s);
+        check(eta);
+        check(velocity);
+        if (s < 0 || s > length_)
+            throw Failure(Code::InvalidInput, "beam.attachment");
+        strain(screw(nodes, {}, {}), length_, section_);
+        return station(nodes, s / length_, eta, velocity);
     });
 }
 numeric::Result<Increment> PointResponse::pullback(const Point& force,
