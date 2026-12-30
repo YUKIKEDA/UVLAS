@@ -719,6 +719,77 @@ TEST_CASE("Case history rejects a different transport or insufficient budget bef
     controls.endpoint.plate.integration.bytes = 1;
     rejected(label, Code::ResourceExceeded);
 }
+TEST_CASE("Case history extracts Ritz candidates at a free operating point",
+          "[.][CS-02][J1-D04][J1-D05][N4-07]") {
+    auto cfg = run_limits();
+    cfg.wake_intervals = 2;
+    const auto initial = prescribed_limits(cfg);
+    j1::TransientControls controls{initial.transient, {1ULL << 26, 90, 100}, 1e-12, .25, 8, 10};
+    controls.endpoint.projection = initial.work;
+    controls.endpoint.projection->bytes = 24ULL << 30;
+    controls.endpoint.plate.integration.bytes = 24ULL << 30;
+    controls.endpoint.value.reduced = controls.endpoint.derivative.reduced =
+        Rational(controls.force_tolerance) * Rational(controls.linear_fraction) / 8;
+    const uvlas::coupled::transfer::Key key{3, 4, 1, 5, 6};
+    auto input = prescribed_case("solve-start-free-plus");
+    REQUIRE(input);
+    const auto count = input->equilibrium().plate().seed().values.size();
+    const auto material = 12 * count + 4;
+    const auto history = CaseHistory::prepare(std::move(*input), key, cfg, controls);
+    if (!history)
+        FAIL(history.error().operation.data()
+             << " code " << static_cast<int>(history.error().code));
+    auto& op = **history;
+    namespace num = uvlas::numeric;
+    const auto k = op.endpoint_key();
+    const auto n = op.order();
+    REQUIRE(n == 908);
+    std::vector<double> d(n, 1), seed(n);
+    seed[material + 21] = 0x1p-7;
+    d[material + 21] = .25;
+    d[material] = 2;
+    const auto width = Rational(1, boost::multiprecision::cpp_int(1) << 80);
+    const j1::HistoryScaling scales{d, 3, width, width, width, trace};
+    num::ArnoldiRequest request{
+        {k.model, k.trial, k.generation, 1, 2, 3, 4, 5}, 1, 8, 6, 1e-10, seed};
+    num::ActionQuota quota{64, 0};
+    const auto run = [&](const std::stop_token& stop = {}) {
+        return op.extract(scales, 1e-12, request, {n, 2, 8, 6, 1 << 20, 1 << 22}, quota, stop);
+    };
+    std::stop_source cancel;
+    cancel.request_stop();
+    const auto stopped = run(cancel.get_token());
+    REQUIRE_FALSE(stopped);
+    REQUIRE(stopped.error().cause.code == Code::Cancelled);
+    --request.stamp.trial;
+    const auto stale = run();
+    REQUIRE_FALSE(stale);
+    REQUIRE(stale.error().cause.code == Code::StaleGeneration);
+    ++request.stamp.trial;
+    auto invalid = scales;
+    invalid.diagonal = std::span{d}.first(n - 1);
+    const auto wrong = op.extract(invalid, 1e-12, request, {n, 2, 8, 6, 1 << 20, 1 << 22}, quota);
+    REQUIRE_FALSE(wrong);
+    REQUIRE(wrong.error().cause.code == Code::InvalidInput);
+    REQUIRE(quota.used == 0);
+    auto result = run();
+    CAPTURE(quota.used);
+    if (!result) {
+        const auto& e = result.error();
+        FAIL(e.cause.operation.data()
+             << " code " << static_cast<int>(e.cause.code) << " attempts " << e.diagnostics.attempts
+             << " convergence " << e.diagnostics.converged.value_or(999));
+    }
+    REQUIRE(result->stamp == request.stamp);
+    REQUIRE(result->diagnostics.actions == quota.used);
+    REQUIRE_FALSE(result->candidates.empty());
+    for (const auto& item : result->candidates) {
+        CAPTURE(item.value, item.added_conjugate,
+                result->diagnostics.backend_iterations.value_or(0));
+        REQUIRE(item.vector.size() == n);
+    }
+    REQUIRE(op.execution());
+}
 TEST_CASE("Case equilibrium drives the complete fixed-age history action",
           "[CS-02][J1-D04][J1-D05][UW-D04]") {
     auto cfg = run_limits();

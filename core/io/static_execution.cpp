@@ -270,6 +270,37 @@ CaseHistory::prepare(PrescribedInput&& raw, coupled::transfer::Key key,
         return result;
     });
 }
+std::expected<numeric::ArnoldiCandidates, numeric::ArnoldiFailure>
+CaseHistory::extract(const coupled::j1::HistoryScaling& scales, double projection_limit,
+                     const numeric::ArnoldiRequest& request, numeric::ArnoldiLimits limits,
+                     numeric::ActionQuota& quota, const std::stop_token& stop) noexcept {
+    const numeric::ArnoldiDiagnostics empty{request.nev, request.ncv, {}, {}, {}, 0, 0, 0, 0};
+    if (auto start = clock_.inspect(stop); !start)
+        return std::unexpected(numeric::ArnoldiFailure{start.error(), empty});
+    const auto& k = endpoint_.key;
+    const auto& stamp = request.stamp;
+    if (stamp.model != k.model || stamp.generation != k.generation || stamp.trial != k.trial)
+        return std::unexpected(
+            numeric::ArnoldiFailure{Failure(Code::StaleGeneration, "history.extract"), empty});
+    if (scales.diagonal.size() != order_ || !std::isfinite(projection_limit) ||
+        projection_limit < 0)
+        return std::unexpected(
+            numeric::ArnoldiFailure{Failure(Code::InvalidInput, "history.extract"), empty});
+    const coupled::j1::RitzHistory op({model_,
+                                       endpoint_,
+                                       {endpoint_.parent->wake()->material_epoch().value},
+                                       scales,
+                                       controls_,
+                                       stamp,
+                                       &clock_},
+                                      projection_limit);
+    auto result = numeric::largest_magnitude(op, request, limits, quota, stop);
+    if (result) {
+        if (auto end = clock_.inspect(stop); !end)
+            return std::unexpected(numeric::ArnoldiFailure{end.error(), result->diagnostics});
+    }
+    return result;
+}
 numeric::Result<coupled::j1::HistoryProduct>
 CaseHistory::apply(std::span<const numeric::WordPair> values, const Rational& conversion,
                    const std::stop_token& stop) noexcept {
