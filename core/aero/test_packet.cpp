@@ -355,15 +355,23 @@ TEST_CASE("P1 schedule expands the 13-column far sample and meters independent i
     const auto& s = kernel_schedule();
     constexpr std::uint64_t plus = 14, product = 40, quotient = 40, scale = 14;
     constexpr auto dot = 3 * product + 2 * plus;
-    constexpr auto root = 1 + 2 * 257 + 1 + 13;
-    constexpr auto r = 3 * (3 * scale + 3 * plus + 1);
+    constexpr auto root = 1 + 2 * 257 + 2 + 13;
+    constexpr auto r = 5 + 3 * 4;           // shared offset derivatives and three coordinates
+    constexpr auto square = 3 + 2 + 12 * 2; // one axis per nonzero derivative
     constexpr auto numerator = 4 * plus + 6 * product + 3 * plus;
-    constexpr auto kernel = 2 * product + root + 3 * quotient;
+    constexpr auto kernel = (1 + 13 * 2) + product + root + 1 + 3 * quotient;
     constexpr auto weight = 3 + 3;
     constexpr auto sample =
-        4 + r + 2 * dot + plus + numerator + kernel + weight + 9 * (scale + plus);
+        4 + r + square + dot + plus + numerator + kernel + weight + 9 * (scale + plus);
     CHECK(s.sample.steps == sample);
-    CHECK(s.sample.jet_slots == 66);
+    // r, square, d, dot with area, numerator, denominator, kernel and sums.
+    constexpr auto jets = 3 + 1 + 1 + 5 + 13 + 3 + 3 + 18;
+    CHECK(s.sample.jet_slots == jets);
+    // At the quotient: barycentric factors, d*d, square root (candidate
+    // tests use no interval slots), reciprocal and one live component.
+    constexpr auto scalars = 4 + (1 + 13 * 2) + (1 + 2 + 13) + 1 + quotient;
+    CHECK(s.sample.scalar_slots == scalars);
+    CHECK(s.gauss.scalar_slots <= s.analytic.scalar_slots);
     CHECK(s.gauss.steps > 208 * sample);
     // Thirteen independent seeds, core square, three point offsets,
     // two area offsets and three 2-product determinants.
