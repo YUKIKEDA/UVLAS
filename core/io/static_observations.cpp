@@ -100,27 +100,29 @@ class Observe {
         auto points = wing.mapping->topology().input().points;
         current(!points.empty() && points.front().map.value == d_.shell &&
                 points.front().map_version == expected.key.generation);
-        const auto flow = take(plate_.input().conditions(expected.key, expected.step));
-        // One prescribed wake row. Check its reference positions against
+        const auto flow =
+            take(plate_.input().conditions(expected.key, expected.step, expected.intervals));
+        // Check every prescribed row against
         // the declared step and transport, independent of trial deformation.
         const U n = static_cast<U>(d_.spanwise) + 1;
-        const U m = static_cast<U>(d_.chordwise) + 2;
+        const U m = static_cast<U>(d_.chordwise) + 1 + flow.intervals;
         current(points.size() / n == m && points.size() % n == 0);
         bound(expected.step);
-        for (U j = 0; j < n; ++j) {
-            step();
-            const auto& tail = points[(m - 1) * n + j];
-            current(tail.map.value == d_.shell && tail.map_version == expected.key.generation);
-            auto x = d_.frame.origin;
-            x[0] += d_.frame.length * (d_.graph.x0 + d_.graph.width * Q(j, n - 1));
-            for (Size k = 0; k < 3; ++k) {
-                x[k] += flow.transport[k] * flow.step;
-                const double hi = x[k].convert_to<double>();
-                current(std::isfinite(hi) && tail.reference[k].hi == hi);
-                const Q remainder = x[k] - Q(hi);
-                current(tail.reference[k].lo == remainder.convert_to<double>());
+        for (U age = 1; age <= flow.intervals; ++age)
+            for (U j = 0; j < n; ++j) {
+                step();
+                const auto& tail = points[(d_.chordwise + age) * n + j];
+                current(tail.map.value == d_.shell && tail.map_version == expected.key.generation);
+                auto x = d_.frame.origin;
+                x[0] += d_.frame.length * (d_.graph.x0 + d_.graph.width * Q(j, n - 1));
+                for (Size k = 0; k < 3; ++k) {
+                    x[k] += flow.transport[k] * flow.step * age;
+                    const double hi = x[k].convert_to<double>();
+                    current(std::isfinite(hi) && tail.reference[k].hi == hi);
+                    const Q remainder = x[k] - Q(hi);
+                    current(tail.reference[k].lo == remainder.convert_to<double>());
+                }
             }
-        }
         current(flow.chordwise == expected.chordwise && flow.spanwise == expected.spanwise &&
                 flow.transport == expected.transport && flow.density == expected.density &&
                 unpack(flow.core_radius) == unpack(expected.core_radius));

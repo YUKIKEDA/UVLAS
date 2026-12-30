@@ -98,7 +98,8 @@ io::StaticRunLimits run_limits() {
 } // namespace
 numeric::Result<std::string> run_static(const io::ReferenceInput& source,
                                         const std::filesystem::path& si, std::string_view seconds,
-                                        const std::stop_token& stop) noexcept try {
+                                        unsigned intervals, const std::stop_token& stop) noexcept
+    try {
     auto origin = source.check_origin(io::CaseUse::Run);
     if (!origin)
         return std::unexpected(origin.error());
@@ -111,16 +112,21 @@ numeric::Result<std::string> run_static(const io::ReferenceInput& source,
     if (*step <= 0)
         return std::unexpected(
             numeric::Failure(numeric::Code::InvalidInput, "run.wake_age_step_seconds"));
+    if (!intervals)
+        return std::unexpected(
+            numeric::Failure(numeric::Code::InvalidInput, "run.wake_age_intervals"));
     auto destination = static_destination(source);
     if (!destination)
         return std::unexpected(destination.error());
     auto model = io::prepare_static_files(source, si, files, stop);
     if (!model)
-        return publish_static(source, *destination, *step, nullptr, std::unexpected(model.error()),
-                              stop);
+        return publish_static(source, *destination, *step, intervals, nullptr,
+                              std::unexpected(model.error()), stop);
+    auto limits = run_limits();
+    limits.wake_intervals = intervals;
     auto result = io::run_static_plate(*model, {1, 1, model->plate().input().data().shell, 1, 1},
-                                       *step, run_limits(), stop);
-    return publish_static(source, *destination, *step, &model->numerics(), result, stop);
+                                       *step, limits, stop);
+    return publish_static(source, *destination, *step, intervals, &model->numerics(), result, stop);
 } catch (const std::bad_alloc&) {
     return std::unexpected(numeric::Failure(numeric::Code::ResourceExceeded, "run.alloc"));
 } catch (...) {
@@ -128,10 +134,10 @@ numeric::Result<std::string> run_static(const io::ReferenceInput& source,
 }
 numeric::Result<std::string> run_static(const std::filesystem::path& path,
                                         const std::filesystem::path& si, std::string_view seconds,
-                                        const std::stop_token& stop) noexcept {
+                                        unsigned intervals, const std::stop_token& stop) noexcept {
     auto source = load_case(path, stop);
     if (!source)
         return std::unexpected(source.error());
-    return run_static(source->input(), si, seconds, stop);
+    return run_static(source->input(), si, seconds, intervals, stop);
 }
 } // namespace uvlas::app

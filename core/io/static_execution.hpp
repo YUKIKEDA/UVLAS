@@ -11,6 +11,7 @@ struct StaticRunLimits {
     coupled::j1::NewtonLimits solver;
     ObservationLimits observations;
     std::optional<std::uint64_t> host_nanoseconds;
+    unsigned wake_intervals{1};
 };
 struct StaticRun {
     Rational age_step;
