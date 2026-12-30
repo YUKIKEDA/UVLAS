@@ -364,6 +364,9 @@ add_dependencies(endpoint_history uvlas_cli)
 add_test(NAME endpoint_process COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/coupled/endpoint_process.py" $<TARGET_FILE:endpoint_history>
     $<TARGET_FILE:uvlas_cli> "${schema_inputs}/coupled_transient.json")
+add_test(NAME material_endpoint_process COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/coupled/endpoint_process.py" $<TARGET_FILE:endpoint_history>
+    $<TARGET_FILE:uvlas_cli> "${schema_inputs}/coupled_transient.json" material)
 add_test(NAME catalog_cli COMMAND "${Python3_EXECUTABLE}" -I -B
     "${CMAKE_CURRENT_SOURCE_DIR}/app/test_catalog.py" $<TARGET_FILE:uvlas_cli> "${schema_inputs}")
 if(UVLAS_OPERATOR_PYTHON)
