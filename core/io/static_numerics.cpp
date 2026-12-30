@@ -106,15 +106,18 @@ struct Parameters {
         StaticScales result{triple(required(sets[0])),
                             triple(required(sets[1])),
                             {},
-                            scalar(required(sets[2])),
-                            scalar(required(sets[3])),
-                            scalar(required(sets[4])),
-                            triple(required(sets[5])),
-                            triple(required(sets[6])),
+                            {},
                             triple(field(position, "values")),
                             triple(field(c, "reaction_force")),
                             triple(field(c, "reaction_moment")),
                             value(field(c, "multiplier_work_scale"), true)};
+        if (plate.chordwise && plate.spanwise)
+            result.aero = StaticAeroScales{scalar(required(sets[2])), scalar(required(sets[3])),
+                                           scalar(required(sets[4])), triple(required(sets[5])),
+                                           triple(required(sets[6]))};
+        else
+            for (Size i = 2; i <= 6; ++i)
+                check(!sets[i]);
         if (sets[8])
             result.structural_velocity = triple(required(sets[8]));
         return result;

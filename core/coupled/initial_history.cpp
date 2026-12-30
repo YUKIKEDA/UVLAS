@@ -356,6 +356,14 @@ save_history(const TransientModel& model, const InitialForcing& forcing, const S
                         state.detached.size() == check.detached.size() &&
                         state.rates.size() == check.rates.size(),
                     Code::InvalidInput);
+            auto same_resultant = [](const auto& a, const auto& b) {
+                for (unsigned k = 0; k < 3; ++k)
+                    require(same(a[k].center, b[k].center) && a[k].radius == b[k].radius &&
+                                a[k].exponent == b[k].exponent,
+                            Code::InvalidInput);
+            };
+            same_resultant(state.circulatory_force, check.circulatory_force);
+            same_resultant(state.circulatory_moment, check.circulatory_moment);
             for (Size i = 0; i < state.rates.size(); ++i) {
                 work.charge();
                 require(state.rates[i].face == check.rates[i].face &&

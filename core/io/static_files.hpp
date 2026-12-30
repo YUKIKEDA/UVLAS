@@ -1,6 +1,7 @@
 #pragma once
 #include "io/references.hpp"
 #include "io/static_input.hpp"
+#include "io/traction_plate.hpp"
 
 namespace uvlas::io {
 struct StaticFileLimits {
@@ -21,4 +22,17 @@ prepare_static_files(const std::filesystem::path& case_path, const std::filesyst
 [[nodiscard]] numeric::Result<StaticInput>
 prepare_static_files(const ReferenceInput& source, const std::filesystem::path& si_path,
                      const StaticFileLimits&, const std::stop_token& stop = {}) noexcept;
+[[nodiscard]] numeric::Result<PrescribedInput>
+prepare_prescribed_files(const ReferenceInput&, const std::filesystem::path&,
+                         const StaticFileLimits&, const std::stop_token& stop = {}) noexcept;
+struct TractionInput {
+    TractionPlate plate;
+    StaticNumerics numerics;
+    std::chrono::steady_clock::time_point validated_at;
+};
+// Only a checked snapshot can supply the sidecars, external geometry and
+// observation references. Resolve no paths from the Case a second time.
+[[nodiscard]] numeric::Result<TractionInput>
+prepare_traction_files(const CheckedCase&, const std::filesystem::path& si_path,
+                       const StaticFileLimits&, const std::stop_token& stop = {}) noexcept;
 } // namespace uvlas::io

@@ -1,9 +1,13 @@
 #include "io/static_observations.hpp"
 
+#include "coupled/advance_j1.hpp"
+#include "coupled/material_start.hpp"
 #include "io/external_detail.hpp"
+#include "io/static_input.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace uvlas::io {
 namespace {
@@ -42,10 +46,23 @@ void add(Value& value, const Q& weight, const Value& term) {
     value.center += weight * term.center;
     value.radius += abs(weight) * term.radius;
 }
+namespace j1 = coupled::j1;
+struct Fields {
+    coupled::transfer::Key key;
+    structure::PgChartInput free;
+    std::span<const PgTriple> position, residual, applied_width;
+    const aero::detail::EnclosedVector& force;
+    const aero::detail::EnclosedVector& moment;
+    aero::Position origin;
+    const aero::detail::WingSolution* steady{};
+    const j1::TransientParent* parent{};
+    Q internal_width{};
+};
 class Observe {
     const PreparedStaticPlate& plate_;
     const PlateFields& d_;
-    StaticSolutionView state_;
+    Fields state_;
+    std::array<Value, 3> force_{}, moment_{};
     ObservationLimits cap_;
     const std::stop_token& stop_;
     void step() {
@@ -77,6 +94,43 @@ class Observe {
     PgTriple triple(NodeView list) {
         return {exact(at(list, 0)), exact(at(list, 1)), exact(at(list, 2))};
     }
+    // At the material right limit the new sheet has zero area. Add
+    // rho * GammaDot times each oriented bound triangle at its centroid.
+    // The wake strengths do not contribute any such pressure loads.
+    void pressure(double density) {
+        const auto& top = state_.parent->wake()->geometry()->topology();
+        const auto points = top.input().points;
+        const auto rates = state_.parent->initial();
+        current(rates.size() == static_cast<U>(d_.chordwise) * d_.spanwise);
+        for (const auto& f : top.facets()) {
+            step();
+            if (!std::holds_alternative<aero::Bound>(f.role))
+                continue;
+            current(f.face.value < rates.size() && rates[f.face.value].face == f.face);
+            std::array<PgTriple, 3> x;
+            PgTriple arm{}, load{};
+            for (unsigned i = 0; i < 3; ++i) {
+                const auto j = f.vertices[i].value;
+                current(j < points.size() && points[j].id == f.vertices[i]);
+                for (unsigned k = 0; k < 3; ++k)
+                    x[i][k] = unpack(points[j].current[k]);
+            }
+            const Q scale = Q(density) * unpack(rates[f.face.value].rate) / 2;
+            for (unsigned k = 0; k < 3; ++k) {
+                const auto a = (k + 1) % 3, b = (k + 2) % 3;
+                arm[k] = (x[0][k] + x[1][k] + x[2][k]) / 3 - unpack(state_.origin[k]);
+                load[k] = scale * ((x[1][a] - x[0][a]) * (x[2][b] - x[0][b]) -
+                                   (x[1][b] - x[0][b]) * (x[2][a] - x[0][a]));
+                force_[k].center += load[k];
+                bound(force_[k].center);
+            }
+            for (unsigned k = 0; k < 3; ++k) {
+                const auto a = (k + 1) % 3, b = (k + 2) % 3;
+                moment_[k].center += arm[a] * load[b] - arm[b] * load[a];
+                bound(moment_[k].center);
+            }
+        }
+    }
     void verify(const coupled::j1::Conditions& expected) {
         current(expected.key == state_.key && state_.key.patch == d_.shell);
         auto trial = plate_.trial();
@@ -94,33 +148,46 @@ class Observe {
                 check(state_.applied_width[i][k] >= 0);
             }
         }
-        auto& wing = state_.wing;
+        for (unsigned k = 0; k < 3; ++k) {
+            force_[k] = decode(state_.force[k]);
+            moment_[k] = decode(state_.moment[k]);
+        }
+        if (state_.parent) {
+            bound(state_.internal_width);
+            check(state_.internal_width >= 0);
+            if (!state_.parent->wake()->epoch().value)
+                pressure(expected.density);
+            return;
+        }
+        const auto& wing = *state_.steady;
         current(wing.mapping && wing.geometry &&
                 wing.rows.size() == static_cast<U>(d_.chordwise) * d_.spanwise);
         auto points = wing.mapping->topology().input().points;
         current(!points.empty() && points.front().map.value == d_.shell &&
                 points.front().map_version == expected.key.generation);
-        const auto flow = take(plate_.input().conditions(expected.key, expected.step));
-        // One prescribed wake row. Check its reference positions against
+        const auto flow =
+            take(plate_.input().conditions(expected.key, expected.step, expected.intervals));
+        // Check every prescribed row against
         // the declared step and transport, independent of trial deformation.
         const U n = static_cast<U>(d_.spanwise) + 1;
-        const U m = static_cast<U>(d_.chordwise) + 2;
+        const U m = static_cast<U>(d_.chordwise) + 1 + flow.intervals;
         current(points.size() / n == m && points.size() % n == 0);
         bound(expected.step);
-        for (U j = 0; j < n; ++j) {
-            step();
-            const auto& tail = points[(m - 1) * n + j];
-            current(tail.map.value == d_.shell && tail.map_version == expected.key.generation);
-            auto x = d_.frame.origin;
-            x[0] += d_.frame.length * (d_.graph.x0 + d_.graph.width * Q(j, n - 1));
-            for (Size k = 0; k < 3; ++k) {
-                x[k] += flow.transport[k] * flow.step;
-                const double hi = x[k].convert_to<double>();
-                current(std::isfinite(hi) && tail.reference[k].hi == hi);
-                const Q remainder = x[k] - Q(hi);
-                current(tail.reference[k].lo == remainder.convert_to<double>());
+        for (U age = 1; age <= flow.intervals; ++age)
+            for (U j = 0; j < n; ++j) {
+                step();
+                const auto& tail = points[(d_.chordwise + age) * n + j];
+                current(tail.map.value == d_.shell && tail.map_version == expected.key.generation);
+                auto x = d_.frame.origin;
+                x[0] += d_.frame.length * (d_.graph.x0 + d_.graph.width * Q(j, n - 1));
+                for (Size k = 0; k < 3; ++k) {
+                    x[k] += flow.transport[k] * flow.step * age;
+                    const double hi = x[k].convert_to<double>();
+                    current(std::isfinite(hi) && tail.reference[k].hi == hi);
+                    const Q remainder = x[k] - Q(hi);
+                    current(tail.reference[k].lo == remainder.convert_to<double>());
+                }
             }
-        }
         current(flow.chordwise == expected.chordwise && flow.spanwise == expected.spanwise &&
                 flow.transport == expected.transport && flow.density == expected.density &&
                 unpack(flow.core_radius) == unpack(expected.core_radius));
@@ -217,8 +284,13 @@ class Observe {
                 step();
                 const auto v = motion(i);
                 for (Size k = 0; k < 3; ++k) {
-                    add(out, v[k] - lift[i][k],
-                        {state_.residual[i][k], state_.applied_width[i][k]});
+                    // The recovered physical support is already -C^T lambda_bal.
+                    // Its centre needs no second projection. At fixed
+                    // acceleration, propagate load widths through the dual.
+                    const Q projected = v[k] - lift[i][k];
+                    out.center += (state_.parent ? v[k] : projected) * state_.residual[i][k];
+                    out.radius +=
+                        abs(projected) * (state_.applied_width[i][k] + state_.internal_width);
                     bound(out.center);
                     bound(out.radius);
                 }
@@ -233,7 +305,6 @@ class Observe {
         packet.quantity = kind == "moment"  ? Kind::Moment
                           : kind == "force" ? Kind::Force
                                             : Kind::ForceCoefficient;
-        auto& wing = state_.wing;
         const Q scale =
             d_.reference_density * d_.reference_speed * d_.reference_speed * d_.area / 2;
         if (packet.quantity == Kind::ForceCoefficient && scale == 0) {
@@ -245,11 +316,11 @@ class Observe {
             auto& out = packet.components[i];
             if (packet.quantity == Kind::Moment) {
                 const auto a = (i + 1) % 3, b = (i + 2) % 3;
-                out = decode(wing.moment[i]);
-                add(out, unpack(wing.origin[a]) - packet.location[a], decode(wing.force[b]));
-                add(out, packet.location[b] - unpack(wing.origin[b]), decode(wing.force[a]));
+                out = moment_[i];
+                add(out, unpack(state_.origin[a]) - packet.location[a], force_[b]);
+                add(out, packet.location[b] - unpack(state_.origin[b]), force_[a]);
             } else {
-                out = decode(wing.force[i]);
+                out = force_[i];
                 if (packet.quantity == Kind::ForceCoefficient) {
                     out.center /= scale;
                     out.radius /= scale;
@@ -268,6 +339,9 @@ class Observe {
         auto window = field(comparison, "window");
         packet.time = exact(at(window, 0));
         check(packet.time == exact(at(window, 1)));
+        // The comparison instant is not the recorder's sample clock.
+        if (state_.parent)
+            packet.time = state_.parent->current().time;
         auto side = tag(comparison, "side");
         packet.side = side == "left"    ? ObservationSide::Left
                       : side == "right" ? ObservationSide::Right
@@ -290,7 +364,7 @@ class Observe {
     }
 
 public:
-    Observe(const PreparedStaticPlate& plate, StaticSolutionView state, ObservationLimits cap,
+    Observe(const PreparedStaticPlate& plate, Fields state, ObservationLimits cap,
             const std::stop_token& stop)
         : plate_(plate), d_(plate.input().data()), state_(state), cap_(cap), stop_(stop) {}
     StaticObservations run(const FieldCatalog& catalog, const coupled::j1::Conditions& expected) {
@@ -328,12 +402,9 @@ public:
         return result;
     }
 };
-} // namespace
-numeric::Result<StaticObservations>
-observe_static_plate(const FieldCatalog& catalog, const PreparedStaticPlate& plate,
-                     const coupled::j1::Conditions& expected, StaticSolutionView state,
-                     const ObservationLimits& cap, const std::stop_token& stop) noexcept try {
-    return Observe(plate, state, cap, stop).run(catalog, expected);
+template <class F>
+numeric::Result<StaticObservations> observe(F operation) noexcept try {
+    return operation();
 } catch (const numeric::Failure& failure) {
     return std::unexpected(failure);
 } catch (numeric::Code code) {
@@ -342,5 +413,109 @@ observe_static_plate(const FieldCatalog& catalog, const PreparedStaticPlate& pla
     return std::unexpected(numeric::Failure{numeric::Code::ResourceExceeded, "plate.observe"});
 } catch (...) {
     return std::unexpected(numeric::Failure{numeric::Code::InvalidInput, "plate.observe"});
+}
+StaticObservations transient(const PrescribedInput& source, Fields fields,
+                             const aero::Position& wind, double density,
+                             const ObservationLimits& cap, const std::stop_token& stop) {
+    if (stop.stop_requested())
+        throw Code::Cancelled;
+    const auto& plate = source.equilibrium().plate();
+    const auto& parent = *fields.parent;
+    const auto& wake = *parent.wake();
+    const auto& policy = wake.prescribed_sheet();
+    current(policy && policy->intervals <= std::numeric_limits<unsigned>::max());
+    const auto& dt = source.interval().step;
+    const auto expected =
+        take(plate.input().conditions(fields.key, dt, static_cast<unsigned>(policy->intervals)));
+    current(density == expected.density);
+    for (unsigned k = 0; k < 3; ++k) {
+        current(unpack(wind[k]) == unpack(expected.wind[k]));
+        const auto& x = expected.transport[k];
+        const auto hi = x.convert_to<double>();
+        current(std::isfinite(hi) && hi == policy->velocity[k].hi &&
+                (x - Q(hi)).convert_to<double>() == policy->velocity[k].lo);
+    }
+    const auto& grid = parent.grid();
+    current(grid.key == fields.key && grid.chordwise == expected.chordwise &&
+            grid.spanwise == expected.spanwise &&
+            parent.current().time == dt * wake.epoch().value &&
+            parent.current().time <= source.interval().end);
+    auto model = wake.model();
+    model.radius = expected.core_radius;
+    model.id = {fields.key.model};
+    current(parent.matches_model(
+        {{plate.trial(), plate.input().data().density, dt}, grid, model, expected.density}));
+    return Observe(plate, fields, cap, stop).run(source.equilibrium().catalog(), expected);
+}
+} // namespace
+numeric::Result<StaticObservations>
+observe_static_plate(const FieldCatalog& catalog, const PreparedStaticPlate& plate,
+                     const coupled::j1::Conditions& expected, StaticSolutionView s,
+                     const ObservationLimits& cap, const std::stop_token& stop) noexcept {
+    return observe([&] {
+        const Fields fields{s.key,        s.free,        s.position,    s.residual, s.applied_width,
+                            s.wing.force, s.wing.moment, s.wing.origin, &s.wing};
+        return Observe(plate, fields, cap, stop).run(catalog, expected);
+    });
+}
+numeric::Result<StaticObservations> observe_prescribed_plate(const PrescribedInput& source,
+                                                             const j1::MaterialStart& s,
+                                                             const ObservationLimits& cap,
+                                                             const std::stop_token& stop) noexcept {
+    return observe([&] {
+        current(s.parent && !s.parent->wake()->epoch().value &&
+                s.inherited.conditions.key == s.parent->grid().key);
+        const auto& h = s.parent->current();
+        current(s.plate.initial.id == h.id && s.plate.initial.position == h.position &&
+                s.plate.position == s.inherited.state.position);
+        return transient(source,
+                         {s.parent->grid().key,
+                          {h.id, h.position},
+                          s.plate.position,
+                          s.plate.balance.support,
+                          s.circulatory_radius,
+                          s.circulatory_force,
+                          s.circulatory_moment,
+                          s.inherited.conditions.origin,
+                          nullptr,
+                          s.parent.get()},
+                         s.inherited.conditions.wind, s.inherited.conditions.density, cap, stop);
+    });
+}
+numeric::Result<StaticObservations> observe_prescribed_plate(const PrescribedInput& source,
+                                                             const j1::AcceptedStep& s,
+                                                             const ObservationLimits& cap,
+                                                             const std::stop_token& stop) noexcept {
+    return observe_prescribed_plate(source, s.step.endpoint, s.recovered, cap, stop);
+}
+numeric::Result<StaticObservations> observe_prescribed_plate(const PrescribedInput& source,
+                                                             const j1::TransientAction& a,
+                                                             const j1::RecoveredEndpoint& r,
+                                                             const ObservationLimits& cap,
+                                                             const std::stop_token& stop) noexcept {
+    return observe([&] {
+        const auto& f = a.flow.value;
+        current(a.parent && a.candidate && a.candidate == r.candidate &&
+                a.candidate->wake() == f.candidate && a.parent->wake() == f.parent &&
+                f.candidate->epoch().value > 0 && a.aerodynamic.key == a.candidate->grid().key);
+        const auto& h = a.candidate->current();
+        const auto& s = a.structure.value;
+        current(s.endpoint.id == h.id && s.endpoint.position == h.position &&
+                s.endpoint.time == h.time && r.internal_width == a.structure.internal_width &&
+                r.force_width == a.aerodynamic.value.width);
+        return transient(source,
+                         {a.candidate->grid().key,
+                          {h.id, h.position},
+                          s.position,
+                          r.support,
+                          r.force_width,
+                          f.force,
+                          f.moment,
+                          f.origin,
+                          nullptr,
+                          a.candidate.get(),
+                          r.internal_width},
+                         f.wind, f.density, cap, stop);
+    });
 }
 } // namespace uvlas::io

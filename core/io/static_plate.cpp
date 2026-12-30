@@ -357,20 +357,38 @@ class Reader {
         certify(node, x, Rational(hi) + Rational(lo));
         return {hi, lo};
     }
-    void flow(NodeView root) {
+    void flow(NodeView root, InitialInterval* transient) {
         auto analysis = field(root, "analysis");
-        expect(analysis, "static");
+        expect(analysis, transient ? "transient" : "static");
         supported(tag(analysis, "physics") == "coupled" && !root.find("restart"));
-        check(!root.find("initial"));
+        if (!transient)
+            check(!root.find("initial"));
         empty(analysis, "loads");
         auto branch = field(analysis, "branch");
         out_.branch = identifier(branch, "id");
         expect(field(branch, "seed"), "reference");
         expect(field(branch, "continuation"), "fixed");
-        auto speed = field(analysis, "speed");
-        expect(speed, "value");
-        out_.speed = value(speed, "value");
-        check(out_.speed >= 0);
+        if (transient) {
+            const auto initial = field(root, "initial");
+            expect(initial, "equilibrium");
+            link(initial, "branch", out_.branch);
+            const auto kind = tag(field(initial, "perturbation"));
+            supported(kind == "physical" || kind == "none");
+            transient->physical = kind == "physical";
+            const auto interval = only(analysis, "intervals");
+            supported(tag(interval, "restart") == "initial" && value(interval, "start") == 0);
+            transient->end = value(interval, "end");
+            transient->step = value(interval, "step");
+            check(transient->step > 0 && transient->end > 0);
+            const Rational steps = transient->end / transient->step;
+            check(denominator(steps) == 1);
+            transient->maximum_steps = index(field(field(root, "resources"), "maximum_steps"));
+        } else {
+            auto speed = field(analysis, "speed");
+            expect(speed, "value");
+            out_.speed = value(speed, "value");
+            check(out_.speed >= 0);
+        }
         auto wake = field(analysis, "wake");
         expect(wake, "active");
         expect(field(wake, "retention"), "all");
@@ -385,7 +403,8 @@ class Reader {
             throw Code::PrecisionUnresolved;
         auto capacity = field(field(root, "numerics"), "wake_rows");
         expect(capacity, "limited");
-        check(index(field(capacity, "maximum_rows")) > 0);
+        out_.wake_capacity = index(field(capacity, "maximum_rows"));
+        check(out_.wake_capacity > 0);
         auto flow = field(root, "flow");
         expect(flow, "known");
         empty(flow, "events");
@@ -494,13 +513,13 @@ public:
         return {take(prepare_static_plate(std::move(result_), basis, stop_)), std::move(world),
                 std::move(local), id, boundary};
     }
-    StaticPlate run(const InputDocument& request) {
+    StaticPlate run(const InputDocument& request, InitialInterval* transient) {
         convert(request);
         auto root = schema_detail::ExternalAccess::root(catalog_);
         auto model = field(root, "model");
         solid(model);
         surface(only(model, "aero_surfaces"));
-        flow(root);
+        flow(root, transient);
         step();
         return std::move(result_);
     }
@@ -529,8 +548,12 @@ prepare_traction_plate(const CheckedCase& source, const InputDocument& request,
 numeric::Result<StaticPlate>
 read_static_plate(const FieldCatalog& catalog, const InputDocument& request,
                   StaticPlateLimits limits, DocumentBudget& budget, std::stop_token stop,
-                  std::optional<StaticPlateIssue>& issue) noexcept try {
-    auto value = plate_detail::Reader(catalog, limits, budget, stop, issue.emplace()).run(request);
+                  std::optional<StaticPlateIssue>& issue, InitialInterval* transient) noexcept try {
+    InitialInterval interval{};
+    auto value = plate_detail::Reader(catalog, limits, budget, stop, issue.emplace())
+                     .run(request, transient ? &interval : nullptr);
+    if (transient)
+        *transient = std::move(interval);
     issue.reset();
     return value;
 } catch (const numeric::Failure& f) {
@@ -542,18 +565,23 @@ read_static_plate(const FieldCatalog& catalog, const InputDocument& request,
 } catch (...) {
     return std::unexpected(numeric::Failure(numeric::Code::InvalidInput, "plate.input"));
 }
-numeric::Result<coupled::j1::Conditions>
-StaticPlate::conditions(coupled::transfer::Key key, const Rational& age_step) const noexcept try {
+numeric::Result<coupled::j1::Conditions> StaticPlate::conditions(coupled::transfer::Key key,
+                                                                 const Rational& age_step,
+                                                                 unsigned intervals) const noexcept
+    try {
     if (fields_.quantities.empty() || key.patch != fields_.shell)
         return std::unexpected(
             numeric::Failure(numeric::Code::StaleGeneration, "plate.conditions"));
     if (!fields_.chordwise || !fields_.spanwise)
         return std::unexpected(numeric::Failure(numeric::Code::Unsupported, "plate.flow"));
-    if (age_step <= 0)
+    if (!intervals || age_step <= 0)
         return std::unexpected(numeric::Failure(numeric::Code::InvalidInput, "plate.step"));
+    if (intervals > fields_.wake_capacity)
+        return std::unexpected(
+            numeric::Failure(numeric::Code::ResourceExceeded, "plate.wake_rows"));
     return coupled::j1::Conditions{
         key,   fields_.chordwise, fields_.spanwise, age_step, fields_.transport, wind_, origin_,
-        core_, density_};
+        core_, density_,          intervals};
 } catch (...) {
     return std::unexpected(numeric::Failure(numeric::Code::ResourceExceeded, "plate.conditions"));
 }

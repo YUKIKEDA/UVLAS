@@ -83,7 +83,11 @@ def dimensions(case):
     add("/analysis/wake/core_radius", L)
     if case["analysis"]["wake"]["convection"]["kind"] == "prescribed":
         add("/analysis/wake/convection/velocity/value", V, 3)
-    add("/analysis/speed/value", V)
+    if case["analysis"]["kind"] == "transient":
+        for field in ("start", "end", "step"):
+            add(f"/analysis/intervals/0/{field}", T)
+    else:
+        add("/analysis/speed/value", V)
     for i, obs in enumerate(case["observations"]):
         path = f"/observations/{i}"
         if obs["kind"] == "point":
@@ -127,13 +131,21 @@ def dimensions(case):
     add(constraint + "/reaction_force", F, 3)
     add(constraint + "/reaction_moment", M, 3)
     add("/resources/maximum_wall_seconds", T)
+    if case.get("initial", {}).get("perturbation", {}).get("kind") == "physical":
+        root = "/initial/perturbation"
+        for field, dim in (("displacement", L), ("velocity", V)):
+            add(f"{root}/shells/0/{field}/r/terms/0/value", dim, 3)
+        for field, dim in (("displacements", L), ("velocities", V)):
+            add(f"{root}/{field}/0/point/coordinates", D, 3)
+            add(f"{root}/{field}/0/value", dim, 3)
+            add(f"{root}/{field}/0/tolerance", dim, 3)
     return rows
 
 
 def make(output, label):
     source = Path(__file__).resolve().parents[2] / "docs/specs/foundation/case-schema-examples.json"
     case = json.loads(source.read_bytes())["schema_examples"]["coupled_transient"]
-    case.pop("initial")
+    initial = case.pop("initial")
     model = case["model"]
     pg = model["geometry"][0]
     leading, trailing, root, tip = pg["boundaries"]
@@ -186,8 +198,8 @@ def make(output, label):
             independent_surface_degree=37,
             independent_thickness_points=10,
         )
-        if label != "solve-zero":
-            sign = 1 if label == "solve-plus" else -1
+        if label not in ("solve-zero", "solve-start-zero", "solve-start-steps", "solve-start-rows"):
+            sign = 1 if label in ("solve-plus", "solve-start") else -1
             flow["uniform"]["value"] = [0, -7.99878156125113, sign * 0.1396192514982681]
     if label.startswith("observe"):
         flow["uniform"]["value"] = [0, -7.99878156125113, 0.1396192514982681]
@@ -283,6 +295,28 @@ def make(output, label):
         flow["events"] = [0]
     if label == "density":
         flow["density"] = 1.225
+    if label.startswith("solve-start"):
+        case["initial"] = initial
+        analysis.pop("speed")
+        analysis.update(
+            kind="transient", intervals=[{"start": 0, "end": 1, "step": 0.25, "restart": "initial"}]
+        )
+        if label == "solve-start-steps":
+            case["resources"]["maximum_steps"] = 3
+        if label == "solve-start-rows":
+            case["numerics"]["wake_rows"]["maximum_rows"] = 5
+        if label == "solve-start-zero":
+            case["resources"]["maximum_steps"] = 4
+            case["numerics"]["wake_rows"]["maximum_rows"] = 6
+        if label == "solve-start-physical":
+            data = source.with_name("case-initial-physical-state-examples.json")
+            case["initial"] = json.loads(data.read_bytes())["root_cases"][
+                "coupled_transient_nonzero"
+            ]["initial"]
+        if label == "solve-start-partial":
+            analysis["intervals"][0]["end"] = 0.9
+        if label == "solve-start-branch":
+            initial["branch"] = "2"
     raw = json.dumps(case, separators=(",", ":")).encode()
     rows = dimensions(case)
     if label == "core-tolerance":
@@ -307,6 +341,13 @@ for name in [
     "millimetres",
     "shifted",
     "solve-zero",
+    "solve-start",
+    "solve-start-zero",
+    "solve-start-steps",
+    "solve-start-rows",
+    "solve-start-physical",
+    "solve-start-partial",
+    "solve-start-branch",
     "solve-plus",
     "solve-minus",
     "observe",

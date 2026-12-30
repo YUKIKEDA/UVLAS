@@ -29,7 +29,7 @@ apply_static_policy(const StaticNumerics& policy, coupled::j1::NewtonLimits limi
         limits.minimum_step < 0 || limits.minimum_step > 1)
         throw Code::InvalidInput;
     const auto& s = policy.scales;
-    if (s.aero_residual <= 0)
+    if (!s.aero || s.aero->aero_residual <= 0)
         throw Code::InvalidInput;
     for (unsigned k = 0; k < 3; ++k)
         if (s.force_balance[k] <= 0 || s.shell_position[k] <= 0)
@@ -47,12 +47,12 @@ apply_static_policy(const StaticNumerics& policy, coupled::j1::NewtonLimits limi
     // are therefore admissible. Assembly projection is enclosed separately.
     limits.criteria =
         coupled::j1::NewtonCriteria{s.force_balance, s.shell_position,  policy.absolute,
-                                    policy.relative, policy.correction, s.aero_residual};
+                                    policy.relative, policy.correction, s.aero->aero_residual};
     auto& aero = limits.tangent.value.wing.velocity_scale;
     if (!std::isfinite(aero) || aero <= 0)
         throw Code::InvalidInput;
-    if (s.aero_residual < Rational(aero))
-        aero = lower(s.aero_residual);
+    if (s.aero->aero_residual < Rational(aero))
+        aero = lower(s.aero->aero_residual);
     return limits;
 } catch (Code code) {
     return std::unexpected(numeric::Failure(code, "j1.policy"));
