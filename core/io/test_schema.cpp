@@ -1,4 +1,6 @@
+#include "io/flutter_search.hpp"
 #include "io/schema.hpp"
+#include "io/si_catalog.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -116,6 +118,89 @@ TEST_CASE("Normative examples including nonzero physical initialization", "[CS-0
             REQUIRE(found == 3);
         }
     }
+}
+TEST_CASE("Flutter search retains SI intervals, association policy and physical coverage",
+          "[CS-02][IO4-01][J1-D07][J1-D08]") {
+    auto source = file("coupled_flutter.json");
+    auto replace = [&](Text before, Text after) {
+        const auto pos = source.find(before);
+        REQUIRE(pos != std::string::npos);
+        source.replace(pos, before.size(), after);
+    };
+    replace(R"("length":"m")", R"("length":"cm")");
+    replace(R"("time":"s")", R"("time":"ms")");
+    replace(R"("angle":"rad")", R"("angle":"deg")");
+    replace(
+        R"("lower":0,"upper":1)",
+        R"("lower":3,"upper":5},{"lower":0,"upper":1},{"lower":4,"upper":6},{"lower":9,"upper":9.000000000000000001)");
+    replace(R"("mac_minimum":0)", R"("mac_minimum":1)");
+    auto parse = [&](std::stop_token stop = {}, std::uint64_t actions = 10000) {
+        const auto catalog = scan(source);
+        auto request = si_catalog(catalog, {10000, 2048, 1000000, 1000000});
+        REQUIRE(request);
+        const auto schema = request->find("si-catalog");
+        REQUIRE(schema != Text::npos);
+        request->replace(schema, 10, "si-requirements");
+        Text conditions = R"(,"si_scale":"1","absolute":"1e-24","relative":"1e-24")";
+        std::size_t i = 0;
+        for (std::size_t row = 0; row < catalog.quantities().size(); ++row) {
+            i = request->find("]}", i);
+            if (i == Text::npos)
+                FAIL("missing SI catalog row");
+            request->insert(i + 1, conditions);
+            i += conditions.size() + 2;
+        }
+        DocumentBudget budget{500000000};
+        return read_flutter_search(
+            catalog, read(*request, Envelope::SiRequirements),
+            {{tokens, 10000, 2048, 1000000, 100000000, 10000000, 10000000, 512},
+             {tokens, {16384, 100000}, 100000},
+             actions},
+            budget, stop);
+    };
+    std::stop_source stop;
+    stop.request_stop();
+    const auto cancelled = parse(stop.get_token());
+    REQUIRE_FALSE(cancelled);
+    REQUIRE(cancelled.error().code == Code::Cancelled);
+    const auto short_budget = parse({}, 1);
+    REQUIRE_FALSE(short_budget);
+    REQUIRE(short_budget.error().code == Code::ResourceExceeded);
+    const auto policy = parse();
+    if (!policy)
+        FAIL(policy.error().operation.data() << " code " << static_cast<int>(policy.error().code));
+    REQUIRE(policy->step == Rational(1, 1000));
+    REQUIRE(policy->intervals.size() == 4);
+    REQUIRE(policy->intervals[0].lower == 30);
+    REQUIRE(policy->intervals[0].upper == 50);
+    REQUIRE(policy->intervals[1].lower == 0);
+    REQUIRE(policy->intervals[1].upper == 10);
+    REQUIRE(policy->intervals[2].lower == 40);
+    REQUIRE(policy->intervals[2].upper == 60);
+    REQUIRE(policy->intervals[3].lower == 90);
+    REQUIRE(policy->intervals[3].upper - policy->intervals[3].lower ==
+            Rational(1, 100000000000000000LL));
+    REQUIRE(policy->speed_absolute == 10);
+    REQUIRE(policy->speed_relative == 0);
+    REQUIRE(policy->growth_budget == 1000);
+    REQUIRE(policy->mac_minimum == 1);
+    REQUIRE(policy->subspace_angle_maximum.original.pi_power() == 1);
+    REQUIRE(policy->eigenvalue_absolute == 1000);
+    REQUIRE(policy->eigenvalue_relative == 0);
+    REQUIRE(policy->maximum_points == 1);
+    REQUIRE(policy->maximum_retries == 0);
+    REQUIRE(policy->branches.size() == 1);
+    const auto& branch = policy->branches.front();
+    REQUIRE(branch.id == 1);
+    REQUIRE(branch.sweep);
+    REQUIRE(branch.sweep->minimum == 10);
+    REQUIRE(branch.sweep->initial == 10);
+    REQUIRE(branch.sweep->maximum == 10);
+    REQUIRE(branch.sweep->speed_scale == 10);
+    REQUIRE(branch.sweep->enable_at_limit);
+    REQUIRE(policy->covered_branches == std::vector<std::uint64_t>{1});
+    REQUIRE(policy->physical_observations == std::vector<std::uint64_t>{1});
+    REQUIRE(policy->mode_observations == std::vector<std::uint64_t>{1});
 }
 TEST_CASE("Beam dimensions use the row and column and preserve layout order", "[FD-04][FD-05]") {
     auto catalog = scan(file("beam.json"));

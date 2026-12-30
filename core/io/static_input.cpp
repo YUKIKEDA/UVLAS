@@ -1,3 +1,4 @@
+#include "io/flutter_search.hpp"
 #include "io/input_quotas.hpp"
 #include "io/reference_native.hpp"
 #include "io/schema_detail.hpp"
@@ -28,12 +29,13 @@ StaticInput::StaticInput(FieldCatalog&& catalog, PreparedStaticPlate&& plate,
 namespace static_detail {
 class Preparation {
 public:
-    template <class Parent>
-    using Prepared =
-        std::conditional_t<std::is_same_v<Parent, CheckedCase>, TractionInput, StaticInput>;
+    template <class Parent, bool Flutter>
+    using Prepared = std::conditional_t<
+        Flutter, FlutterSearch,
+        std::conditional_t<std::is_same_v<Parent, CheckedCase>, TractionInput, StaticInput>>;
 
-    template <class Parent = ReferenceInput, class Acquire>
-    static numeric::Result<Prepared<Parent>>
+    template <bool Flutter = false, class Parent = ReferenceInput, class Acquire>
+    static numeric::Result<Prepared<Parent, Flutter>>
     run(Acquire acquire, const StaticInputLimits& limits, const std::stop_token& stop,
         const Parent* parent = nullptr, InitialInterval* interval = nullptr,
         InitialShellInput* initial = nullptr, const speed_detail::Point* point = nullptr) noexcept
@@ -85,7 +87,9 @@ public:
             return require(read_static_numerics(catalog, plate, limits.plate.each.exact,
                                                 limits.plate.actions, budget, stop, node));
         };
-        if constexpr (std::is_same_v<Parent, CheckedCase>) {
+        if constexpr (Flutter) {
+            return read_flutter_search(catalog, request, limits.plate, budget, stop);
+        } else if constexpr (std::is_same_v<Parent, CheckedCase>) {
             ExternalLimits external{limits.case_document, limits.catalog.token,
                                     limits.plate.each.exact, limits.plate.actions};
             auto plate =
@@ -158,11 +162,11 @@ public:
             return std::unexpected(result.error());
         return PrescribedInput{std::move(*result), std::move(interval), std::move(fields)};
     }
-    template <class Parent>
-    static numeric::Result<Prepared<Parent>> files(const Parent&, const std::filesystem::path&,
-                                                   const StaticFileLimits&, const std::stop_token&,
-                                                   InitialInterval* = nullptr,
-                                                   InitialShellInput* = nullptr) noexcept;
+    template <bool Flutter = false, class Parent>
+    static numeric::Result<Prepared<Parent, Flutter>>
+    files(const Parent&, const std::filesystem::path&, const StaticFileLimits&,
+          const std::stop_token&, InitialInterval* = nullptr,
+          InitialShellInput* = nullptr) noexcept;
 };
 } // namespace static_detail
 
@@ -242,8 +246,8 @@ numeric::Result<StaticInput> prepare_static_files(const std::filesystem::path& c
         limits.input, stop);
 }
 
-template <class Parent>
-numeric::Result<static_detail::Preparation::Prepared<Parent>>
+template <bool Flutter, class Parent>
+numeric::Result<static_detail::Preparation::Prepared<Parent, Flutter>>
 static_detail::Preparation::files(const Parent& parent, const std::filesystem::path& si_path,
                                   const StaticFileLimits& limits, const std::stop_token& stop,
                                   InitialInterval* interval, InitialShellInput* fields) noexcept {
@@ -254,7 +258,7 @@ static_detail::Preparation::files(const Parent& parent, const std::filesystem::p
         else
             return parent;
     }();
-    return run(
+    return run<Flutter>(
         [&](Envelope, U cap, DocumentBudget& budget) {
             auto paths = limits.path_bytes;
             debit_path(paths, si_path);
@@ -287,5 +291,11 @@ numeric::Result<TractionInput> prepare_traction_files(const CheckedCase& source,
                                                       const StaticFileLimits& limits,
                                                       const std::stop_token& stop) noexcept {
     return static_detail::Preparation::files(source, si_path, limits, stop);
+}
+numeric::Result<FlutterSearch> prepare_flutter_search(const CheckedCase& source,
+                                                      const std::filesystem::path& si_path,
+                                                      const StaticFileLimits& limits,
+                                                      const std::stop_token& stop) noexcept {
+    return static_detail::Preparation::files<true>(source, si_path, limits, stop);
 }
 } // namespace uvlas::io
