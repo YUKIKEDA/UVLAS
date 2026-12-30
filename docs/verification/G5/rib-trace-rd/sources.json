@@ -1,0 +1,46 @@
+[
+  {
+    "id": "G5-spar-global-rd-assembled.cpp",
+    "sha256": "d3702653dd400b28568fe4c32c48126966fe59b367ddd8edf5ad485140a3ec60"
+  },
+  {
+    "id": "G5-requirements-practical-acceptance-plan.md",
+    "sha256": "050213606ad95a1cab93ece3a0500f5b7444cafcb24f9b5e064f4f0466890c0f"
+  },
+  {
+    "id": "G5-requirements-practical-acceptance-web-trim.md",
+    "sha256": "d2534ea9d42bd4048b7cfa6646f04db06a07d5209b61c7b6adb6381e8f80f290"
+  },
+  {
+    "id": "G5-structure-pg_dictionary.cpp",
+    "sha256": "b8a047d3dee37c64c9fc9a20811d0f61ccefb3040b246ce7e8979e6b26262f48"
+  },
+  {
+    "id": "G5-structure-pg_coefficients.cpp",
+    "sha256": "51a5372d19db32614b2eca785acc04926b56f76d374962f2f9e3d8107d2f2bd2"
+  },
+  {
+    "id": "G5-rib-trace-rd-flat.csv",
+    "sha256": "ac6721de4def6bcf88c3c1c687cf3d1a11dc1568ff6b1a95c9b0c1c8ffb6ed69"
+  },
+  {
+    "id": "G5-rib-trace-rd-flat.inc",
+    "sha256": "63da3cb53da31221ed1bed7398dce1376b01dc345cf9ad7115f907d25f9d2214"
+  },
+  {
+    "id": "G5-rib-trace-rd-flat.py",
+    "sha256": "4c2f68451585846f97b3e190cccb5a81261056f954f7b3a010bdd5e1b8b908f1"
+  },
+  {
+    "id": "G5-rib-trace-rd-protocol.md",
+    "sha256": "bf86f59fafb130d910cfc20211c4b50cdcc30928cd893b19b9b6d3c785cd3332"
+  },
+  {
+    "id": "G5-rib-trace-rd-surface.json",
+    "sha256": "2c82c7f4fdb42248496cc6e4bde2cb9643638ce91232ed0c5172e1732fb75f19"
+  },
+  {
+    "id": "G5-rib-trace-rd-surface.py",
+    "sha256": "29cde21229ca99a268aa4d3af33789caedc6a2b08085a5b604d11b46104b23c0"
+  }
+]
