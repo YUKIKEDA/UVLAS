@@ -1,6 +1,8 @@
+#include "io/flutter_search.hpp"
 #include "io/input_quotas.hpp"
 #include "io/reference_native.hpp"
 #include "io/schema_detail.hpp"
+#include "io/speed_detail.hpp"
 #include "io/static_files.hpp"
 
 #include <algorithm>
@@ -27,15 +29,17 @@ StaticInput::StaticInput(FieldCatalog&& catalog, PreparedStaticPlate&& plate,
 namespace static_detail {
 class Preparation {
 public:
-    template <class Parent>
-    using Prepared =
-        std::conditional_t<std::is_same_v<Parent, CheckedCase>, TractionInput, StaticInput>;
+    template <class Parent, bool Flutter>
+    using Prepared = std::conditional_t<
+        Flutter, FlutterSearch,
+        std::conditional_t<std::is_same_v<Parent, CheckedCase>, TractionInput, StaticInput>>;
 
-    template <class Parent = ReferenceInput, class Acquire>
-    static numeric::Result<Prepared<Parent>>
+    template <bool Flutter = false, class Parent = ReferenceInput, class Acquire>
+    static numeric::Result<Prepared<Parent, Flutter>>
     run(Acquire acquire, const StaticInputLimits& limits, const std::stop_token& stop,
         const Parent* parent = nullptr, InitialInterval* interval = nullptr,
-        InitialShellInput* initial = nullptr) noexcept try {
+        InitialShellInput* initial = nullptr, const speed_detail::Point* point = nullptr) noexcept
+        try {
         const auto* source = [&]() -> const ReferenceInput* {
             if constexpr (std::is_same_v<Parent, CheckedCase>)
                 return &parent->input();
@@ -76,14 +80,16 @@ public:
             return std::unexpected(numeric::Failure{numeric::Code::Unsupported, "static.external"});
         auto request = read(limits.si_id, Envelope::SiRequirements, si_limits);
         poll();
-        const auto validated = std::chrono::steady_clock::now();
+        const auto validated = point ? point->start : std::chrono::steady_clock::now();
         std::optional<StaticPlateIssue> plate_issue;
         auto policy = [&](const StaticPlate& plate) {
             std::optional<std::int64_t> node;
             return require(read_static_numerics(catalog, plate, limits.plate.each.exact,
                                                 limits.plate.actions, budget, stop, node));
         };
-        if constexpr (std::is_same_v<Parent, CheckedCase>) {
+        if constexpr (Flutter) {
+            return read_flutter_search(catalog, request, limits.plate, budget, stop);
+        } else if constexpr (std::is_same_v<Parent, CheckedCase>) {
             ExternalLimits external{limits.case_document, limits.catalog.token,
                                     limits.plate.each.exact, limits.plate.actions};
             auto plate =
@@ -93,9 +99,30 @@ public:
             poll();
             return TractionInput{std::move(plate), std::move(numerics), validated};
         } else {
+            const auto selected = point ? point->flutter_branch : std::nullopt;
+            if (selected) {
+                const auto search =
+                    require(read_flutter_search(catalog, request, limits.plate, budget, stop));
+                if (!std::ranges::any_of(search.intervals, [&](const auto& range) {
+                        return point->speed >= range.lower && point->speed <= range.upper;
+                    }))
+                    throw numeric::Failure(numeric::Code::InvalidInput, "flutter.speed");
+                if (point->speed == 0)
+                    throw numeric::Failure(numeric::Code::Unsupported, "speed.zero_free_wake_seed");
+            }
             auto input = require(read_static_plate(catalog, request, limits.plate, budget, stop,
-                                                   plate_issue, interval));
+                                                   plate_issue, interval, selected));
             auto numerics = policy(input);
+            if (selected && !numerics.scales.structural_velocity)
+                throw numeric::Failure(numeric::Code::InvalidInput, "flutter.structural_velocity");
+            if (point) {
+                auto& remaining = numerics.execution.iterations;
+                if (point->iterations > remaining)
+                    throw numeric::Failure(numeric::Code::ResourceExceeded, "speed.iterations");
+                remaining -= point->iterations;
+                input.wind_ = speed_detail::project(input.fields_, catalog, point->speed,
+                                                    limits.plate.each.exact);
+            }
             auto plate = require(prepare_static_plate(std::move(input), limits.preparation, stop));
             std::optional<SiRows> matched;
             if (interval && initial) {
@@ -132,11 +159,27 @@ public:
     } catch (...) {
         return std::unexpected(numeric::Failure{numeric::Code::InvalidInput, "static.input"});
     }
-    template <class Parent>
-    static numeric::Result<Prepared<Parent>> files(const Parent&, const std::filesystem::path&,
-                                                   const StaticFileLimits&, const std::stop_token&,
-                                                   InitialInterval* = nullptr,
-                                                   InitialShellInput* = nullptr) noexcept;
+    static numeric::Result<PrescribedInput> transient(std::span<const std::byte> case_bytes,
+                                                      std::span<const std::byte> si_bytes,
+                                                      const StaticInputLimits& limits,
+                                                      const std::stop_token& stop,
+                                                      const speed_detail::Point* point) noexcept {
+        InitialInterval interval{};
+        InitialShellInput fields;
+        auto result = run(
+            [&](Envelope kind, std::uint64_t, DocumentBudget&) {
+                return kind == Envelope::Case ? case_bytes : si_bytes;
+            },
+            limits, stop, static_cast<const ReferenceInput*>(nullptr), &interval, &fields, point);
+        if (!result)
+            return std::unexpected(result.error());
+        return PrescribedInput{std::move(*result), std::move(interval), std::move(fields)};
+    }
+    template <bool Flutter = false, class Parent>
+    static numeric::Result<Prepared<Parent, Flutter>>
+    files(const Parent&, const std::filesystem::path&, const StaticFileLimits&,
+          const std::stop_token&, InitialInterval* = nullptr, InitialShellInput* = nullptr,
+          const speed_detail::Point* = nullptr) noexcept;
 };
 } // namespace static_detail
 
@@ -155,16 +198,14 @@ numeric::Result<PrescribedInput> prepare_prescribed_input(std::span<const std::b
                                                           std::span<const std::byte> si_bytes,
                                                           const StaticInputLimits& limits,
                                                           const std::stop_token& stop) noexcept {
-    InitialInterval interval{};
-    InitialShellInput fields;
-    auto result = static_detail::Preparation::run(
-        [&](Envelope kind, std::uint64_t, DocumentBudget&) {
-            return kind == Envelope::Case ? case_bytes : si_bytes;
-        },
-        limits, stop, static_cast<const ReferenceInput*>(nullptr), &interval, &fields);
-    if (!result)
-        return std::unexpected(result.error());
-    return PrescribedInput{std::move(*result), std::move(interval), std::move(fields)};
+    return static_detail::Preparation::transient(case_bytes, si_bytes, limits, stop, nullptr);
+}
+numeric::Result<PrescribedInput> speed_detail::prepare(std::span<const std::byte> source,
+                                                       std::span<const std::byte> si,
+                                                       const StaticInputLimits& limits,
+                                                       const Point& point,
+                                                       const std::stop_token& stop) noexcept {
+    return static_detail::Preparation::transient(source, si, limits, stop, &point);
 }
 namespace {
 using namespace reference_detail;
@@ -218,11 +259,12 @@ numeric::Result<StaticInput> prepare_static_files(const std::filesystem::path& c
         limits.input, stop);
 }
 
-template <class Parent>
-numeric::Result<static_detail::Preparation::Prepared<Parent>>
+template <bool Flutter, class Parent>
+numeric::Result<static_detail::Preparation::Prepared<Parent, Flutter>>
 static_detail::Preparation::files(const Parent& parent, const std::filesystem::path& si_path,
                                   const StaticFileLimits& limits, const std::stop_token& stop,
-                                  InitialInterval* interval, InitialShellInput* fields) noexcept {
+                                  InitialInterval* interval, InitialShellInput* fields,
+                                  const speed_detail::Point* point) noexcept {
     Request request;
     const auto& source = [&]() -> const ReferenceInput& {
         if constexpr (std::is_same_v<Parent, CheckedCase>)
@@ -230,14 +272,14 @@ static_detail::Preparation::files(const Parent& parent, const std::filesystem::p
         else
             return parent;
     }();
-    return run(
+    return run<Flutter>(
         [&](Envelope, U cap, DocumentBudget& budget) {
             auto paths = limits.path_bytes;
             debit_path(paths, si_path);
             request.pin(si_path, source.origin_->identity, budget, stop);
             return request.read(cap, limits, limits.total, budget, stop);
         },
-        limits.input, stop, &parent, interval, fields);
+        limits.input, stop, &parent, interval, fields, point);
 }
 
 numeric::Result<StaticInput> prepare_static_files(const ReferenceInput& source,
@@ -263,5 +305,20 @@ numeric::Result<TractionInput> prepare_traction_files(const CheckedCase& source,
                                                       const StaticFileLimits& limits,
                                                       const std::stop_token& stop) noexcept {
     return static_detail::Preparation::files(source, si_path, limits, stop);
+}
+numeric::Result<FlutterSearch> prepare_flutter_search(const CheckedCase& source,
+                                                      const std::filesystem::path& si_path,
+                                                      const StaticFileLimits& limits,
+                                                      const std::stop_token& stop) noexcept {
+    return static_detail::Preparation::files<true>(source, si_path, limits, stop);
+}
+numeric::Result<StaticInput> prepare_flutter_point(const CheckedCase& source,
+                                                   const std::filesystem::path& si,
+                                                   const StaticFileLimits& limits,
+                                                   std::uint64_t branch, const Rational& speed,
+                                                   const std::stop_token& stop) noexcept {
+    const speed_detail::Point point{speed, std::chrono::steady_clock::now(), 0, branch};
+    return static_detail::Preparation::files(source.input(), si, limits, stop, nullptr, nullptr,
+                                             &point);
 }
 } // namespace uvlas::io

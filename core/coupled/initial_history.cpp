@@ -18,6 +18,7 @@ using Bytes = std::span<const unsigned char>;
 using Z = boost::multiprecision::cpp_int;
 constexpr std::array<unsigned char, 8> tag{'J', '1', '-', 'I', 'N', 'I', 'T', 1};
 constexpr std::array<unsigned char, 8> material_tag{'J', '1', '-', 'M', 'A', 'T', 'L', 1};
+constexpr std::array<unsigned char, 8> free_tag{'J', '1', '-', 'F', 'R', 'E', 'E', 1};
 constexpr auto corrupt = Code::CheckpointCorrupt, limit = Code::ResourceExceeded;
 void require(bool ok, Code c = corrupt) {
     if (!ok)
@@ -243,12 +244,21 @@ State replay(const TransientModel& model, Bytes record, const InitialLimits& lim
     }
     auto fresh = [&] {
         if constexpr (std::is_same_v<State, MaterialStart>) {
-            const auto& eq = source->equilibrium;
+            const auto& eq = source->branch();
             for (unsigned i = 0; i < 3; ++i)
                 require(same(input.wind[i], eq.conditions.wind[i]), Code::CheckpointIncompatible);
-            return take(initialize_material(model, eq, source->fields, source->points,
-                                            input.structure.load, input.wind_rate, source->steady,
-                                            limits, work.stop));
+            if (const auto* free_state = std::get_if<FreeEquilibrium>(&source->equilibrium)) {
+                require(model.growth.transport == aero::detail::Transport::Free,
+                        Code::CheckpointIncompatible);
+                return take(initialize_free_material(
+                    model, *free_state, source->fields, source->points, input.structure.load,
+                    input.wind_rate, source->steady, limits, work.stop));
+            }
+            require(model.growth.transport == aero::detail::Transport::Prescribed,
+                    Code::CheckpointIncompatible);
+            return take(initialize_material(model, std::get<Equilibrium>(source->equilibrium),
+                                            source->fields, source->points, input.structure.load,
+                                            input.wind_rate, source->steady, limits, work.stop));
         } else
             return take(initialize_empty(model, input, limits, work.stop));
     }();
@@ -428,11 +438,13 @@ numeric::Result<PgTraceId> material_identity(const MaterialReplay& source, PgTra
     return attempt([&] {
         Work work{limits, stop};
         Identity id{work, {}};
-        const auto& eq = source.equilibrium;
+        const auto& eq = source.branch();
         const auto& c = eq.conditions;
         const auto& wing = eq.solution.wing;
         require(wing.geometry != nullptr, Code::InvalidInput);
-        id.hash.update(material_tag.data(), material_tag.size());
+        const auto* free_state = std::get_if<FreeEquilibrium>(&source.equilibrium);
+        const auto& kind = free_state ? free_tag : material_tag;
+        id.hash.update(kind.data(), kind.size());
         id.word(c.intervals);
         id.word(c.key.trial);
         id.rational(c.step);
@@ -443,6 +455,13 @@ numeric::Result<PgTraceId> material_identity(const MaterialReplay& source, PgTra
                 id.word(std::bit_cast<Size>(v.lo));
             }
         };
+        if (free_state) {
+            id.word(free_state->wake.size());
+            for (const auto& row : free_state->wake) {
+                id.word(row.id.value);
+                point(row.current);
+            }
+        }
         point(c.wind);
         point(c.origin);
         auto triple = [&](const PgTriple& x) {

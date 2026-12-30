@@ -53,9 +53,10 @@ struct FreeEquilibrium {
     std::vector<AgePoint> wake;
     AgeBalance transport;
 };
-// SI velocity scales and absolute residual limits, fixed before iteration.
+// SI velocity scales, absolute residual limits and independent position
+// scales, fixed before iteration. A zero limit requires a certified zero.
 struct TransportCriteria {
-    structure::PgTriple scale, tolerance;
+    structure::PgTriple scale, tolerance, wake_position;
 };
 [[nodiscard]] numeric::Result<FreeEquilibrium>
 solve_free(const structure::shell::PlateTrial&, structure::PgChartInput, const Conditions&,
