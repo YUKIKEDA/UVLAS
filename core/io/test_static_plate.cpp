@@ -1,4 +1,5 @@
 #include "app/catalog.hpp"
+#include "app/flutter.hpp"
 #include "coupled/advance_j1.hpp"
 #include "io/case_history.hpp"
 #include "io/flutter_arnoldi.hpp"
@@ -705,6 +706,72 @@ auto flutter_point(const std::string& label, std::uint64_t branch = 1, const Rat
     const auto checked = uvlas::app::load_case(directory / (label + ".json"));
     REQUIRE(checked);
     return prepare_flutter_point(*checked, directory / (label + ".si"), policy, branch, speed);
+}
+TEST_CASE("Flutter visits distinct lower endpoints in speed and coverage order",
+          "[CS-02][IO4-01][J1-D04][J1-D07][J1-D08]") {
+    namespace app = uvlas::app;
+    using namespace uvlas::numeric;
+    struct Check final : app::FlutterVisitor {
+        std::size_t seen{};
+        std::uint64_t remaining = 1000;
+        ExecutionBudget::Clock::time_point origin;
+        bool fail{};
+        Result<void> visit(const FlutterSearch& search, const FlutterBranch& branch,
+                           const FlutterInterval& interval, const Rational& speed,
+                           CaseHistory::Owner owner,
+                           const std::stop_token& stop) noexcept override {
+            if (fail)
+                return std::unexpected(Failure(Code::RankUnresolved, "test.visit"));
+            const auto& input = owner->input();
+            const auto& data = input.plate().input().data();
+            const auto record = owner->execution(stop);
+            if (!seen)
+                origin = input.validated_at();
+            if (seen >= 4 || search.intervals.size() != 3 || search.intervals[0].lower != 8 ||
+                branch.id != 2 - seen % 2 || branch.id != data.branch || !branch.sweep ||
+                branch.sweep->maximum_points != 5 || speed != (seen < 2 ? 6 : 8) ||
+                interval.lower != speed || interval.upper != (seen < 2 ? 7 : 9) ||
+                data.speed != speed || data.wind[1] != -speed || owner->order() != 908 || !record ||
+                record->limit.iterations != remaining || input.validated_at() != origin)
+                return std::unexpected(Failure(Code::InvalidInput, "test.order"));
+            remaining -= record->spent.iterations;
+            ++seen;
+            return {};
+        }
+    } visitor;
+    auto run = [&](std::string name, const std::stop_token& stop = {}) {
+        const auto directory = std::filesystem::path(UVLAS_PLATE_INPUTS);
+        const auto label = "solve-flutter-visit" + name + "-free-zero";
+        auto checked = app::load_case(directory / (label + ".json"));
+        REQUIRE(checked);
+        return app::visit_flutter(*checked, directory / (label + ".si"), visitor, stop);
+    };
+    SECTION("limits apply before a partial visit") {
+        for (auto suffix : {"-global", "-local"}) {
+            const auto failed = run(suffix);
+            REQUIRE_FALSE(failed);
+            REQUIRE(failed.error().code == Code::ResourceExceeded);
+        }
+        std::stop_source cancel;
+        cancel.request_stop();
+        const auto failed = run("", cancel.get_token());
+        REQUIRE_FALSE(failed);
+        REQUIRE(failed.error().code == Code::Cancelled);
+        REQUIRE(visitor.seen == 0);
+    }
+    SECTION("first visitor failure survives") {
+        visitor.fail = true;
+        const auto failed = run("");
+        REQUIRE_FALSE(failed);
+        REQUIRE(failed.error().code == Code::RankUnresolved);
+        REQUIRE(std::string_view(failed.error().operation.data()) == "test.visit");
+    }
+    SECTION("two branches and three intervals including a shared endpoint") {
+        const auto ok = run("");
+        if (!ok)
+            FAIL(ok.error().operation.data() << " at " << visitor.seen);
+        REQUIRE(visitor.seen == 4);
+    }
 }
 TEST_CASE("Flutter Arnoldi preserves exact requests and checks the prepared history order",
           "[CS-02][J1-D05][N4-07][N4-08]") {
