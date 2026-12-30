@@ -23,11 +23,11 @@ using grid::Work;
 transfer::Prepared discretize(const PgGlobalPatch& patch, const PgValues& q, const Conditions& a,
                               const Limits& limits, Work& work, Variations* delta = nullptr) {
     const std::uint64_t m = a.chordwise, n = a.spanwise;
-    if (a.step <= 0)
+    if (!a.intervals || a.step <= 0)
         throw Failure(Code::InvalidInput, "j1.step");
     const auto id = [&](std::uint64_t i, std::uint64_t j) { return PointId{i * (n + 1) + j}; };
     auto mesh = grid::build(
-        patch, {a.key, a.chordwise, a.spanwise}, true,
+        patch, {a.key, a.chordwise, a.spanwise}, a.intervals,
         {limits.reference, limits.bytes, limits.actions, limits.conversion, limits.contact}, work);
     const auto& rows = mesh.rows;
     if (q.size() != rows.columns)
@@ -35,15 +35,17 @@ transfer::Prepared discretize(const PgGlobalPatch& patch, const PgValues& q, con
     if (delta) {
         grid::propagate(*delta, mesh, limits.conversion, work);
         const auto attached = delta->points.size();
-        for (std::uint64_t j = 0; j <= n; ++j) {
-            const auto variation = delta->points[attached - (n + 1) + j].location;
-            delta->points.push_back({{attached + j}, variation, {}});
-        }
+        for (std::uint64_t age = 0; age < a.intervals; ++age)
+            for (std::uint64_t j = 0; j <= n; ++j) {
+                work.tick();
+                const auto variation = delta->points[attached - (n + 1) + j].location;
+                delta->points.push_back({{attached + age * (n + 1) + j}, variation, {}});
+            }
     }
     Q peak = 0;
     for (std::uint64_t j = 0; j <= n; ++j) {
         const auto p = id(m, j).value;
-        auto& tail = mesh.points[id(m + 1, j).value];
+
         PgTriple x{};
         for (std::size_t i = 0; i < q.size(); ++i) {
             work.tick();
@@ -53,12 +55,15 @@ transfer::Prepared discretize(const PgGlobalPatch& patch, const PgValues& q, con
             for (unsigned k = 0; k < 3; ++k)
                 x[k] += (r.a + r.b) * q[i][k];
         }
-        for (unsigned k = 0; k < 3; ++k) {
-            const auto& r = rows.geometry[p].position[k];
-            const Q advance = a.step * a.transport[k];
-            tail.current[k] = pack(x[k] + advance, peak, limits.conversion.metres);
-            tail.reference[k] = pack(r.a + r.b + advance, peak, limits.conversion.metres);
-        }
+        for (std::uint64_t age = 1; age <= a.intervals; ++age)
+            for (unsigned k = 0; k < 3; ++k) {
+                work.tick();
+                auto& tail = mesh.points[id(m + age, j).value];
+                const auto& r = rows.geometry[p].position[k];
+                const Q advance = age * a.step * a.transport[k];
+                tail.current[k] = pack(x[k] + advance, peak, limits.conversion.metres);
+                tail.reference[k] = pack(r.a + r.b + advance, peak, limits.conversion.metres);
+            }
     }
     const PgValues zero(q.size());
     auto prepared =

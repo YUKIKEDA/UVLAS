@@ -2,6 +2,7 @@
 
 #include "aero/p1_meter.hpp"
 #include "aero/p1_motion.hpp"
+#include "aero/steady_strips.hpp"
 
 #include <Eigen/LU>
 
@@ -112,16 +113,9 @@ struct Action {
             strengths.push_back({{s.face.value}, {{base.circulation, 0}, {}}, {dg, {}}});
             traces.push_back({s.face, BoundColumn{{{s.face.value}, 1}}});
         }
-        std::map<EdgeId, TrailingEdge> transfers;
-        for (auto t : top.trailing())
-            transfers.emplace(t.wake_source.id, t);
-        for (const auto& f : top.facets()) {
-            p1::check(stop);
-            if (f.child != Child::First || !std::holds_alternative<Wake>(f.role))
-                continue;
-            const auto& t = transfers.at(f.induction[2].id);
-            traces.push_back({f.face, ConstantWakeColumn{{{t.bound_face.value}, t.transfer}}});
-        }
+        steady_strips(top, stop, [&](FaceId face, const TrailingEdge& t) {
+            traces.push_back({face, ConstantWakeColumn{{{t.bound_face.value}, t.transfer}}});
+        });
     }
     ScatterResult action(Source q, std::optional<Position> direction, std::optional<EdgeId> edge,
                          std::optional<MappedStation> station, Ord axis = 0) {

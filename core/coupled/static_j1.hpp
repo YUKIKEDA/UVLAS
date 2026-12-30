@@ -12,6 +12,7 @@ struct Conditions {
     aero::Position wind, origin;
     numeric::WordPair core_radius;
     double density;
+    unsigned intervals{1};
 };
 struct Limits {
     structure::shell::PlateLimits plate;

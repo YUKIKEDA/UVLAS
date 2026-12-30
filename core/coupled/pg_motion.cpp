@@ -97,18 +97,19 @@ void propagate(Variations& delta, const Mesh& mesh, const transfer::Widths& widt
             delta.stations.push_back(st);
     }
 }
-Mesh build(const PgGlobalPatch& patch, PlateGrid a, bool steady, const MappingLimits& limits,
+Mesh build(const PgGlobalPatch& patch, PlateGrid a, unsigned intervals, const MappingLimits& limits,
            Work& work) {
     const std::uint64_t m = a.chordwise, n = a.spanwise;
     if (!m || !n || a.key.patch != patch.physical)
         throw Failure(Code::InvalidInput, "j1.grid");
-    if (m + 2 > limits.bytes / (n + 1) /
-                    (sizeof(Point) + sizeof(Face) + sizeof(PgSample) + 4 * sizeof(Edge)))
+    if (m + intervals + 1 >
+        limits.bytes / (n + 1) /
+            (sizeof(Point) + sizeof(Face) + sizeof(PgSample) + 4 * sizeof(Edge)))
         throw Failure(Code::ResourceExceeded, "j1.mesh");
     Mesh result{};
     auto& [points, faces, edges, trailing, sites, rows] = result;
     std::vector<PgSample> samples;
-    const auto strips = m + (steady ? 1 : 0);
+    const auto strips = m + intervals;
     std::map<std::pair<PointId, PointId>, EdgeId> ids;
     auto edge = [&](PointId x, PointId y) {
         const auto pair = std::minmax(x, y);
@@ -139,12 +140,12 @@ Mesh build(const PgGlobalPatch& patch, PlateGrid a, bool steady, const MappingLi
                       {u, v, w, z},
                       {edge(u, v), edge(v, w), edge(w, z), edge(z, u)},
                       edge(u, w)};
-            if (!steady && i + 1 == m)
+            if (!intervals && i + 1 == m)
                 trailing.push_back({quad.boundary[2].id, 1});
-            faces.push_back({face, i == m ? Role{Wake{{j}}} : Role{Bound{}}, quad});
+            faces.push_back({face, i >= m ? Role{Wake{{(i - m) * n + j}}} : Role{Bound{}}, quad});
             if (i == m)
                 trailing.push_back(quad.boundary[0]);
-            else
+            else if (i < m)
                 site(transfer::Kind::Collocation, face.value, Q(4 * i + 3, 4 * m),
                      Q(2 * j + 1, 2 * n));
         }
@@ -274,7 +275,7 @@ numeric::Result<MovingWing> moving_wing(const PgGlobalPatch& patch, PlateGrid pl
         if ((power.first || power.second) && value != 0)
             throw Failure(Code::Unsupported, "j1.motion.curved");
     }
-    auto mesh = grid::build(patch, plan, false, limits, work);
+    auto mesh = grid::build(patch, plan, 0, limits, work);
     grid::Variations delta{direction.q, {}, {}, {}};
     grid::propagate(delta, mesh, limits.conversion, work, direction.v);
     MovingWing out{};
