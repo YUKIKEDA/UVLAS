@@ -1,9 +1,11 @@
 #include "numeric/verified_comparison.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <limits>
 #include <new>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 
 namespace uvlas::numeric {
@@ -46,7 +48,11 @@ struct Work {
 template <class F>
 auto checked(F evaluate) noexcept -> Result<decltype(evaluate())> {
     try {
-        return evaluate();
+        if constexpr (std::is_void_v<decltype(evaluate())>) {
+            evaluate();
+            return {};
+        } else
+            return evaluate();
     } catch (const Failure& failure) {
         return std::unexpected(failure);
     } catch (Code code) {
@@ -151,36 +157,135 @@ std::uint64_t VerifiedComparison::preparation_actions() const noexcept {
     return state_->actions;
 }
 
-Result<VerifiedComparison> VerifiedComparison::prepare(EigenStamp stamp, std::size_t n,
-                                                       std::span<const ComparisonEntry> entries,
-                                                       ComparisonLimits cap,
-                                                       const std::stop_token& stop,
-                                                       const ExecutionBudget* clock) noexcept {
+Result<ComparisonPlan> comparison_plan(std::size_t order) noexcept {
+    return checked([&] {
+        if (!order)
+            throw Code::InvalidInput;
+        if (order > std::numeric_limits<std::size_t>::max() / order)
+            throw Code::ResourceExceeded;
+        constexpr auto max = std::numeric_limits<std::uint64_t>::max();
+        const std::uint64_t n = order, size = n * n;
+        // Ingestion and transpose, pivot search and normalization:
+        // 5 n^2. Elimination: <= 2 n^2(n-1). Defect: 2 n^3.
+        if (size > max / (4 * n + 3) || size > max / (4 * sizeof(I)))
+            throw Code::ResourceExceeded;
+        const auto retained = size * 2 * sizeof(I);
+        // Result numerator <= 1024 bits, denominator divides 2^384;
+        // include capacity growth in both variable-size limb arrays.
+        constexpr auto per_row = 5 * sizeof(I) + sizeof(Q) + 16 * 64;
+        if (n > (max - retained) / per_row)
+            throw Code::ResourceExceeded;
+        return ComparisonPlan{retained,           2 * retained, retained, retained + per_row * n,
+                              (4 * n + 3) * size, 6 * size + n};
+    });
+}
+struct ComparisonColumns::State {
+    std::atomic_flag busy{};
+    EigenStamp stamp;
+    std::size_t n{}, next{};
+    ComparisonLimits cap;
+    std::uint64_t actions{};
+    Matrix transposed, radius;
+    struct Access {
+        State& state;
+        bool keep{};
+        explicit Access(State& s) : state(s) {
+            if (state.busy.test_and_set())
+                throw Failure(Code::InvalidInput, "comparison.busy");
+        }
+        ~Access() {
+            if (!keep) {
+                Matrix{}.swap(state.transposed);
+                Matrix{}.swap(state.radius);
+            }
+            state.busy.clear();
+        }
+    };
+};
+ComparisonColumns::ComparisonColumns(std::unique_ptr<State> state) noexcept
+    : state_(std::move(state)) {}
+ComparisonColumns::~ComparisonColumns() = default;
+ComparisonColumns::ComparisonColumns(ComparisonColumns&&) noexcept = default;
+ComparisonColumns& ComparisonColumns::operator=(ComparisonColumns&&) noexcept = default;
+Result<ComparisonColumns> ComparisonColumns::start(EigenStamp stamp, std::size_t n,
+                                                   ComparisonLimits cap,
+                                                   const std::stop_token& stop,
+                                                   const ExecutionBudget* clock) noexcept {
     return checked([&] {
         Work work{cap, stop, clock};
         work.charge();
-        if (!n)
-            throw Code::InvalidInput;
-        if (n > cap.order || n > std::numeric_limits<std::size_t>::max() / n)
+        const auto plan = comparison_plan(n);
+        if (!plan)
+            throw plan.error();
+        if (n > cap.order || !cap.input_bits || cap.bytes < plan->preparation_bytes ||
+            cap.actions < (2 * n + 5) * n * n)
             throw Code::ResourceExceeded;
-        if (entries.size() != n * n)
+        auto s = std::make_unique<State>();
+        s->stamp = stamp;
+        s->cap = cap;
+        s->n = n;
+        s->transposed.resize(n * n);
+        s->radius.resize(n * n);
+        work.charge();
+        return ComparisonColumns(std::move(s));
+    });
+}
+Result<void> ComparisonColumns::append(std::size_t index, std::span<const ComparisonEntry> entries,
+                                       const std::stop_token& stop,
+                                       const ExecutionBudget* clock) noexcept {
+    return ingest(index, entries, 1, stop, clock);
+}
+Result<void> ComparisonColumns::ingest(std::size_t index, std::span<const ComparisonEntry> entries,
+                                       std::size_t stride, const std::stop_token& stop,
+                                       const ExecutionBudget* clock) noexcept {
+    return checked([&] {
+        if (!state_)
             throw Code::InvalidInput;
+        auto& s = *state_;
+        State::Access access(s);
+        const auto n = s.n;
+        if (s.transposed.empty() || index >= n || index != s.next ||
+            entries.size() != 1 + (n - 1) * stride)
+            throw Code::InvalidInput;
+        Work work{s.cap, stop, clock, s.actions};
+        for (std::size_t i = 0; i < n; ++i) {
+            work.charge(1);
+            auto [center, width] = pack(entries[i * stride], work);
+            s.transposed[index * n + i] = center;
+            s.radius[index * n + i] = width;
+        }
+        work.charge();
+        s.actions = work.actions;
+        ++s.next;
+        access.keep = true;
+    });
+}
+Result<VerifiedComparison> ComparisonColumns::finish(const std::stop_token& stop,
+                                                     const ExecutionBudget* clock) && noexcept {
+    return checked([&] {
+        if (!state_)
+            throw Code::InvalidInput;
+        auto& s = *state_;
+        State::Access access(s);
+        const auto n = s.n;
+        if (s.transposed.empty() || s.next != n)
+            throw Code::InvalidInput;
+        Work work{s.cap, stop, clock, s.actions};
+        work.charge();
         work.reserve(n * n, 4 * sizeof(I));
-        auto state = std::make_shared<State>();
+        const auto& transposed = s.transposed;
+        const auto& radius = s.radius;
+        auto state = std::make_shared<VerifiedComparison::State>();
         state->n = n;
-        state->stamp = stamp;
-        Matrix transposed(n * n), radius(n * n);
+        state->stamp = s.stamp;
         auto& e = state->defect;
         auto& r = state->inverse;
         e.resize(n * n);
         r.resize(n * n);
         for (std::size_t i = 0; i < n; ++i) {
             work.charge(n);
-            for (std::size_t j = 0; j < n; ++j) {
-                const auto [c, w] = pack(entries[i * n + j], work);
-                e[i * n + j] = transposed[j * n + i] = c;
-                radius[j * n + i] = w;
-            }
+            for (std::size_t j = 0; j < n; ++j)
+                e[i * n + j] = transposed[j * n + i];
         }
         invert(e, r, n, work);
         for (std::size_t i = 0; i < n; ++i) {
@@ -206,6 +311,27 @@ Result<VerifiedComparison> VerifiedComparison::prepare(EigenStamp stamp, std::si
         return VerifiedComparison(std::move(state));
     });
 }
+Result<VerifiedComparison> VerifiedComparison::prepare(EigenStamp stamp, std::size_t n,
+                                                       std::span<const ComparisonEntry> entries,
+                                                       ComparisonLimits cap,
+                                                       const std::stop_token& stop,
+                                                       const ExecutionBudget* clock) noexcept {
+    if (!n)
+        return std::unexpected(Failure(Code::InvalidInput, "comparison.order"));
+    if (n > std::numeric_limits<std::size_t>::max() / n)
+        return std::unexpected(Failure(Code::ResourceExceeded, "comparison.size"));
+    if (entries.size() != n * n)
+        return std::unexpected(Failure(Code::InvalidInput, "comparison.entries"));
+    auto builder = ComparisonColumns::start(stamp, n, cap, stop, clock);
+    if (!builder)
+        return std::unexpected(builder.error());
+    for (std::size_t j = 0; j < n; ++j) {
+        const auto column = entries.subspan(j, 1 + (n - 1) * n);
+        if (auto ok = builder->ingest(j, column, n, stop, clock); !ok)
+            return std::unexpected(ok.error());
+    }
+    return std::move(*builder).finish(stop, clock);
+}
 Result<ComparisonBounds> VerifiedComparison::bound(EigenStamp live,
                                                    std::span<const ComparisonEntry> entries,
                                                    ComparisonLimits cap,
@@ -221,10 +347,10 @@ Result<ComparisonBounds> VerifiedComparison::bound(EigenStamp live,
             throw Code::InvalidInput;
         if (n > cap.order)
             throw Code::ResourceExceeded;
-        work.reserve(n * n, 2 * sizeof(I));
-        // Each result has a numerator of at most 1024 bits and a
-        // denominator dividing 2^384. Allow for limb capacity growth.
-        work.reserve(n, 5 * sizeof(I) + sizeof(Q) + 16 * 64);
+        const auto plan = comparison_plan(n);
+        if (!plan)
+            throw plan.error();
+        work.reserve(1, plan->bound_bytes);
         Matrix c(n), w(n), b(n), v(n), next(n);
         for (std::size_t i = 0; i < n; ++i) {
             work.charge(1);
