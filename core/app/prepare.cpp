@@ -1,6 +1,7 @@
 #include "app/prepare.hpp"
 
 #include "app/catalog.hpp"
+#include "app/static_output.hpp"
 #include "io/static_files.hpp"
 
 namespace uvlas::app {
@@ -60,5 +61,77 @@ numeric::Result<void> prepare(const std::filesystem::path& path, const std::file
 numeric::Result<void> prepare(const io::ReferenceInput& source, const std::filesystem::path& si,
                               const std::stop_token& stop) noexcept {
     return certify(io::prepare_static_files(source, si, files, stop), stop);
+}
+namespace {
+io::StaticRunLimits run_limits() {
+    using namespace aero::detail;
+    const io::Rational width(1, boost::multiprecision::cpp_int(1) << 80);
+    const coupled::j1::Limits settings{
+        {trace, trace, 20},
+        {500000000, 8192},
+        200000000,
+        10000000,
+        {width, width, width, width},
+        {1000000, 1000000},
+        {{128ULL << 20, 16ULL << 20, 2000, 10000000, 2000000, 40000000},
+         Admission::Estimate,
+         1e-9,
+         20.,
+         1e-6}};
+    return {{{settings,
+              {{P1Precision::TwoWord, 1e-24, 1e-24}, 1e-20, 1e-20, 1e-20, 1e-20, 1e-20},
+              20,
+              1e-12},
+             {64ULL << 20},
+             trace,
+             {},
+             {},
+             trace,
+             1,
+             1,
+             1e-12,
+             1e-12,
+             1e-12},
+            {trace, {500000000, 8192}, {32768, 100000}, 32, 200000000, 10000000},
+            {}};
+}
+} // namespace
+numeric::Result<std::string> run_static(const io::ReferenceInput& source,
+                                        const std::filesystem::path& si, std::string_view seconds,
+                                        const std::stop_token& stop) noexcept try {
+    auto origin = source.check_origin(io::CaseUse::Run);
+    if (!origin)
+        return std::unexpected(origin.error());
+    auto recipe = io::SiRecipe::requirement(io::DecimalLiteral{seconds}, {0, 0, 1, 0}, decimal);
+    if (!recipe)
+        return std::unexpected(recipe.error());
+    auto step = recipe->materialize({16384, 100000});
+    if (!step)
+        return std::unexpected(step.error());
+    if (*step <= 0)
+        return std::unexpected(
+            numeric::Failure(numeric::Code::InvalidInput, "run.wake_age_step_seconds"));
+    auto destination = static_destination(source);
+    if (!destination)
+        return std::unexpected(destination.error());
+    auto model = io::prepare_static_files(source, si, files, stop);
+    if (!model)
+        return publish_static(source, *destination, *step, nullptr, std::unexpected(model.error()),
+                              stop);
+    auto result = io::run_static_plate(*model, {1, 1, model->plate().input().data().shell, 1, 1},
+                                       *step, run_limits(), stop);
+    return publish_static(source, *destination, *step, &model->numerics(), result, stop);
+} catch (const std::bad_alloc&) {
+    return std::unexpected(numeric::Failure(numeric::Code::ResourceExceeded, "run.alloc"));
+} catch (...) {
+    return std::unexpected(numeric::Failure(numeric::Code::InvalidInput, "run.input"));
+}
+numeric::Result<std::string> run_static(const std::filesystem::path& path,
+                                        const std::filesystem::path& si, std::string_view seconds,
+                                        const std::stop_token& stop) noexcept {
+    auto source = load_case(path, stop);
+    if (!source)
+        return std::unexpected(source.error());
+    return run_static(source->input(), si, seconds, stop);
 }
 } // namespace uvlas::app

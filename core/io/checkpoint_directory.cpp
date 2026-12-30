@@ -11,16 +11,6 @@
 #include <chrono>
 #include <limits>
 
-namespace uvlas::io::reference_detail {
-class RestartAccess {
-public:
-    static const Handle& root(const ReferenceInput& input) {
-        if (!input.origin_ || !input.origin_->root.valid())
-            throw Code::InvalidInput;
-        return input.origin_->root;
-    }
-};
-} // namespace uvlas::io::reference_detail
 namespace uvlas::io::checkpoint_detail {
 namespace {
 namespace native = checkpoint_native;

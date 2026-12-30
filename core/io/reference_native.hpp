@@ -130,6 +130,14 @@ struct Origin {
     Handle root, manifest;
     std::optional<NativeId> identity;
 };
+class RestartAccess {
+public:
+    static const Handle& root(const ReferenceInput& input) {
+        if (!input.origin_ || !input.origin_->root.valid())
+            throw Code::InvalidInput;
+        return input.origin_->root;
+    }
+};
 Info pin_manifest(const std::filesystem::path&, Origin&, DocumentBudget&, std::stop_token);
 void snapshot(const Handle&, Info, FileLimits, FileLimits&, DocumentBudget&, std::stop_token,
               std::vector<std::byte>&, const SourceDigest*);
