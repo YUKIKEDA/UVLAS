@@ -58,7 +58,7 @@
 | AE-06 | [design-decisions.md:59](../specs/design-decisions.md) | 3 | 0 | 0 |
 | AE-07 | [uvlm-integrated-specification.md:73](../specs/aero/uvlm-integrated-specification.md) | 88 | 36 | 1 |
 | BM-D01 | [beam-adopted-specification.md:9](../specs/structure/beam-adopted-specification.md) | 31 | 0 | 0 |
-| BM-D02 | [beam-adopted-specification.md:10](../specs/structure/beam-adopted-specification.md) | 13 | 0 | 0 |
+| BM-D02 | [beam-adopted-specification.md:10](../specs/structure/beam-adopted-specification.md) | 14 | 0 | 0 |
 | BM-D03 | [beam-adopted-specification.md:11](../specs/structure/beam-adopted-specification.md) | 11 | 0 | 0 |
 | BM-D04 | [beam-adopted-specification.md:12](../specs/structure/beam-adopted-specification.md) | 2 | 0 | 0 |
 | BM-D05 | [beam-adopted-specification.md:13](../specs/structure/beam-adopted-specification.md) | 18 | 0 | 0 |
@@ -69,7 +69,7 @@
 | CN-D01 | [connection-adopted-specification.md:9](../specs/structure/connection-adopted-specification.md) | 26 | 2 | 0 |
 | CN-D02 | [connection-adopted-specification.md:10](../specs/structure/connection-adopted-specification.md) | 8 | 0 | 0 |
 | CN-D03 | [connection-adopted-specification.md:11](../specs/structure/connection-adopted-specification.md) | 37 | 1 | 0 |
-| CN-D04 | [connection-adopted-specification.md:12](../specs/structure/connection-adopted-specification.md) | 34 | 0 | 0 |
+| CN-D04 | [connection-adopted-specification.md:12](../specs/structure/connection-adopted-specification.md) | 35 | 0 | 0 |
 | CN-D05 | [connection-adopted-specification.md:13](../specs/structure/connection-adopted-specification.md) | 7 | 0 | 0 |
 | CN-D06 | [connection-adopted-specification.md:14](../specs/structure/connection-adopted-specification.md) | 13 | 0 | 0 |
 | CN-D07 | [connection-adopted-specification.md:15](../specs/structure/connection-adopted-specification.md) | 22 | 0 | 0 |
@@ -92,7 +92,7 @@
 | FD-01 | [case-schema-fields.md:7](../specs/foundation/case-schema-fields.md) | 11 | 0 | 0 |
 | FD-02 | [case-schema-fields.md:18](../specs/foundation/case-schema-fields.md) | 6 | 6 | 0 |
 | FD-03 | [case-schema-fields.md:46](../specs/foundation/case-schema-fields.md) | 17 | 23 | 0 |
-| FD-04 | [case-schema-fields.md:63](../specs/foundation/case-schema-fields.md) | 7 | 1 | 1 |
+| FD-04 | [case-schema-fields.md:63](../specs/foundation/case-schema-fields.md) | 7 | 1 | 2 |
 | FD-05 | [case-schema-fields.md:83](../specs/foundation/case-schema-fields.md) | 39 | 6 | 1 |
 | FD-06 | [case-schema-fields.md:108](../specs/foundation/case-schema-fields.md) | 16 | 7 | 1 |
 | FD-07 | [case-schema-fields.md:136](../specs/foundation/case-schema-fields.md) | 6 | 5 | 0 |

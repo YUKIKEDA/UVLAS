@@ -258,6 +258,127 @@ struct Local {
         step();
         return result;
     }
+    using S = structure::shell::Scalar;
+    using Pose = std::array<PgTriple, 4>;
+    Pose pose(NodeView node) {
+        Pose out{};
+        out[0] = triple(field(node, "origin"));
+        for (Size i = 0; i < 3; ++i)
+            out[i + 1] = triple(at(field(node, "rotation"), i));
+        return out;
+    }
+    beam::Frame beam_node(const Pose& p) {
+        // The swept spar chart stays away from zero and pi. Verify
+        // every component after conversion to a unit quaternion.
+        const auto& x = p[1];
+        const auto& y = p[2];
+        const auto& z = p[3];
+        beam::Point axis{S(z[1] - y[2]), S(x[2] - z[0]), S(y[0] - x[1])};
+        const S norm = sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+        check(norm > 0);
+        const S factor = atan2(norm, S(x[0] + y[1] + z[2] - 1)) / norm;
+        for (auto& a : axis)
+            a *= factor;
+        auto rotation = take(beam::Rotation::exponential(axis));
+        const auto& q = rotation.quaternion();
+        for (unsigned i = 0; i < 3; ++i) {
+            const auto j = (i + 1) % 3, k = (i + 2) % 3;
+            const auto& r = p[i + 1];
+            check(abs(S(r[i]) - 1 + 2 * (q[j + 1] * q[j + 1] + q[k + 1] * q[k + 1])) < S("1e-42"));
+            check(abs(S(r[j]) - 2 * (q[i + 1] * q[j + 1] - q[0] * q[k + 1])) < S("1e-42"));
+            check(abs(S(r[k]) - 2 * (q[i + 1] * q[k + 1] + q[0] * q[j + 1])) < S("1e-42"));
+        }
+        return {{S(p[0][0]), S(p[0][1]), S(p[0][2])}, rotation};
+    }
+    using RectangleValues = std::array<Rational, 8>;
+    RectangleValues rectangle(NodeView node) {
+        supported(tag(node) == "rectangle" && tag(node, "warping") == "free");
+        const auto sides = field(node, "sides"), areas = field(node, "effective_shear");
+        return {value(at(sides, 0)),           value(at(sides, 1)),
+                value(field(node, "density")), value(field(node, "young")),
+                value(field(node, "poisson")), value(at(areas, 0)),
+                value(at(areas, 1)),           value(field(node, "torsion"))};
+    }
+    PgCaseSpar spar(std::span<const PgSkinLayout> groups, const PgSparLayout& layout,
+                    InputDocument::Identity request) {
+        using namespace structure::shell;
+        const auto model = field(ExternalAccess::root(catalog), "model");
+        const auto beams = field(model, "beams"), joints = field(model, "joints");
+        const auto ids = layout.beams;
+        check(layout.skin < groups.size() && !ids.empty() &&
+              ids.size() == groups[layout.skin].rows);
+        supported(beams.size() == ids.size() && joints.size() == ids.size() - 1);
+        std::vector<U> welds;
+        reserve(welds, joints);
+        welds.resize(joints.size());
+        std::vector<bool> seen;
+        charge<bool>(joints.size());
+        seen.resize(joints.size());
+        for (auto joint = joints.first(); joint; joint = joint->next()) {
+            supported(tag(here(*joint)) == "weld");
+            const auto first = field(*joint, "first"), second = field(*joint, "second");
+            supported(tag(first) == "beam" && tag(second) == "beam");
+            auto left = identifier(first, "id"), right = identifier(second, "id");
+            const auto a = tag(*joint, "first_end"), b = tag(*joint, "second_end");
+            check(a != b);
+            if (a == "start")
+                std::swap(left, right);
+            const auto it = std::find_if(ids.begin(), ids.end(), [&](U id) {
+                step();
+                return id == left;
+            });
+            check(it != ids.end() && it + 1 != ids.end() && it[1] == right);
+            const auto index = static_cast<Size>(it - ids.begin());
+            check(!seen[index]);
+            seen[index] = true;
+            welds[index] = identifier(*joint, "id");
+            const auto relative = pose(field(*joint, "relative"));
+            supported(relative == Pose{{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}}});
+        }
+        std::vector<SparReference> refs;
+        reserve(refs, beams);
+        Pose prior{};
+        RectangleValues section{};
+        for (const auto id : ids) {
+            const auto node = find(beams, id);
+            const auto coordinate = field(node, "coordinate"), frames = field(node, "nodes");
+            supported(tag(coordinate) == "arclength" && field(node, "loads").size() == 0);
+            const auto first = pose(at(frames, 0)), last = pose(at(frames, 1));
+            // Exact SI equality, before any projection of the axes.
+            if (!refs.empty())
+                check(first == prior);
+            prior = last;
+            const auto values = rectangle(field(node, "section"));
+            if (refs.empty())
+                section = values;
+            else
+                supported(values == section);
+            supported(value(field(node, "residual_energy")) == 0);
+            for (Size k = 0; k < 6; ++k) {
+                supported(value(at(field(node, "initial_strain"), k)) == 0);
+                const auto row = at(field(node, "viscosity"), k);
+                for (Size j = 0; j < 6; ++j)
+                    supported(value(at(row, j)) == 0);
+            }
+            refs.push_back(
+                {{beam_node(first), beam_node(last)}, S(value(field(coordinate, "length")))});
+        }
+        const auto& r = section;
+        beam::Rectangle rect{S(r[0]), S(r[1]), S(r[2]), S(r[3]),
+                             S(r[4]), S(r[5]), S(r[6]), "FD-04 rectangle"};
+        auto law = take(beam::rectangular_section(rect));
+        const S torsion = law.stiffness[3][3] * 2 * (1 + rect.poisson) / rect.young;
+        check(abs(S(r[7]) - torsion) < torsion * S("1e-42"));
+        law.stiffness[3][3] = S(r[7]) * rect.young / (2 * (1 + rect.poisson));
+        auto data = skins(groups, request);
+        const auto grid = data.skins[layout.skin].grid(layout.coordinate_tolerance);
+        auto mesh = take(
+            PgSparMesh::make(layout.profile, grid, layout.front, layout.density, law, stop, refs));
+        step();
+        charge<U>(ids.size());
+        return {std::move(data), std::move(mesh), std::move(rect),
+                std::vector<U>(ids.begin(), ids.end()), std::move(welds)};
+    }
     PgCasePatch prepare(U id, InputDocument::Identity request) {
         auto model = field(ExternalAccess::root(catalog), "model");
         const auto shell = find(field(model, "shells"), id);
@@ -335,5 +456,26 @@ read_wing_skins(const FieldCatalog& catalog, const InputDocument& requirements,
     return std::unexpected(numeric::Failure{numeric::Code::ResourceExceeded, "pg.skins"});
 } catch (...) {
     return std::unexpected(numeric::Failure{numeric::Code::InvalidInput, "pg.skins"});
+}
+numeric::Result<PgCaseSpar> read_wing_spar(const FieldCatalog& catalog,
+                                           const InputDocument& requirements,
+                                           std::span<const PgSkinLayout> groups,
+                                           const PgSparLayout& layout, PgPatchLimits limits,
+                                           DocumentBudget& budget, std::stop_token stop,
+                                           std::optional<PgPatchIssue>& issue) noexcept try {
+    auto& report = issue.emplace();
+    auto rows = take(catalog.match(requirements, limits.match, budget, stop, report.requirements));
+    auto result = Local{catalog, rows, limits, budget, stop, report}.spar(groups, layout,
+                                                                          *requirements.identity());
+    issue.reset();
+    return result;
+} catch (const numeric::Failure& f) {
+    return std::unexpected(f);
+} catch (numeric::Code code) {
+    return std::unexpected(numeric::Failure{code, "pg.spar.case"});
+} catch (const std::bad_alloc&) {
+    return std::unexpected(numeric::Failure{numeric::Code::ResourceExceeded, "pg.spar.case"});
+} catch (...) {
+    return std::unexpected(numeric::Failure{numeric::Code::InvalidInput, "pg.spar.case"});
 }
 } // namespace uvlas::io
