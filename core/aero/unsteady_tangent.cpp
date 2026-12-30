@@ -317,9 +317,14 @@ struct Action {
             const auto x = vector(now.dx.at(r.vertex));
             V result;
             if (r.stencil == Stencil::Trapezoid) {
-                // Constant independent prescribed velocity. Both endpoint
-                // derivatives vanish. This is the same old point, not a TE.
-                result = x - vector(past.at(r.id).position);
+                // The inherited material is already detached. Evaluate the
+                // parent field at its old vertex, not at the parent TE.
+                const auto j = out.transport.size();
+                const auto prior_rows = parent.wake.rows();
+                require(j < prior_rows.size() && prior_rows[j].id == r.id, Code::StaleGeneration);
+                const auto old_v =
+                    positions_only ? V{} : velocity(parent, prior_rows[j].vertex, parent_wind);
+                result = x - vector(past.at(r.id).position) - (old_v + v) * (h / Interval(2));
             } else if (r.stencil == Stencil::Birth) {
                 const auto old_v = positions_only ? V{} : velocity(parent, r.id.point, parent_wind);
                 result = x - vector(parent.dx.at(r.id.point)) - (old_v + v) * (h / Interval(2));
