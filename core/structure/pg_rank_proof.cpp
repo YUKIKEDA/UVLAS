@@ -1,5 +1,6 @@
 #include "structure/pg_rank_integer.hpp"
 
+#include <memory>
 #include <utility>
 
 namespace uvlas::structure::rank_detail {
@@ -148,9 +149,19 @@ void solve(const Discovery& lu, const std::vector<Int>& rhs, std::vector<Digit>&
 struct Fraction {
     Wide num = 0, den = 1;
 };
-bool recover(Wide value, const Wide& modulus, Fraction& x, Work& work) {
+// Only an exact, already proved column supplies a denominator hint. The
+// candidate must still pass the full row proof before any weight is published.
+struct Denominator {
+    Wide scale = 1, max_num = 0, max_den = 0;
+};
+bool recover(Wide value, const Wide& modulus, Fraction& x, Work& work, const Denominator* hint) {
+    if (hint) {
+        value = product(value, hint->scale, work);
+        work.charge(std::uint64_t{value.backend().size()} * modulus.backend().size());
+        value %= modulus;
+    }
     Wide a = modulus, b = 0, d = 1;
-    while (product(value, value, work) > modulus / 2) {
+    while (hint ? value > hint->max_num : product(value, value, work) > modulus / 2) {
         work.charge(std::uint64_t{a.backend().size()} * value.backend().size());
         const Wide q = a / value;
         a %= value;
@@ -158,8 +169,22 @@ bool recover(Wide value, const Wide& modulus, Fraction& x, Work& work) {
         b -= product(q, d, work);
         std::swap(b, d);
     }
-    if (d == 0 || product(d, d, work) > modulus / 2 || gcd(value, abs(d)) != 1)
+    if (d == 0 || (hint ? abs(d) > hint->max_den : product(d, d, work) > modulus / 2) ||
+        gcd(value, abs(d)) != 1)
         return false;
+    if (hint) {
+        // The Euclidean pair is dead here. Reuse it for the gcd with D.
+        a = value;
+        b = hint->scale;
+        while (b != 0) {
+            work.charge(std::uint64_t{a.backend().size()} * b.backend().size());
+            a %= b;
+            std::swap(a, b);
+        }
+        const Wide& common = a;
+        value = exact(value, common, work);
+        d = product(d, exact(hint->scale, common, work), work);
+    }
     x = {d < 0 ? -value : value, abs(d)};
     return true;
 }
@@ -173,6 +198,7 @@ struct Trial {
     const Square& square;
     Work& work;
     std::vector<Wide> residual;
+    Denominator* hint;
     bool prove(unsigned j, const std::vector<Fraction>& y, PgMap& weights) {
         Wide denominator = 1;
         for (const auto& x : y)
@@ -198,6 +224,8 @@ struct Trial {
             weights.push_back({k, fraction(product(y[k].num, Wide(matrix.scale[candidate]), work),
                                            product(y[k].den, Wide(matrix.scale[j]), work))});
         }
+        if (hint)
+            hint->scale = denominator;
         return true;
     }
     bool lift(unsigned j, PgMap& weights, unsigned& used) {
@@ -238,16 +266,30 @@ struct Trial {
             modulus = product(modulus, Wide(lu.p), work);
             if ((step & (step - 1)) != 0)
                 continue;
-            bool valid = true;
-            for (unsigned k = 0; k < r; ++k) {
-                if (k >= prior && residue[k] != 0)
-                    return false;
-                if (!recover(residue[k], modulus, y[k], work)) {
-                    valid = false;
-                    break;
+            bool later_pivot = false;
+            const auto attempt = [&](const Denominator* scale) {
+                for (unsigned k = 0; k < r; ++k) {
+                    if (k >= prior && residue[k] != 0) {
+                        later_pivot = true;
+                        return false;
+                    }
+                    if (!recover(residue[k], modulus, y[k], work, scale))
+                        return false;
                 }
+                return prove(j, y, weights);
+            };
+            bool valid = attempt(nullptr);
+            if (later_pivot)
+                return false;
+            if (!valid && hint && step > work.limits.digits / 2 && hint->scale > 1 &&
+                hint->scale < modulus) {
+                // Restore D*y rather than y. Reserve roughly a quarter of
+                // the modulus bits for denominator factors missing from D.
+                hint->max_den = Wide(1) << (mp::msb(modulus) / 4);
+                hint->max_num = (modulus / 2) >> (mp::msb(modulus) / 4);
+                valid = attempt(hint);
             }
-            if (valid && prove(j, y, weights)) {
+            if (valid) {
                 used = std::max(used, step);
                 return true;
             }
@@ -282,13 +324,21 @@ void publish(const Matrix& m, const Discovery& lu, PgRankData& out, Work& work) 
 }
 } // namespace
 void certify(const Matrix& m, PgRankData& out, Work& work) {
+    std::unique_ptr<Denominator> hint;
+    if (work.limits.denominator_bytes) {
+        if (work.limits.denominator_bytes < sizeof(Denominator))
+            throw Code::ResourceExceeded;
+        hint = std::make_unique<Denominator>();
+    }
     constexpr std::array<Digit, 4> primes{2147483647U, 2147483629U, 2147483587U, 2147483579U};
     for (unsigned attempt = 0; attempt < work.limits.primes; ++attempt) {
+        if (hint)
+            hint->scale = 1;
         Discovery lu{{}, {}, primes[attempt]};
         if (!discover(m, lu, work))
             continue;
         const auto square = restrict_rows(m, lu, work);
-        Trial trial{m, lu, square, work, std::vector<Wide>(m.row_scale.size())};
+        Trial trial{m, lu, square, work, std::vector<Wide>(m.row_scale.size()), hint.get()};
         std::vector<PgMap> coordinates(m.columns.size());
         unsigned used = 0;
         bool valid = true;
@@ -308,3 +358,8 @@ void certify(const Matrix& m, PgRankData& out, Work& work) {
     throw Code::RankUnresolved;
 }
 } // namespace uvlas::structure::rank_detail
+namespace uvlas::structure {
+std::uint64_t PgRank::denominator_bytes() noexcept {
+    return sizeof(rank_detail::Denominator);
+}
+} // namespace uvlas::structure

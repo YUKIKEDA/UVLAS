@@ -168,6 +168,12 @@ TEST_CASE("PG rank retries denominator primes and respects exact work and cancel
         REQUIRE(value.error().code == code);
     };
     fails(p, limits, Code::ResourceExceeded);
+    const auto bytes = PgRank::denominator_bytes();
+    fails(p, {16, 1000, budget.actions, 128, 4, bytes - 1}, Code::ResourceExceeded);
+    const auto same = PgRank::make(*d, p, {16, 1000, budget.actions, 128, 4, bytes});
+    REQUIRE(same);
+    REQUIRE(same->data().selected == rank->data().selected);
+    REQUIRE(same->data().actions == rank->data().actions);
     fails(p, {16, 1000, budget.actions, 128, 1}, Code::RankUnresolved);
     fails(p, {3, 1000, budget.actions, 128, 4}, Code::ResourceExceeded);
     fails(p, {16, 3, budget.actions, 128, 4}, Code::ResourceExceeded);
@@ -209,6 +215,48 @@ TEST_CASE("A modular dependency cannot hide a missing row or borrow a later pivo
             REQUIRE(out.coordinates[2][1].weight == Q(1, 2147483647));
         }
     }
+}
+TEST_CASE("PG reuses a proved denominator only within budget and with exact rows",
+          "[pg][SH-D05][N4-02][N4-08]") {
+    using namespace uvlas::structure::rank_detail;
+    // y=(1,1/1000,-70001/1000) in an integer row. At one digit the last
+    // numerator exceeds sqrt(p/2), but D*y is exactly recoverable for D=1000.
+    Matrix input{{1}, {1, 1, 1}, {{{0, 1000}}, {{0, 1}}, {{0, -70001}}}, 3};
+    const std::stop_token stop;
+    const auto bytes = PgRank::denominator_bytes();
+    const auto run = [&](std::uint64_t capacity, std::uint64_t actions) {
+        Work work{{16, 1000, actions, 1, 1, capacity}, stop};
+        PgRankData out{};
+        out.rows = {{PgField::R, 0, 0, {0, 0}}};
+        certify(input, out, work);
+        REQUIRE(out.selected == std::vector<unsigned>{0});
+        REQUIRE(out.coordinates.size() == 3);
+        for (std::size_t i = 0; i < 3; ++i) {
+            REQUIRE(out.coordinates[i].size() == 1);
+            const auto& entry = out.coordinates[i].front();
+            REQUIRE(entry.column == 0);
+            REQUIRE(entry.weight * 1000 == Q(input.columns[i].front().value));
+        }
+        return work.used;
+    };
+    const auto rejects = [&](std::uint64_t capacity, std::uint64_t actions, Code expected) {
+        try {
+            run(capacity, actions);
+        } catch (Code code) {
+            REQUIRE(code == expected);
+            return;
+        }
+        FAIL("accepted invalid recovery");
+    };
+    REQUIRE(bytes > 1);
+    rejects(bytes - 1, budget.actions, Code::ResourceExceeded);
+    rejects(0, budget.actions, Code::RankUnresolved);
+    const auto actions = run(bytes, budget.actions);
+    REQUIRE(run(bytes, actions) == actions);
+    rejects(bytes, actions - 1, Code::ResourceExceeded);
+    // The same residue as the successful solve must fail the original row.
+    input.columns.back().front().value -= 2147483647;
+    rejects(bytes, budget.actions, Code::RankUnresolved);
 }
 TEST_CASE("PG fixed integer overflow leaves the source intact", "[pg][N4-08]") {
     const Q x0(1, boost::multiprecision::cpp_int(1) << 1600);
