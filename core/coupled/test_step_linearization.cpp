@@ -13,7 +13,11 @@
 #include <Eigen/Cholesky>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <cmath>
+#include <complex>
+#include <iomanip>
 #include <limits>
+#include <sstream>
 
 namespace {
 using Parent = j1::TransientParent::Owner;
@@ -480,6 +484,78 @@ TEST_CASE("First real Arnoldi cycle rejects incomplete coverage at the loaded eq
         REQUIRE(d.diagnostics.converged == 0);
         REQUIRE(d.diagnostics.actions == quota.used);
         REQUIRE(quota.used == 6);
+    });
+}
+TEST_CASE("Loaded Ritz pair is reapplied to the full physical J1 history",
+          "[.][J1-D04][J1-D05][N4-07]") {
+    loaded_window([](const auto& t, const auto& model, const auto& parent, const auto& x,
+                     const auto& c, const auto&, const auto&) {
+        namespace num = uvlas::numeric;
+        const auto n = take(j1::history_dimension(model, parent));
+        const auto material = 12 * t.r.size() + 2;
+        const auto source = material + 15;
+        std::vector<double> direction(n), diagonal(n, 1);
+        direction[source] = 0x1p-7;
+        diagonal[source] = .25;
+        diagonal[material] = 2;
+        const j1::HistoryScaling policy{diagonal, 3, width, width, width, cap};
+        const num::EigenStamp stamp{x.key.model, x.key.trial, x.key.generation, 1, 2, 3, 4, 5};
+        const j1::RitzHistory op({model, x, {2}, policy, c, stamp, nullptr}, 1e-12);
+        const num::ArnoldiRequest request{stamp, 1, 8, 6, 1e-10, direction};
+        num::ActionQuota quota{64, 0};
+        const auto found =
+            num::largest_magnitude(op, request, {n, 2, 8, 6, 1 << 20, 1 << 22}, quota);
+        CAPTURE(n, quota.used);
+        REQUIRE(found.has_value());
+        REQUIRE(found->candidates.size() == 2);
+        const auto& a = found->candidates.front();
+        const auto& b = found->candidates.back();
+        REQUIRE(a.value.imag() != 0);
+        REQUIRE(b.value == std::conj(a.value));
+        REQUIRE(a.added_conjugate != b.added_conjugate);
+        REQUIRE(a.vector.size() == n);
+        REQUIRE(b.vector.size() == n);
+        std::vector<W> real(n), imag(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            REQUIRE(b.vector[i] == std::conj(a.vector[i]));
+            real[i] = take(num::two_product(diagonal[i], a.vector[i].real()));
+            imag[i] = take(num::two_product(diagonal[i], a.vector[i].imag()));
+        }
+        // P is real. One independent physical action per column checks both conjugates.
+        j1::FixedAgeWorkspace fresh;
+        const auto yr =
+            take(j1::apply_history_vector(model, x, {2}, real, width, c, {}, nullptr, &fresh));
+        const auto yi =
+            take(j1::apply_history_vector(model, x, {2}, imag, width, c, {}, nullptr, &fresh));
+        REQUIRE(yr.values.size() == n);
+        REQUIRE(yi.values.size() == n);
+        const auto unpack = [](W v) -> Q { return Q(v.hi) + Q(v.lo); };
+        const Q u(a.value.real()), v(a.value.imag());
+        Q peak = 0, scale = 0;
+        std::size_t row = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            const Q r(a.vector[i].real()), s(a.vector[i].imag()), d = Q(diagonal[i]) * 3;
+            const Q dr = unpack(yr.values[i]) / d - (u * r - v * s);
+            const Q di = unpack(yi.values[i]) / d - (v * r + u * s);
+            const Q square = dr * dr + di * di;
+            if (square > peak) {
+                peak = square;
+                row = i;
+            }
+            const Q magnitude = r * r + s * s;
+            if (magnitude > scale)
+                scale = magnitude;
+        }
+        REQUIRE(scale > 0);
+        const Q ratio = peak / scale;
+        const double residual = std::sqrt(ratio.convert_to<double>());
+        std::ostringstream report;
+        report << std::setprecision(17) << "mu=" << a.value << " lambda=" << 3.0 * a.value
+               << " row=" << row << " residual=" << residual;
+        CAPTURE(report.str(), found->diagnostics.backend_iterations.value_or(0));
+        // Observed residual only. This does not bound the physical action error.
+        REQUIRE(std::isfinite(residual));
+        REQUIRE(ratio <= Q(request.tolerance) * Q(request.tolerance));
     });
 }
 TEST_CASE("A loaded free age equilibrium holds its closed material window for one J1 step",
