@@ -99,9 +99,22 @@ public:
             poll();
             return TractionInput{std::move(plate), std::move(numerics), validated};
         } else {
+            const auto selected = point ? point->flutter_branch : std::nullopt;
+            if (selected) {
+                const auto search =
+                    require(read_flutter_search(catalog, request, limits.plate, budget, stop));
+                if (!std::ranges::any_of(search.intervals, [&](const auto& range) {
+                        return point->speed >= range.lower && point->speed <= range.upper;
+                    }))
+                    throw numeric::Failure(numeric::Code::InvalidInput, "flutter.speed");
+                if (point->speed == 0)
+                    throw numeric::Failure(numeric::Code::Unsupported, "speed.zero_free_wake_seed");
+            }
             auto input = require(read_static_plate(catalog, request, limits.plate, budget, stop,
-                                                   plate_issue, interval));
+                                                   plate_issue, interval, selected));
             auto numerics = policy(input);
+            if (selected && !numerics.scales.structural_velocity)
+                throw numeric::Failure(numeric::Code::InvalidInput, "flutter.structural_velocity");
             if (point) {
                 auto& remaining = numerics.execution.iterations;
                 if (point->iterations > remaining)
@@ -165,8 +178,8 @@ public:
     template <bool Flutter = false, class Parent>
     static numeric::Result<Prepared<Parent, Flutter>>
     files(const Parent&, const std::filesystem::path&, const StaticFileLimits&,
-          const std::stop_token&, InitialInterval* = nullptr,
-          InitialShellInput* = nullptr) noexcept;
+          const std::stop_token&, InitialInterval* = nullptr, InitialShellInput* = nullptr,
+          const speed_detail::Point* = nullptr) noexcept;
 };
 } // namespace static_detail
 
@@ -250,7 +263,8 @@ template <bool Flutter, class Parent>
 numeric::Result<static_detail::Preparation::Prepared<Parent, Flutter>>
 static_detail::Preparation::files(const Parent& parent, const std::filesystem::path& si_path,
                                   const StaticFileLimits& limits, const std::stop_token& stop,
-                                  InitialInterval* interval, InitialShellInput* fields) noexcept {
+                                  InitialInterval* interval, InitialShellInput* fields,
+                                  const speed_detail::Point* point) noexcept {
     Request request;
     const auto& source = [&]() -> const ReferenceInput& {
         if constexpr (std::is_same_v<Parent, CheckedCase>)
@@ -265,7 +279,7 @@ static_detail::Preparation::files(const Parent& parent, const std::filesystem::p
             request.pin(si_path, source.origin_->identity, budget, stop);
             return request.read(cap, limits, limits.total, budget, stop);
         },
-        limits.input, stop, &parent, interval, fields);
+        limits.input, stop, &parent, interval, fields, point);
 }
 
 numeric::Result<StaticInput> prepare_static_files(const ReferenceInput& source,
@@ -297,5 +311,14 @@ numeric::Result<FlutterSearch> prepare_flutter_search(const CheckedCase& source,
                                                       const StaticFileLimits& limits,
                                                       const std::stop_token& stop) noexcept {
     return static_detail::Preparation::files<true>(source, si_path, limits, stop);
+}
+numeric::Result<StaticInput> prepare_flutter_point(const CheckedCase& source,
+                                                   const std::filesystem::path& si,
+                                                   const StaticFileLimits& limits,
+                                                   std::uint64_t branch, const Rational& speed,
+                                                   const std::stop_token& stop) noexcept {
+    const speed_detail::Point point{speed, std::chrono::steady_clock::now(), 0, branch};
+    return static_detail::Preparation::files(source.input(), si, limits, stop, nullptr, nullptr,
+                                             &point);
 }
 } // namespace uvlas::io

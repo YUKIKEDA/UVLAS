@@ -86,6 +86,50 @@ def dimensions(case):
     if case["analysis"]["kind"] == "transient":
         for field in ("start", "end", "step"):
             add(f"/analysis/intervals/0/{field}", T)
+    elif case["analysis"]["kind"] == "flutter":
+        add("/analysis/step", T)
+        for endpoint in ("lower", "upper"):
+            add("/analysis/intervals/0/" + endpoint, V)
+        if case["analysis"]["wake"]["retention"]["kind"] == "closed_window":
+            for name, dim in (("duration", T), ("distance", L), ("error_budget", D)):
+                add("/analysis/wake/retention/" + name, dim)
+        rate = (0, 0, -1, 0)
+        add("/analysis/search/speed_absolute", V)
+        add("/analysis/search/speed_relative", D)
+        add("/analysis/search/growth_budget", rate)
+        association = "/analysis/search/mode_association/"
+        for name, dim in (
+            ("mac_minimum", D),
+            ("subspace_angle_maximum", A),
+            ("eigenvalue_absolute", rate),
+            ("eigenvalue_relative", D),
+        ):
+            add(association + name, dim)
+        branch = "/analysis/branches/0/continuation/"
+        for name in (
+            "initial_increment",
+            "minimum_increment",
+            "maximum_increment",
+            "arclength/speed_scale",
+        ):
+            add(branch + name, V)
+        for i, dim in enumerate((L, V, G, L, G)):
+            add(branch + f"arclength/state_scales/{i}/values", dim, 1 if i in (2, 4) else 3)
+        for name in (
+            "eigenvalue_scale",
+            "seed/value/real",
+            "seed/value/imaginary",
+            "backend_tolerance",
+        ):
+            add("/numerics/eigen/" + name)
+        for name in (
+            "residual",
+            "normalization",
+            "orthogonality",
+            "association_absolute",
+            "association_relative",
+        ):
+            add("/numerics/eigen/requirements/" + name)
     else:
         add("/analysis/speed/value", V)
     for i, obs in enumerate(case["observations"]):
@@ -324,6 +368,23 @@ def make(output, label):
             analysis["intervals"][0]["end"] = 0.9
         if label == "solve-start-branch":
             initial["branch"] = "2"
+    if label.startswith("solve-flutter"):
+        flutter = json.loads(source.read_bytes())["schema_examples"]["coupled_flutter"]
+        analysis = case["analysis"] = flutter["analysis"]
+        analysis.update(step=0.25, intervals=[{"lower": 6, "upper": 8}])
+        analysis["search"]["maximum_points"] = 5
+        analysis["branches"][0]["continuation"]["maximum_points"] = 5
+        if label != "solve-flutter-all":
+            analysis["wake"]["retention"] = {
+                "kind": "closed_window",
+                "duration": 0.375 if label == "solve-flutter-half" else 0.5,
+                "distance": 1,
+                "error_budget": 0.01,
+            }
+        if label == "solve-flutter-short":
+            case["numerics"]["wake_rows"]["maximum_rows"] = 1
+        eigen = case["numerics"]["eigen"] = flutter["numerics"]["eigen"]
+        eigen["limits"]["maximum_order"] = 1000
     raw = json.dumps(case, separators=(",", ":")).encode()
     rows = dimensions(case)
     if label == "core-tolerance":
@@ -354,6 +415,10 @@ for name in [
     "solve-free-plus",
     "solve-start-free-zero",
     "solve-start-free-plus",
+    "solve-flutter-free-plus",
+    "solve-flutter-all",
+    "solve-flutter-half",
+    "solve-flutter-short",
     "solve-start-steps",
     "solve-start-rows",
     "solve-start-physical",

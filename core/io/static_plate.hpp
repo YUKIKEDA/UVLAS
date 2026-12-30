@@ -17,6 +17,12 @@ struct InitialInterval {
     std::uint64_t maximum_steps{};
     bool physical{};
 };
+// A physical time window, not a row-capacity policy. The distance and
+// error targets remain to be assessed against the actual equilibrium.
+struct FlutterWindow {
+    Rational step, duration, distance, error_budget;
+    unsigned intervals;
+};
 struct PlateFields {
     InputDocument::Identity source, requirements;
     std::uint64_t shell, geometry, support, layer, material, branch, surface, root_boundary;
@@ -29,6 +35,7 @@ struct PlateFields {
     unsigned chordwise, spanwise;
     std::uint64_t wake_capacity;
     bool free_transport{};
+    std::optional<FlutterWindow> window;
     Rational speed, fluid_density, core_radius;
     structure::PgTriple wind, transport, moment_origin;
     Rational reference_density, reference_speed, area, chord, span;
@@ -64,5 +71,6 @@ public:
 [[nodiscard]] numeric::Result<StaticPlate>
 read_static_plate(const FieldCatalog&, const InputDocument& requirements, StaticPlateLimits,
                   DocumentBudget&, std::stop_token, std::optional<StaticPlateIssue>&,
-                  InitialInterval* transient = nullptr) noexcept;
+                  InitialInterval* transient = nullptr,
+                  std::optional<std::uint64_t> flutter_branch = {}) noexcept;
 } // namespace uvlas::io

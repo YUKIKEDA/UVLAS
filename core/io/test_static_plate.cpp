@@ -1,6 +1,7 @@
 #include "app/catalog.hpp"
 #include "coupled/advance_j1.hpp"
 #include "io/case_history.hpp"
+#include "io/flutter_search.hpp"
 #include "io/prepare_static_plate.hpp"
 #include "io/prescribed_checkpoint.hpp"
 #include "io/static_execution.hpp"
@@ -690,6 +691,85 @@ j1::InitialLimits prescribed_limits(const StaticRunLimits& cfg) {
         exact};
     return initial;
 }
+TEST_CASE("Flutter Case prepares the selected PG branch and its own material window",
+          "[CS-02][J1-D04][J1-D05][J1-D07][UW-D04]") {
+    const auto directory = std::filesystem::path(UVLAS_PLATE_INPUTS);
+    const auto& host = uvlas::app::acquisition;
+    const StaticFileLimits policy{
+        {{1}, {2}, host.input, host.input, host.catalog, cap, prep, 500000000},
+        host.manifest,
+        host.manifest,
+        host.manifest,
+        256 * 1024};
+    const std::string loaded = "solve-flutter-free-plus";
+    auto point = [&](const std::string& label, std::uint64_t branch = 1,
+                     const Rational& speed = 8) {
+        const auto checked = uvlas::app::load_case(directory / (label + ".json"));
+        REQUIRE(checked);
+        return prepare_flutter_point(*checked, directory / (label + ".si"), policy, branch, speed);
+    };
+    SECTION("wrong point or uncertifiable finite time window") {
+        auto reject = [&](const std::string& label, Code expected, std::uint64_t branch = 1,
+                          const Rational& speed = 8) {
+            CAPTURE(label, branch, speed);
+            const auto failed = point(label, branch, speed);
+            REQUIRE_FALSE(failed);
+            REQUIRE(failed.error().code == expected);
+        };
+        reject(loaded, Code::InvalidInput, 2);
+        reject(loaded, Code::InvalidInput, 1, 5);
+        reject(loaded, Code::InvalidInput, 1, 9);
+        reject("solve-flutter-all", Code::Unsupported);
+        reject("solve-flutter-half", Code::Unsupported);
+        reject("solve-flutter-short", Code::ResourceExceeded);
+    }
+    SECTION("loaded equilibrium has the same invariant response as the single point") {
+        auto input = point(loaded);
+        if (!input)
+            FAIL(input.error().operation.data()
+                 << " code " << static_cast<int>(input.error().code));
+        const auto& data = input->plate().input().data();
+        REQUIRE(data.window);
+        REQUIRE(data.branch == 1);
+        REQUIRE(data.free_transport);
+        REQUIRE(data.window->step == Rational(1, 4));
+        REQUIRE(data.window->duration == Rational(1, 2));
+        REQUIRE(data.window->distance == 1);
+        REQUIRE(data.window->error_budget == Rational(1, 100));
+        REQUIRE(data.wake_capacity == 100);
+        REQUIRE(data.window->intervals == 2);
+        REQUIRE(input->plate().seed().values.size() == 72);
+        const auto wind = data.wind;
+        auto cfg = run_limits();
+        const auto initial = prescribed_limits(cfg);
+        j1::TransientControls controls{initial.transient, {1ULL << 26, 90, 100}, 1e-12, .25, 8, 10};
+        controls.endpoint.projection = initial.work;
+        controls.endpoint.projection->bytes = 24ULL << 30;
+        controls.endpoint.plate.integration.bytes = 24ULL << 30;
+        controls.endpoint.value.reduced = controls.endpoint.derivative.reduced =
+            Rational(controls.force_tolerance) * Rational(controls.linear_fraction) / 8;
+        const uvlas::coupled::transfer::Key key{3, 4, 1, 5, 6};
+        const auto mismatch = CaseHistory::prepare_flutter(std::move(*input), key, cfg, controls);
+        REQUIRE_FALSE(mismatch);
+        REQUIRE(mismatch.error().code == Code::InvalidInput);
+        cfg.wake_intervals = data.window->intervals;
+        const auto history = CaseHistory::prepare_flutter(std::move(*input), key, cfg, controls);
+        if (!history)
+            FAIL(history.error().operation.data()
+                 << " code " << static_cast<int>(history.error().code));
+        speed_test::SpeedProbe visitor;
+        const auto visited = visitor.visit(8, wind, **history, {});
+        if (!visited)
+            FAIL(visited.error().operation.data()
+                 << " code " << static_cast<int>(visited.error().code));
+        REQUIRE(visitor.samples.size() == 1);
+        const auto& sample = visitor.samples[0];
+        REQUIRE(sample.iterations > 0);
+        REQUIRE(std::abs(std::abs(sample.circulation) - 0.14488393778202927) < 1e-10);
+        REQUIRE(std::abs(sample.response + 0.00065105541454521) < 1e-12);
+    }
+}
+
 TEST_CASE("Case speed uses each wind component's own SI bounds", "[CS-02][J1-D04][IO4-01]") {
     const auto source = file("solve-start-free-zero.json");
     auto side = file("solve-start-free-zero.si");

@@ -43,9 +43,13 @@ reference_detail::Handle output_parent(const PrescribedCheckpoint& disk) {
         throw Failure(error.code, "interval.checkpoint_parent");
     }
 }
-StaticRun solve_plate(const StaticInput& input, coupled::transfer::Key key,
-                      const Rational& age_step, const StaticRunLimits& limits,
-                      numeric::ExecutionBudget& execution, const std::stop_token& stop) {
+struct SolvedPlate {
+    coupled::j1::Conditions flow;
+    StaticRun::Solution solution;
+};
+SolvedPlate equilibrium(const StaticInput& input, coupled::transfer::Key key,
+                        const Rational& age_step, const StaticRunLimits& limits,
+                        numeric::ExecutionBudget& execution, const std::stop_token& stop) {
     if (stop.stop_requested())
         throw Failure(Code::Cancelled, "static.start");
     const auto& plate = input.plate();
@@ -69,6 +73,16 @@ StaticRun solve_plate(const StaticInput& input, coupled::transfer::Key key,
     } else
         parent = take(j1::solve(plate.trial(), plate.seed(), flow, options, stop, &execution));
     (void)take(execution.inspect(stop));
+    return {std::move(flow), std::move(parent)};
+}
+StaticRun solve_plate(const StaticInput& input, coupled::transfer::Key key,
+                      const Rational& age_step, const StaticRunLimits& limits,
+                      numeric::ExecutionBudget& execution, const std::stop_token& stop) {
+    namespace j1 = coupled::j1;
+    const auto& plate = input.plate();
+    if (plate.input().data().window)
+        throw Failure(Code::Unsupported, "static.flutter");
+    auto [flow, parent] = equilibrium(input, key, age_step, limits, execution, stop);
     const auto* free = std::get_if<j1::FreeEquilibrium>(&parent);
     const j1::EquilibriumState& result = free ? free->branch : std::get<j1::Equilibrium>(parent);
     const auto& state = result.solution;
@@ -115,9 +129,8 @@ numeric::WordPair material_step(const Rational& age_step) {
         throw Failure(Code::PrecisionUnresolved, "initial.age");
     return {hi, lo};
 }
-coupled::j1::TransientModel material_model(const StaticInput& input, const StaticRun& steady,
-                                           numeric::WordPair step) {
-    const auto& a = steady.branch().conditions;
+coupled::j1::TransientModel
+material_model(const StaticInput& input, const coupled::j1::Conditions& a, numeric::WordPair step) {
     auto next = a.key;
     if (next.trial == std::numeric_limits<std::uint64_t>::max())
         throw Failure(Code::ResourceExceeded, "initial.trial");
@@ -146,7 +159,7 @@ numeric::Result<T> with_initial(const PrescribedInput& source, coupled::transfer
             throw Failure(Code::InvalidInput, "initial.age");
         const auto step = material_step(age_step);
         auto steady = solve_plate(input, key, age_step, limits, execution, stop);
-        const auto model = material_model(input, steady, step);
+        const auto model = material_model(input, steady.branch().conditions, step);
         const auto& plate = input.plate();
         // Coupled static input admits no applied structural loads.
         const structure::PgValues load(plate.reference().size());
@@ -167,7 +180,7 @@ numeric::Result<T> with_initial(const PrescribedInput& source, coupled::transfer
     });
 }
 } // namespace
-CaseHistory::CaseHistory(std::unique_ptr<const PrescribedInput> source,
+CaseHistory::CaseHistory(std::unique_ptr<const StaticInput> source,
                          coupled::j1::TransientModel model, coupled::j1::TransientControls controls,
                          coupled::j1::TransientParent::Owner parent,
                          const coupled::j1::Conditions& a, numeric::ExecutionBudget&& clock,
@@ -176,7 +189,7 @@ CaseHistory::CaseHistory(std::unique_ptr<const PrescribedInput> source,
       model_(std::move(model)),
       controls_(std::move(controls)),
       velocity_(parent->current().position.size()),
-      load_(source_->equilibrium().plate().reference().size()),
+      load_(source_->plate().reference().size()),
       endpoint_{parent,
                 model_.grid.key,
                 parent->current().time + model_.plate.step,
@@ -206,13 +219,32 @@ numeric::Result<CaseHistory::Owner>
 CaseHistory::prepare(PrescribedInput&& raw, coupled::transfer::Key key,
                      const StaticRunLimits& limits, const coupled::j1::TransientControls& controls,
                      const std::stop_token& stop) noexcept {
+    if (raw.interval().physical)
+        return std::unexpected(Failure(Code::Unsupported, "history.equilibrium"));
+    return prepare_equilibrium(std::move(raw.equilibrium_), &raw.interval().step, key, limits,
+                               controls, stop);
+}
+numeric::Result<CaseHistory::Owner> CaseHistory::prepare_flutter(
+    StaticInput&& raw, coupled::transfer::Key key, const StaticRunLimits& limits,
+    const coupled::j1::TransientControls& controls, const std::stop_token& stop) noexcept {
+    const auto& window = raw.plate().input().data().window;
+    if (!window || window->intervals != limits.wake_intervals)
+        return std::unexpected(Failure(Code::InvalidInput, "history.flutter_window"));
+    return prepare_equilibrium(std::move(raw), nullptr, key, limits, controls, stop);
+}
+numeric::Result<CaseHistory::Owner>
+CaseHistory::prepare_equilibrium(StaticInput&& raw, const Rational* transient_step,
+                                 coupled::transfer::Key key, const StaticRunLimits& limits,
+                                 const coupled::j1::TransientControls& controls,
+                                 const std::stop_token& stop) noexcept {
     namespace j1 = coupled::j1;
-    return execute<Owner>(raw.equilibrium(), limits, stop, [&](auto& clock) {
-        if (!raw.equilibrium().plate().input().data().free_transport || raw.interval().physical)
+    return execute<Owner>(raw, limits, stop, [&](auto& clock) {
+        if (!raw.plate().input().data().free_transport)
             throw Failure(Code::Unsupported, "history.equilibrium");
-        auto source = std::make_unique<const PrescribedInput>(std::move(raw));
-        const auto& input = source->equilibrium();
-        const auto& h = source->interval().step;
+        auto source = std::make_unique<const StaticInput>(std::move(raw));
+        const auto& input = *source;
+        const auto& h =
+            transient_step ? *transient_step : input.plate().input().data().window->step;
         const auto step = material_step(h);
         const auto& policy = input.numerics();
         const auto options = take(apply_static_policy(policy, limits.solver));
@@ -258,9 +290,13 @@ CaseHistory::prepare(PrescribedInput&& raw, coupled::transfer::Key key,
         structure::chart_detail::storage<aero::detail::MaterialPosition>(
             work, width * limits.wake_intervals);
         work.charge(width * limits.wake_intervals);
-        const auto steady = solve_plate(input, key, h, limits, clock, stop);
-        auto model = material_model(input, steady, step);
-        const auto& eq = std::get<j1::FreeEquilibrium>(steady.equilibrium);
+        // Modal observations belong to the eigen packet. Do not try
+        // to emit a flutter mode as a static point, force or reaction.
+        const auto steady = transient_step
+                                ? solve_plate(input, key, h, limits, clock, stop).equilibrium
+                                : equilibrium(input, key, h, limits, clock, stop).solution;
+        const auto& eq = std::get<j1::FreeEquilibrium>(steady);
+        auto model = material_model(input, eq.branch.conditions, step);
         auto parent = take(j1::steady_free_parent(model, eq, options, c.endpoint, stop, &clock));
         const auto order = take(j1::history_dimension(model, parent));
         Owner result(new CaseHistory(std::move(source), std::move(model), std::move(c),
