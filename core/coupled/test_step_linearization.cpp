@@ -1,10 +1,13 @@
 #include "aero/wake_history.hpp"
 #include "coupled/advance_j1.hpp"
+#include "coupled/history_vector.hpp"
 #include "coupled/initial_j1.hpp"
 #include "coupled/steady_parent.hpp"
 #include "coupled/test_recovery_trial.hpp"
 
 #include <catch2/generators/catch_generators.hpp>
+
+#include <limits>
 
 namespace {
 using Parent = j1::TransientParent::Owner;
@@ -295,22 +298,12 @@ TEST_CASE("A loaded free age equilibrium holds its closed material window for on
     REQUIRE_FALSE(saved);
     REQUIRE(saved.error().code == Code::CheckpointIncompatible);
     REQUIRE_FALSE(w.trial({}, {}, e.flow.growth));
-    auto d = s.zero(parent);
-    d.current.time = parent->current().time;
-    d.earlier.time = parent->earlier().time;
-    d.earlier.origin = PlateOrigin::Physical;
-    d.prior = d.circulation;
-    d.initial.clear();
     std::vector<flow::MaterialPosition> positions;
     for (const auto& row : w.rows()) {
-        d.material.push_back({row.id, {}, {}});
         auto id = row.id;
         ++id.epoch.value;
         positions.push_back({id, row.position});
     }
-    for (const auto& b : w.bands())
-        if (b.epoch != w.material_epoch())
-            d.released.push_back({b.trailing, b.epoch, {}});
     auto key = parent->grid().key;
     ++key.trial;
     j1::TransientInput x{parent,
@@ -323,13 +316,23 @@ TEST_CASE("A loaded free age equilibrium holds its closed material window for on
     // Perturb the previous position of the surviving material point.
     // At the new tail BDF2 contributes -1/3 times this increment plus
     // the response of the full induced velocity and structural solve.
-    d.material[2].previous[0].hi = 0x1p-9;
-    const auto result = take(j1::apply_fixed_age_linearization(model, x, d, {2}, c));
+    const auto material = 12 * t.r.size() + 2;
+    std::vector<W> input(material + 4 * 6 + 2);
+    REQUIRE(take(j1::history_dimension(model, parent)) == input.size());
+    input[material + 2 * 6 + 3].hi = 0x1p-9;
+    const auto product = take(j1::apply_history_vector(model, x, {2}, input, width, c));
+    REQUIRE(product.values.size() == input.size());
+    REQUIRE(product.conversion <= width);
+    const auto& result = product.step;
     REQUIRE(result.products > 0);
     REQUIRE(result.maximum_scaled <= Q(c.linear_fraction));
-    const auto x_next = total(result.next.material[0].position[0]);
+    const auto x_next = total(product.values[material]);
+    REQUIRE(product.values[material].hi == result.next.material[0].position[0].hi);
+    REQUIRE(product.values[material].lo == result.next.material[0].position[0].lo);
+    REQUIRE(total(product.values[material + 3]) == 0);
     const auto vx = center(result.action.flow.transport[0].velocity[0]);
     REQUIRE(x_next < 0);
+    REQUIRE(std::abs(vx) > e.flow.growth.history_tolerance);
     REQUIRE(std::abs((3 * x_next + 0x1p-9) / (2 * a.step.convert_to<double>()) - vx) <=
             e.flow.growth.history_tolerance * c.linear_fraction);
     REQUIRE(total(result.next.material[0].previous[0]) == 0);
@@ -405,6 +408,64 @@ TEST_CASE("Fixed age retires a complete strip and shifts material history by bir
     // delta X_new = (4 * 7/8 - 1/2) / 3, not a copied age slot.
     REQUIRE(std::abs(total(first.next.material[0].position[0]) - 1) < 1e-12);
     REQUIRE(total(first.next.material[0].previous[0]) == .875);
+    // Independent coordinate count: two time levels of the free plate,
+    // two scalar bound strengths, four material pairs and two detached bands.
+    const auto plate = 12 * t.r.size();
+    const auto material = plate + 2;
+    const auto size = material + 24 + 2;
+    REQUIRE(take(j1::history_dimension(t.model, p)) == size);
+    std::vector<W> input(size);
+    input[material].hi = 17;
+    input[material + 12] = {.875, 0x1p-70};
+    input[material + 15].hi = .5;
+    if (transport == flow::Transport::Prescribed)
+        input[size - 2].hi = 1;
+    auto product = [&](const auto& values, std::stop_token token = {}) {
+        return j1::apply_history_vector(t.model, x, {2}, values, width, c, token);
+    };
+    const auto mapped = take(product(input));
+    REQUIRE(mapped.values.size() == size);
+    REQUIRE(mapped.conversion <= width);
+    REQUIRE(std::abs(total(mapped.values[material]) - 1) < 1e-12);
+    REQUIRE(mapped.values[material + 3].hi == .875);
+    REQUIRE(mapped.values[material + 3].lo == 0x1p-70);
+    for (std::size_t i = 0; i < size; ++i)
+        if (i != material && i != material + 3)
+            REQUIRE(std::abs(total(mapped.values[i])) < 1e-12);
+    const auto twice = take(product(mapped.values));
+    for (auto word : twice.values)
+        REQUIRE(std::abs(total(word)) < 1e-12);
+    auto wrong = t.model;
+    wrong.air_density *= 2;
+    REQUIRE_FALSE(j1::history_dimension(wrong, p));
+    // Exercise distinct structural, bound and detached inputs. The exact
+    // history shift must not depend on the iterative current-step solution.
+    std::vector<W> active(size);
+    const auto n = 3 * t.r.size();
+    active[0] = {0x1p-24, 0x1p-90};
+    active[n + 1].hi = -0x1p-23;
+    active[plate].hi = 0x1p-22;
+    active[plate + 1].hi = -0x1p-21;
+    active.back().hi = 0x1p-20;
+    const auto advanced = take(product(active));
+    REQUIRE(advanced.values[2 * n].hi == active[0].hi);
+    REQUIRE(advanced.values[2 * n].lo == active[0].lo);
+    REQUIRE(advanced.values[3 * n + 1].hi == active[n + 1].hi);
+    REQUIRE(advanced.values[plate + 1].hi == active[plate].hi);
+    REQUIRE(advanced.values[size - 2].hi == active.back().hi);
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    const auto interrupted = product(input, cancelled.get_token());
+    REQUIRE_FALSE(interrupted);
+    REQUIRE(interrupted.error().code == Code::Cancelled);
+    input.back().lo = std::numeric_limits<double>::infinity();
+    const auto nonfinite = product(input);
+    REQUIRE_FALSE(nonfinite);
+    REQUIRE(nonfinite.error().code == Code::InvalidInput);
+    input.pop_back();
+    const auto short_input = product(input);
+    REQUIRE_FALSE(short_input);
+    REQUIRE(short_input.error().code == Code::InvalidInput);
     const auto second = take(apply(first.next));
     REQUIRE(second.next.owner == p);
     for (const auto& row : second.next.material)
