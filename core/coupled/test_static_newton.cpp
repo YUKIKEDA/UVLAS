@@ -1,6 +1,9 @@
 #include "coupled/free_age.hpp"
 #include "coupled/inherited_flow.hpp"
+#include "coupled/static_rank.hpp"
 #include "coupled/test_j1_plate.hpp"
+
+#include <iostream>
 
 namespace {
 namespace ad = uvlas::aero::detail;
@@ -503,5 +506,216 @@ TEST_CASE("Monolithic steady solve updates the plate and all free ages", "[J1-D0
                 REQUIRE(abs(r) < Q(1, 1000000000));
     }
     REQUIRE(seed == p.free(p.reference));
+}
+TEST_CASE("Speed prediction moves the full free sheet before Newton correction",
+          "[J1-D02][J1-D04][J1-D08]") {
+    const auto p = make_plate(Q(1, 8));
+    auto trial = p.trial();
+    trial.material.young = 10000000;
+    const auto seed = p.free(p.reference);
+    const auto id = p.chart.data().id;
+    const auto cfg = settings();
+    const Q tol(8, 10000000000LL);
+    const j1::TransportCriteria scales{{8, 8, 8}, {tol, tol, tol}, {1, 1, 1}};
+    auto check = [&](int angle) {
+        auto a = conditions(angle);
+        a.intervals = 2;
+        for (unsigned k = 0; k < 3; ++k)
+            a.transport[k] = Q(a.wind[k].hi);
+        auto scale = [&](double factor) {
+            auto b = a;
+            ++b.key.generation;
+            for (unsigned k = 0; k < 3; ++k) {
+                b.wind[k] = take(uvlas::numeric::two_product(a.wind[k].hi, factor));
+                b.transport[k] = Q(b.wind[k].hi) + Q(b.wind[k].lo);
+            }
+            return b;
+        };
+        const auto target = scale(1.125);
+        const auto wake = take(j1::seed_free(trial, {id, seed}, a, limits));
+        const auto parent = take(j1::solve_free(trial, {id, seed}, a, wake, scales, cfg));
+        const Q ratio(1, 8);
+        auto run = [&](const j1::Conditions& next, const std::stop_token& stop = {}) {
+            return j1::predict_free(trial, parent, next, ratio, scales, cfg, stop);
+        };
+        if (!angle) {
+            std::stop_source cancel;
+            cancel.request_stop();
+            const auto result = run(target, cancel.get_token());
+            REQUIRE_FALSE(result);
+            REQUIRE(result.error().code == Code::Cancelled);
+            auto bad = target;
+            bad.key.generation = a.key.generation;
+            REQUIRE_FALSE(run(bad));
+            bad = target;
+            bad.transport[1] += 1;
+            REQUIRE_FALSE(run(bad));
+            bad = target;
+            bad.wind[0].hi = 1.;
+            bad.transport[0] = 1;
+            REQUIRE_FALSE(run(bad));
+            bad = target;
+            bad.density *= 2;
+            REQUIRE_FALSE(run(bad));
+            bad = target;
+            bad.wind[0].hi = 0x1p-100;
+            bad.transport[0] = Q(bad.wind[0].hi);
+            REQUIRE_FALSE(run(bad));
+            auto low = cfg;
+            low.krylov.bytes = 1;
+            const auto denied = j1::predict_free(trial, parent, target, ratio, scales, low);
+            REQUIRE_FALSE(denied);
+            REQUIRE(denied.error().code == Code::ResourceExceeded);
+        }
+        const auto predicted = take(run(target));
+        REQUIRE(predicted.increment.actions > 0);
+        REQUIRE(predicted.wake.size() == 6);
+        REQUIRE(predicted.free.size() == seed.size());
+        if (!angle) {
+            REQUIRE(predicted.free == seed);
+            for (std::size_t i = 0; i < 6; ++i) {
+                const auto y = predicted.wake[i].current[1];
+                const auto before = parent.wake[i].current[1];
+                REQUIRE(abs(Q(y.hi) + Q(y.lo) - Q(before.hi) - Q(before.lo) + Q(i / 3 + 1, 2)) <
+                        Q(1, 10000000000LL));
+            }
+        } else {
+            REQUIRE(predicted.free != parent.branch.free);
+            // At fixed geometry the force is quadratic and transport is
+            // linear in speed. The symmetric difference here is exact
+            // before solver rounding and needs no differencing step tuning.
+            PgValues dq = predicted.free;
+            for (std::size_t i = 0; i < dq.size(); ++i)
+                for (unsigned k = 0; k < 3; ++k)
+                    dq[i][k] -= parent.branch.free[i][k];
+            auto dx = predicted.wake;
+            for (std::size_t i = 0; i < dx.size(); ++i)
+                for (unsigned k = 0; k < 3; ++k) {
+                    const auto j = 3 * (dq.size() + i) + k;
+                    dx[i].current[k] = {predicted.increment.value.at(j),
+                                        predicted.increment.low.at(j)};
+                }
+            const PgChartInput base{id, parent.branch.free};
+            const auto tangent =
+                take(j1::linearize_free(trial, base, {{id, dq}, ad::EliminateCirculation{}}, a,
+                                        parent.wake, dx, cfg.tangent));
+            const auto plus =
+                take(j1::evaluate_free(trial, base, target, parent.wake, cfg.tangent));
+            const auto minus =
+                take(j1::evaluate_free(trial, base, scale(.875), parent.wake, cfg.tangent));
+            auto compare = [](const PgValues& action, const PgValues& high, const PgValues& low,
+                              const Q& bound) {
+                REQUIRE(action.size() == high.size());
+                REQUIRE(action.size() == low.size());
+                for (std::size_t i = 0; i < action.size(); ++i)
+                    for (unsigned k = 0; k < 3; ++k) {
+                        CAPTURE(i, k);
+                        const Q residual = action[i][k] + (high[i][k] - low[i][k]) / 2;
+                        REQUIRE(abs(residual) < bound);
+                    }
+            };
+            compare(tangent.coupled.derivative.dual.free_force, plus.value.dual.free_force,
+                    minus.value.dual.free_force, Q(1, 1000000000));
+            compare(tangent.transport_derivative.residual, plus.age.residual, minus.age.residual,
+                    tol);
+        }
+        const auto corrected =
+            take(j1::solve_free(trial, {id, predicted.free}, target, predicted.wake, scales, cfg));
+        REQUIRE(corrected.branch.conditions.key == target.key);
+        REQUIRE(corrected.branch.history.back().force <= cfg.force_scale * cfg.force_relative);
+        if (angle) {
+            REQUIRE(corrected.branch.history.size() > 1);
+            REQUIRE(corrected.branch.free != predicted.free);
+            REQUIRE(corrected.branch.history.back().force < corrected.branch.history.front().force);
+        }
+        for (std::size_t i = 0; i < 6; ++i)
+            for (unsigned k = 0; k < 3; ++k)
+                REQUIRE(abs(corrected.transport.residual[i][k]) + corrected.transport.width[i][k] <=
+                        tol);
+    };
+    SECTION("exact uniform sheet and unsupported changes") {
+        check(0);
+    }
+    SECTION("inclined wing with two ages") {
+        check(1);
+    }
+}
+TEST_CASE("Loaded steady free sheet has regular original static columns",
+          "[.static-rank][J1-D08][J1-D04]") {
+    const auto p = make_plate(Q(1, 8));
+    auto trial = p.trial();
+    trial.material.young = 10000000;
+    auto a = conditions(0);
+    a.spanwise = 1;
+    a.intervals = 2;
+    // Exact Pythagorean triple. The SI speed is dyadic, but its
+    // fixed-direction derivative needs more than two words.
+    a.wind = xyz(0, -16383. / 8192, 256. / 8192);
+    a.transport = {0, -2, 0};
+    a.core_radius = {.75, 0};
+    const auto cfg = settings();
+    const auto values = p.free(p.reference);
+    const PgChartInput seed{p.chart.data().id, values};
+    const auto tail = take(j1::seed_free(trial, seed, a, limits));
+    const Q tol(1, 1000000000000LL);
+    const auto eq =
+        take(j1::solve_free(trial, seed, a, tail, {{2, 2, 2}, {tol, tol, tol}, {1, 1, 1}}, cfg));
+    REQUIRE(std::abs(eq.branch.solution.wing.rows.front().circulation) > 1e-4);
+    const uvlas::numeric::ComparisonLimits budget{229, 64ULL << 20, 100000000, 131072};
+    const Q speed(16385, 8192);
+    REQUIRE(bool(Q(a.wind[1].hi) * a.wind[1].hi + Q(a.wind[2].hi) * a.wind[2].hi == speed * speed));
+    const auto mismatch = j1::static_rank(trial, eq, 2, cfg, budget);
+    REQUIRE_FALSE(mismatch);
+    REQUIRE(mismatch.error().code == Code::InvalidInput);
+    auto shortfall = budget;
+    --shortfall.order;
+    auto limited = j1::static_rank(trial, eq, speed, cfg, shortfall);
+    REQUIRE_FALSE(limited);
+    REQUIRE(limited.error().code == Code::ResourceExceeded);
+    auto changed = trial;
+    changed.material.young += 1;
+    auto stale = j1::static_rank(changed, eq, speed, cfg, budget);
+    REQUIRE_FALSE(stale);
+    REQUIRE(stale.error().code == Code::StaleGeneration);
+    std::stop_source stop;
+    stop.request_stop();
+    auto cancelled = j1::static_rank(trial, eq, speed, cfg, budget, stop.get_token());
+    REQUIRE_FALSE(cancelled);
+    REQUIRE(cancelled.error().code == Code::Cancelled);
+    const auto result = take(j1::static_rank(trial, eq, speed, cfg, budget));
+    REQUIRE(result.rank.kind == uvlas::numeric::BranchKind::Regular);
+    REQUIRE(result.rank.state.lower == 229);
+    REQUIRE(result.rank.augmented.lower == 229);
+    REQUIRE(result.rank.contraction);
+    REQUIRE(*result.rank.contraction < 1);
+    REQUIRE(result.speed.size() == 229);
+    // Independently check n dot (wind / U) without rounding a square root.
+    const auto& st = eq.branch.solution.wing.rows.front().station;
+    auto exact = [](uvlas::numeric::WordPair x) -> Q { return Q(x.hi) + Q(x.lo); };
+    Q norm2{}, dot{};
+    for (unsigned k = 0; k < 3; ++k) {
+        const auto i = (k + 1) % 3, j = (k + 2) % 3;
+        const Q area = exact(st.chord_tangent[i]) * exact(st.span_tangent[j]) -
+                       exact(st.chord_tangent[j]) * exact(st.span_tangent[i]);
+        norm2 += area * area;
+        dot += area * exact(a.wind[k]) / speed;
+    }
+    const auto& row216 = result.speed.at(216);
+    const Q lower = abs(row216.center) - row216.radius, upper = abs(row216.center) + row216.radius;
+    REQUIRE(bool(dot * row216.center > 0));
+    REQUIRE(lower > 0);
+    REQUIRE(bool(lower * lower * norm2 <= dot * dot));
+    REQUIRE(bool(upper * upper * norm2 >= dot * dot));
+    for (std::size_t k = 217; k < 229; ++k) {
+        const auto& row = result.speed[k];
+        const auto w = a.wind[(k - 217) % 3];
+        REQUIRE(bool(abs(row.center + (Q(w.hi) + Q(w.lo)) / speed) <= row.radius));
+    }
+    std::cout << "q=" << result.rank.contraction->convert_to<double>()
+              << " bytes=" << result.comparison_bytes << " actions=" << result.comparison_actions
+              << " widths=";
+    for (const auto& w : result.peak_width)
+        std::cout << w.convert_to<double>() << " ";
+    std::cout << '\n';
 }
 } // namespace

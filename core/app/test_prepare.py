@@ -158,6 +158,33 @@ class Prepare(unittest.TestCase):
                         )
                         self.assertEqual(failure.operation, expected)
 
+    def test_flutter_run_visits_equilibrium_without_claiming_coverage(self):
+        for label, expected, status in (
+            ("scales", "flutter.coverage_unresolved", 4),
+            ("visit-global", "flutter.maximum_points", 5),
+            ("visit-local", "flutter.branch_points", 5),
+        ):
+            self.install(f"solve-flutter-{label}-free-zero")
+            answer = subprocess.run(
+                [cli, "run", self.model, "--si-requirements", self.si],
+                cwd=self.root,
+                capture_output=True,
+                check=False,
+                timeout=300,
+            )
+            self.assertEqual(answer.returncode, status, answer)
+            self.assertEqual(answer.stdout, b"")
+            self.assertEqual(answer.stderr.decode().strip(), f"run: {expected}")
+            if binding:
+                failure = uvlas.run(self.model, si_requirements=self.si).failure
+                code = uvlas.FailureCode
+                self.assertEqual(
+                    failure.code,
+                    code.EigenCoverageUnresolved if status == 4 else code.ResourceExceeded,
+                )
+                self.assertEqual(failure.operation, expected)
+            self.assertEqual(list(self.model.parent.iterdir()), [self.model])
+
     def test_flutter_search_rejects_stale_si(self):
         self.model.write_bytes(
             (inputs.parent / "schema-inputs" / "coupled_flutter.json").read_bytes()

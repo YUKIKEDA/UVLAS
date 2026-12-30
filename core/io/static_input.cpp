@@ -312,12 +312,11 @@ numeric::Result<FlutterSearch> prepare_flutter_search(const CheckedCase& source,
                                                       const std::stop_token& stop) noexcept {
     return static_detail::Preparation::files<true>(source, si_path, limits, stop);
 }
-numeric::Result<StaticInput> prepare_flutter_point(const CheckedCase& source,
-                                                   const std::filesystem::path& si,
-                                                   const StaticFileLimits& limits,
-                                                   std::uint64_t branch, const Rational& speed,
-                                                   const std::stop_token& stop) noexcept {
-    const speed_detail::Point point{speed, std::chrono::steady_clock::now(), 0, branch};
+numeric::Result<StaticInput>
+prepare_flutter_point(const CheckedCase& source, const std::filesystem::path& si,
+                      const StaticFileLimits& limits, std::uint64_t branch, const Rational& speed,
+                      const std::stop_token& stop, FlutterProgress progress) noexcept {
+    const speed_detail::Point point{speed, progress.start, progress.iterations, branch};
     return static_detail::Preparation::files(source.input(), si, limits, stop, nullptr, nullptr,
                                              &point);
 }
