@@ -1,0 +1,47 @@
+#pragma once
+
+#include "coupled/history_vector.hpp"
+#include "io/static_execution.hpp"
+
+#include <memory>
+
+namespace uvlas::io {
+// Single operating point of the unperturbed free-transport Case.
+// The PG trial and endpoint contain borrowed views. Keep both their
+// owners and the reusable equilibrium at stable addresses.
+class CaseHistory final {
+    std::unique_ptr<const PrescribedInput> source_;
+    coupled::j1::TransientModel model_;
+    coupled::j1::TransientControls controls_;
+    structure::PgValues velocity_, load_;
+    std::vector<aero::detail::MaterialPosition> positions_;
+    coupled::j1::TransientInput endpoint_;
+    numeric::ExecutionBudget clock_;
+    coupled::j1::FixedAgeWorkspace workspace_;
+    std::size_t order_;
+    CaseHistory(std::unique_ptr<const PrescribedInput>, coupled::j1::TransientModel,
+                coupled::j1::TransientControls, coupled::j1::TransientParent::Owner,
+                const coupled::j1::Conditions&, numeric::ExecutionBudget&&, std::size_t);
+
+public:
+    using Owner = std::unique_ptr<CaseHistory>;
+    // Consumes the prepared Case. The supplied interval fixes h, while
+    // wake_intervals sets the physical window length independently of
+    // the row capacity. No Taylor start or trajectory is fabricated.
+    [[nodiscard]] static numeric::Result<Owner> prepare(PrescribedInput&&, coupled::transfer::Key,
+                                                        const StaticRunLimits&,
+                                                        const coupled::j1::TransientControls&,
+                                                        const std::stop_token& = {}) noexcept;
+    [[nodiscard]] std::size_t order() const noexcept {
+        return order_;
+    }
+    [[nodiscard]] numeric::Result<numeric::ExecutionRecord>
+    execution(const std::stop_token& stop = {}) const noexcept {
+        return clock_.inspect(stop);
+    }
+    // Same native SI ordering and two-word conversion bound as apply_history_vector.
+    [[nodiscard]] numeric::Result<coupled::j1::HistoryProduct>
+    apply(std::span<const numeric::WordPair>, const Rational&,
+          const std::stop_token& = {}) noexcept;
+};
+} // namespace uvlas::io

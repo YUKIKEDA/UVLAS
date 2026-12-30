@@ -28,6 +28,7 @@ struct PlateFields {
     structure::shell::Isotropic law; // Checked projection used by PlateTrial.
     unsigned chordwise, spanwise;
     std::uint64_t wake_capacity;
+    bool free_transport{};
     Rational speed, fluid_density, core_radius;
     structure::PgTriple wind, transport, moment_origin;
     Rational reference_density, reference_speed, area, chord, span;

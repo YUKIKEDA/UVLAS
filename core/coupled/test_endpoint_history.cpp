@@ -32,7 +32,7 @@ j1::EndpointPolicy policy() {
 j1::InitialForcing initial_forcing(const Trial& t) {
     return {{{t.id, t.r}, {t.id, t.u}, {t.id, t.zero}}, xyz(0, -2, 0), {}};
 }
-// Both processes prepare the prescribed equilibrium from inputs. No
+// Both processes prepare the equilibrium from inputs. No
 // live solver owner, startup result or material geometry crosses this boundary.
 j1::EndpointPolicy prepared_policy(Trial& t, bool material) {
     auto p = policy();
@@ -56,15 +56,28 @@ j1::EndpointPolicy prepared_policy(Trial& t, bool material) {
     const j1::Conditions c{
         t.model.grid.key,      1,    1, Q(1, 2), {0, -2, 0}, initial_forcing(t).wind, {},
         t.model.growth.radius, 1.25, 1};
-    auto eq = take(j1::solve(trial, {t.id, t.r}, c, cfg));
-    t.model.grid.key.trial = eq.conditions.key.trial + 1;
-    t.key = t.model.grid.key;
-    ++t.key.trial;
+    auto prepare = [&]() -> std::variant<j1::Equilibrium, j1::FreeEquilibrium> {
+        if (t.model.growth.transport == flow::Transport::Prescribed)
+            return take(j1::solve(trial, {t.id, t.r}, c, cfg));
+        const auto seed = take(j1::evaluate(trial, {t.id, t.r}, c, limits));
+        std::vector<j1::AgePoint> tail;
+        const auto points = seed.wing.geometry->topology().input().points;
+        REQUIRE(points.size() == 6);
+        for (const auto& pt : points.last(2))
+            tail.push_back({pt.id, pt.current});
+        const Q tol(1, 10000000000LL);
+        return take(j1::solve_free(trial, {t.id, t.r}, c, tail,
+                                   {{1, 1, 1}, {tol, tol, tol}, {1, 1, 1}}, cfg));
+    };
+    auto eq = prepare();
     p.initial.linear.max_transport_entries = 14;
     auto increment =
         take(initial_increment(trial.patch, PgPolynomialField{}, PgPolynomialField{}, cap));
     p.material = std::make_shared<const j1::MaterialReplay>(
         j1::MaterialReplay{std::move(eq), {increment}, {}, limits});
+    t.model.grid.key.trial = p.material->branch().conditions.key.trial + 1;
+    t.key = t.model.grid.key;
+    ++t.key.trial;
     return p;
 }
 // A constant -2 m/s over h=1/2 moves every old point by -1 m in y.
@@ -87,9 +100,9 @@ Archive start(Trial& t, const j1::EndpointPolicy& p) {
     const auto forcing = initial_forcing(t);
     if (p.material) {
         const auto& src = *p.material;
-        const auto state = take(j1::initialize_material(t.model, src.equilibrium, src.fields,
-                                                        src.points, forcing.structure.load,
-                                                        forcing.wind_rate, src.steady, p.initial));
+        const auto state = take(j1::initialize_material(
+            t.model, std::get<j1::Equilibrium>(src.equilibrium), src.fields, src.points,
+            forcing.structure.load, forcing.wind_rate, src.steady, p.initial));
         t.parent = state.parent;
         prescribed_trial(t);
         return take(
@@ -181,6 +194,69 @@ TEST_CASE("Restored endpoints retain the physical load and true BDF2 rate across
         saved = std::move(restored.current);
     }
 }
+TEST_CASE("Free equilibrium survives initial, trapezoidal and BDF2 endpoint images",
+          "[J1-D03][J1-D08][IO4-06][UW-D03]") {
+    Trial t;
+    t.model.growth.transport = flow::Transport::Free;
+    auto p = prepared_policy(t, true);
+    p.recovery.transient.flow.growth.transport =
+        flow::TransportAllowance{{1e-12, 1e-12, 1e-12}, {1e-12, 1e-12, 1e-12}};
+    p.initial.transient.flow.growth.transport = p.recovery.transient.flow.growth.transport;
+    const auto& src = *p.material;
+    const auto& eq = std::get<j1::FreeEquilibrium>(src.equilibrium);
+    const auto initial = initial_forcing(t);
+    t.wind = initial.wind;
+    const auto state = take(j1::initialize_free_material(t.model, eq, src.fields, src.points,
+                                                         initial.structure.load, initial.wind_rate,
+                                                         src.steady, p.initial));
+    const auto image =
+        take(j1::save_material_history(t.model, initial, state, src, p.initial, storage.start));
+    t.parent = take(j1::restore_material_history(t.model, image, src, p.initial, storage.start, {},
+                                                 &initial))
+                   .parent;
+    REQUIRE(t.parent->wake()->free_intervals() == 1);
+    REQUIRE_FALSE(t.parent->wake()->prescribed_sheet());
+    // A flat, zero-lift equilibrium has identical geometry under both policies.
+    // Preserve the independent choice of transport even in this degenerate case.
+    auto wrong = src;
+    std::get<j1::FreeEquilibrium>(wrong.equilibrium).wake.front().current[0].lo += 0x1p-80;
+    REQUIRE(take(j1::material_identity(src, cap)) != take(j1::material_identity(wrong, cap)));
+    wrong.equilibrium = j1::Equilibrium{eq.branch};
+    REQUIRE(take(j1::material_identity(src, cap)) != take(j1::material_identity(wrong, cap)));
+    REQUIRE_FALSE(j1::restore_material_history(t.model, image, wrong, p.initial, storage.start));
+    j1::ParentHistory saved;
+    for (unsigned n = 1; n <= 2; ++n) {
+        CAPTURE(n);
+        const auto action = advance(t, nullptr);
+        const auto prior =
+            n == 1 ? j1::Predecessor{Bytes(image)} : j1::Predecessor{std::cref(saved)};
+        const auto bytes = take(j1::save_endpoint(t.model, prior, forcing(t), action, p, storage));
+        auto restored =
+            take(j1::restore_endpoint(t.model, t.key, {n}, forcing(t), bytes, p, storage));
+        const auto& wake = *restored.recovered.candidate->wake();
+        REQUIRE(wake.free_intervals() == 1);
+        REQUIRE(wake.epoch().value == n);
+        REQUIRE(wake.material_epoch().value == n + 1);
+        REQUIRE(wake.rows().size() == 2 * (n + 1));
+        REQUIRE(wake.rows().front().stencil ==
+                (n == 1 ? flow::Stencil::Trapezoid : flow::Stencil::Bdf2));
+        REQUIRE(wake.rows().front().position[1].hi ==
+                state.detached.front().position[1].hi - static_cast<double>(n));
+        REQUIRE(restored.recovered.candidate->current().position == t.r);
+        if (n == 2) {
+            auto foreign = p;
+            foreign.material = std::make_shared<const j1::MaterialReplay>(wrong);
+            REQUIRE_FALSE(j1::save_endpoint(t.model, prior, forcing(t), action, foreign, storage));
+            wrong = src;
+            ++std::get<j1::FreeEquilibrium>(wrong.equilibrium).branch.conditions.intervals;
+            foreign.material = std::make_shared<const j1::MaterialReplay>(wrong);
+            REQUIRE_FALSE(j1::save_endpoint(t.model, prior, forcing(t), action, foreign, storage));
+        }
+        t.parent = restored.recovered.candidate;
+        saved = std::move(restored.current);
+        ++t.key.trial;
+    }
+}
 TEST_CASE("Checkpoint replay checks forcing policy and physical outputs after digest verification",
           "[J1-D08][IO4-06][N4-08]") {
     Trial t;
@@ -214,6 +290,18 @@ TEST_CASE("Checkpoint replay checks forcing policy and physical outputs after di
     t.f[0][1] += 1;
     check(Code::CheckpointIncompatible);
     t.f[0][1] -= 1;
+    auto& axes = p.recovery.transient.flow.growth.transport;
+    axes = flow::TransportAllowance{{1e-12, 1e-12, 1e-12}, {1e-12, 1e-12, 1e-12}};
+    check(Code::CheckpointIncompatible);
+    auto original = std::move(bytes);
+    bytes = take(j1::save_endpoint(t.model, Bytes(initial), forcing(t), a, p, storage));
+    axes->trapezoid[1] /= 2;
+    check(Code::CheckpointIncompatible);
+    axes->trapezoid[1] *= 2;
+    axes->bdf2[2] /= 2;
+    check(Code::CheckpointIncompatible);
+    axes.reset();
+    bytes = std::move(original);
     p.recovery.transient.flow.output_width *= 2;
     check(Code::CheckpointIncompatible);
     p = policy();
@@ -328,6 +416,17 @@ TEST_CASE("J1 fingerprints bind the prepared run including future input", "[IO4-
     p.initial.scales.flow *= 2;
     only(5);
     p.initial.scales.flow /= 2;
+    auto& axes = controls.solve.endpoint.flow.growth.transport;
+    axes.emplace();
+    only(5);
+    const auto strict = take(io::j1_fingerprints(run, cap));
+    for (auto* axis : {&axes->trapezoid, &axes->bdf2})
+        for (double& x : *axis) {
+            x = 0x1p-50;
+            REQUIRE(take(io::j1_fingerprints(run, cap))[5] != strict[5]);
+            x = 0.;
+        }
+    axes.reset();
     controls.solve.endpoint.flow.growth.scatter.local.basis_width *= 2;
     only(5);
     auto limited = cap;

@@ -393,9 +393,14 @@ class Reader {
         expect(wake, "active");
         expect(field(wake, "retention"), "all");
         auto convection = field(wake, "convection");
-        expect(convection, "prescribed");
-        out_.transport = triple(constant(convection, "velocity"));
-        check(out_.transport != PgTriple{});
+        out_.free_transport = tag(here(convection)) == "free";
+        if (out_.free_transport) {
+            check(!convection.find("velocity"));
+        } else {
+            expect(convection, "prescribed");
+            out_.transport = triple(constant(convection, "velocity"));
+            check(out_.transport != PgTriple{});
+        }
         out_.core_radius = value(wake, "core_radius");
         check(out_.core_radius > 0);
         result_.core_ = project(field(wake, "core_radius"), out_.core_radius);
@@ -424,6 +429,12 @@ class Reader {
               out_.chord > 0 && out_.span > 0);
         auto wind = constant(flow, "uniform"), origin = field(ref, "moment_origin");
         out_.wind = triple(wind);
+        // Free transport uses the uniform wind only for the reference
+        // mesh and the Newton seed. The current wake uses full induction.
+        if (out_.free_transport) {
+            supported(out_.wind != PgTriple{});
+            out_.transport = out_.wind;
+        }
         out_.moment_origin = triple(origin);
         for (Size i = 0; i < 3; ++i) {
             result_.wind_[i] = project(at(wind, i), out_.wind[i]);

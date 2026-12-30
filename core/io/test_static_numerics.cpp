@@ -1,4 +1,5 @@
 #include "io/static_numerics.hpp"
+#include "io/static_policy.hpp"
 #include "structure/pg_test_cantilever.hpp"
 
 #include <filesystem>
@@ -120,6 +121,12 @@ TEST_CASE("Static primary and constraint scales retain distinct SI components", 
     REQUIRE(s.constraint_position[1] == Rational(1, 1000));
     REQUIRE(s.aero);
     REQUIRE(s.aero->wake_position[2] == Rational(1, 1000));
+    const auto transport = take(transport_criteria(x));
+    for (unsigned k = 0; k < 3; ++k) {
+        REQUIRE(transport.wake_position[k] == Rational(1, 1000));
+        REQUIRE(transport.scale[k] == Rational(1, 1000));
+        REQUIRE(transport.tolerance[k] == Rational(1, 1000000000000000LL));
+    }
     REQUIRE(s.aero->circulation == Rational(1, 1000000));
     REQUIRE(s.aero->aero_residual == Rational(1, 1000));
 }

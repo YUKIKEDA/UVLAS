@@ -2,6 +2,9 @@
 
 #include "aero/scatter.hpp"
 
+#include <algorithm>
+#include <optional>
+
 namespace uvlas::aero::detail {
 // The physical clock starts at t=0. An initial sheet can
 // already hold material rows. Their release numbers precede the t=0
@@ -34,12 +37,25 @@ struct MaterialPosition {
     Material id;
     Position position;
 };
+enum class Stencil { Birth, Bdf2, Initial, Trapezoid };
+struct TransportAllowance {
+    std::array<double, 3> trapezoid; // m, including new releases
+    std::array<double, 3> bdf2;      // m/s
+};
 struct GrowthLimits {
     std::uint64_t material_points;
     ContactLimits geometry;
     ScatterAccuracy scatter;
     double velocity_width, birth_width, history_width;
     double birth_tolerance, history_tolerance;
+    std::optional<TransportAllowance> transport{};
+    [[nodiscard]] double tolerance(Stencil stencil, unsigned k) const {
+        const bool mature = stencil == Stencil::Bdf2;
+        const double cap = mature ? history_tolerance : birth_tolerance;
+        if (!transport)
+            return cap;
+        return std::min(cap, mature ? transport->bdf2[k] : transport->trapezoid[k]);
+    }
 };
 using TransportVector = std::array<P1Enclosure, 3>;
 // A seeded IVP carries an independent constant convection velocity.
@@ -48,7 +64,6 @@ struct PrescribedSheet {
     std::uint64_t intervals;
     Position velocity;
 };
-enum class Stencil { Birth, Bdf2, Initial, Trapezoid };
 struct TransportRow {
     Material id;
     PointId vertex; // snapshot-local. Material identity is independent of it.

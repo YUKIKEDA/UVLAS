@@ -1,8 +1,12 @@
 #include "io/static_execution.hpp"
 
 #include "coupled/material_history.hpp"
+#include "coupled/steady_parent.hpp"
+#include "io/case_history.hpp"
 #include "io/checkpoint_native.hpp"
 #include "io/prescribed_checkpoint.hpp"
+#include "io/transport_policy.hpp"
+#include "structure/pg_chart_detail.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -54,16 +58,26 @@ StaticRun solve_plate(const StaticInput& input, coupled::transfer::Key key,
     (void)take(execution.inspect(stop));
     auto flow = take(plate.input().conditions(key, age_step, limits.wake_intervals));
     const auto options = take(apply_static_policy(policy, limits.solver));
-    auto result =
-        take(coupled::j1::solve(plate.trial(), plate.seed(), flow, options, stop, &execution));
+    namespace j1 = coupled::j1;
+    StaticRun::Solution parent;
+    if (plate.input().data().free_transport) {
+        const auto criteria = take(transport_criteria(policy));
+        auto seed =
+            take(j1::seed_free(plate.trial(), plate.seed(), flow, options.tangent.value, stop));
+        parent = take(j1::solve_free(plate.trial(), plate.seed(), flow, seed, criteria, options,
+                                     stop, &execution));
+    } else
+        parent = take(j1::solve(plate.trial(), plate.seed(), flow, options, stop, &execution));
     (void)take(execution.inspect(stop));
+    const auto* free = std::get_if<j1::FreeEquilibrium>(&parent);
+    const j1::EquilibriumState& result = free ? free->branch : std::get<j1::Equilibrium>(parent);
     const auto& state = result.solution;
     const StaticSolutionView view{state.key,           {plate.seed().id, result.free},
                                   state.position,      state.residual,
                                   state.applied_width, state.wing};
     auto rows =
         take(observe_static_plate(input.catalog(), plate, flow, view, limits.observations, stop));
-    return StaticRun{std::move(flow.step), std::move(result), std::move(rows),
+    return StaticRun{std::move(flow.step), std::move(parent), std::move(rows),
                      take(execution.inspect(stop))};
 }
 template <class T, class Operation>
@@ -76,6 +90,8 @@ numeric::Result<T> execute(const StaticInput& input, const StaticRunLimits& limi
     return op(execution);
 } catch (const Failure& f) {
     return std::unexpected(f);
+} catch (Code code) {
+    return std::unexpected(Failure(code, "static.policy"));
 } catch (const std::bad_alloc&) {
     return std::unexpected(Failure(Code::ResourceExceeded, "static.allocation"));
 } catch (...) {
@@ -90,6 +106,33 @@ numeric::Result<StaticRun> run_static_plate(const StaticInput& input, coupled::t
     });
 }
 namespace {
+numeric::WordPair material_step(const Rational& age_step) {
+    const auto hi = age_step.convert_to<double>();
+    if (!std::isfinite(hi))
+        throw Failure(Code::PrecisionUnresolved, "initial.age");
+    const auto lo = (age_step - Rational(hi)).convert_to<double>();
+    if (!std::isfinite(lo) || Rational(hi) + Rational(lo) != age_step)
+        throw Failure(Code::PrecisionUnresolved, "initial.age");
+    return {hi, lo};
+}
+coupled::j1::TransientModel material_model(const StaticInput& input, const StaticRun& steady,
+                                           numeric::WordPair step) {
+    const auto& a = steady.branch().conditions;
+    auto next = a.key;
+    if (next.trial == std::numeric_limits<std::uint64_t>::max())
+        throw Failure(Code::ResourceExceeded, "initial.trial");
+    ++next.trial;
+    const auto& plate = input.plate();
+    return {{plate.trial(), plate.input().data().density, a.step},
+            {next, a.chordwise, a.spanwise},
+            {{next.model},
+             next.generation,
+             step,
+             a.core_radius,
+             plate.input().data().free_transport ? aero::detail::Transport::Free
+                                                 : aero::detail::Transport::Prescribed},
+            a.density};
+}
 template <class T, class Finish>
 numeric::Result<T> with_initial(const PrescribedInput& source, coupled::transfer::Key key,
                                 const StaticRunLimits& limits,
@@ -101,40 +144,144 @@ numeric::Result<T> with_initial(const PrescribedInput& source, coupled::transfer
     return execute<T>(input, limits, stop, [&](auto& execution) {
         if (limits.wake_intervals == 0 || age_step <= 0)
             throw Failure(Code::InvalidInput, "initial.age");
-        const auto hi = age_step.convert_to<double>();
-        if (!std::isfinite(hi))
-            throw Failure(Code::PrecisionUnresolved, "initial.age");
-        const auto lo = (age_step - Rational(hi)).convert_to<double>();
-        if (!std::isfinite(lo) || Rational(hi) + Rational(lo) != age_step)
-            throw Failure(Code::PrecisionUnresolved, "initial.age");
+        const auto step = material_step(age_step);
         auto steady = solve_plate(input, key, age_step, limits, execution, stop);
-        const auto& a = steady.equilibrium.conditions;
-        auto next = a.key;
-        if (next.trial == std::numeric_limits<std::uint64_t>::max())
-            throw Failure(Code::ResourceExceeded, "initial.trial");
-        ++next.trial;
+        const auto model = material_model(input, steady, step);
         const auto& plate = input.plate();
-        const coupled::j1::TransientModel model{
-            {plate.trial(), plate.input().data().density, age_step},
-            {next, a.chordwise, a.spanwise},
-            {{next.model},
-             next.generation,
-             {hi, lo},
-             a.core_radius,
-             aero::detail::Transport::Prescribed},
-            a.density};
         // Coupled static input admits no applied structural loads.
         const structure::PgValues load(plate.reference().size());
         const auto options = take(apply_static_policy(input.numerics(), limits.solver));
-        auto initial = take(coupled::j1::initialize_material(
-            model, steady.equilibrium, perturbation.fields, perturbation.points,
-            {plate.seed().id, load}, {}, options.tangent.value, initial_limits, stop));
+        namespace j1 = coupled::j1;
+        const auto* free = std::get_if<j1::FreeEquilibrium>(&steady.equilibrium);
+        auto initial = take(
+            free ? j1::initialize_free_material(model, *free, perturbation.fields,
+                                                perturbation.points, {plate.seed().id, load}, {},
+                                                options.tangent.value, initial_limits, stop)
+                 : j1::initialize_material(model, std::get<j1::Equilibrium>(steady.equilibrium),
+                                           perturbation.fields, perturbation.points,
+                                           {plate.seed().id, load}, {}, options.tangent.value,
+                                           initial_limits, stop));
         return finish(
             PrescribedStart{std::move(steady), std::move(initial), take(execution.inspect(stop))},
             model, load, execution);
     });
 }
 } // namespace
+CaseHistory::CaseHistory(std::unique_ptr<const PrescribedInput> source,
+                         coupled::j1::TransientModel model, coupled::j1::TransientControls controls,
+                         coupled::j1::TransientParent::Owner parent,
+                         const coupled::j1::Conditions& a, numeric::ExecutionBudget&& clock,
+                         std::size_t order)
+    : source_(std::move(source)),
+      model_(std::move(model)),
+      controls_(std::move(controls)),
+      velocity_(parent->current().position.size()),
+      load_(source_->equilibrium().plate().reference().size()),
+      endpoint_{parent,
+                model_.grid.key,
+                parent->current().time + model_.plate.step,
+                {{parent->current().id, parent->current().position},
+                 {parent->current().id, velocity_},
+                 {parent->current().id, load_}},
+                {},
+                a.wind,
+                a.origin},
+      clock_(std::move(clock)),
+      order_(order) {
+    if (endpoint_.key.trial == std::numeric_limits<std::uint64_t>::max())
+        throw Failure(Code::ResourceExceeded, "history.trial");
+    ++endpoint_.key.trial;
+    // Retire the oldest material row and label the new one at the
+    // trailing edge. A fixed point retains the same positions by age.
+    const auto rows = parent->wake()->rows();
+    positions_.reserve(rows.size());
+    for (const auto& row : rows) {
+        auto id = row.id;
+        ++id.epoch.value;
+        positions_.push_back({id, row.position});
+    }
+    endpoint_.positions = positions_;
+}
+numeric::Result<CaseHistory::Owner>
+CaseHistory::prepare(PrescribedInput&& raw, coupled::transfer::Key key,
+                     const StaticRunLimits& limits, const coupled::j1::TransientControls& controls,
+                     const std::stop_token& stop) noexcept {
+    namespace j1 = coupled::j1;
+    return execute<Owner>(raw.equilibrium(), limits, stop, [&](auto& clock) {
+        if (!raw.equilibrium().plate().input().data().free_transport || raw.interval().physical)
+            throw Failure(Code::Unsupported, "history.equilibrium");
+        auto source = std::make_unique<const PrescribedInput>(std::move(raw));
+        const auto& input = source->equilibrium();
+        const auto& h = source->interval().step;
+        const auto step = material_step(h);
+        const auto& policy = input.numerics();
+        const auto options = take(apply_static_policy(policy, limits.solver));
+        auto c = controls;
+        auto& g = c.endpoint.flow.growth;
+        if (!std::isfinite(c.force_tolerance) || c.force_tolerance < 0 ||
+            !std::isfinite(c.linear_fraction) || c.linear_fraction <= 0 || c.linear_fraction >= 1)
+            throw Failure(Code::InvalidInput, "history.policy");
+        const auto transport = take(material_transport(policy, h));
+        if (g.transport) {
+            auto tighten = [](double& limit, double bound) {
+                if (!std::isfinite(limit) || limit < 0)
+                    throw Failure(Code::InvalidInput, "history.transport");
+                limit = std::min(limit, bound);
+            };
+            for (unsigned k = 0; k < 3; ++k) {
+                tighten(g.transport->trapezoid[k], transport.trapezoid[k]);
+                tighten(g.transport->bdf2[k], transport.bdf2[k]);
+            }
+        } else
+            g.transport = transport;
+        const Rational force =
+            policy.absolute * *std::ranges::min_element(policy.scales.force_balance);
+        if (Rational(c.force_tolerance) > force)
+            c.force_tolerance = transport_detail::lower(force);
+        auto& flow = c.endpoint.flow.velocity_scale;
+        if (!std::isfinite(flow) || flow <= 0)
+            throw Failure(Code::InvalidInput, "history.velocity");
+        flow = std::min(flow, options.tangent.value.wing.velocity_scale);
+        c.endpoint.plate.determinant_splits =
+            std::min(c.endpoint.plate.determinant_splits, policy.maximum_subdivisions);
+        const auto& plate = input.plate();
+        const auto& fields = plate.input().data();
+        const auto width = std::uint64_t{fields.spanwise} + 1;
+        if (!limits.wake_intervals)
+            throw Failure(Code::InvalidInput, "history.age");
+        if (limits.wake_intervals > g.material_points / width ||
+            limits.wake_intervals > fields.wake_capacity)
+            throw Failure(Code::ResourceExceeded, "history.rows");
+        structure::chart_detail::Work work{c.endpoint.plate.integration, stop};
+        structure::chart_detail::storage<structure::PgTriple>(work, plate.seed().values.size(), 3);
+        structure::chart_detail::storage<structure::PgTriple>(work, plate.reference().size(), 3);
+        structure::chart_detail::storage<aero::detail::MaterialPosition>(
+            work, width * limits.wake_intervals);
+        work.charge(width * limits.wake_intervals);
+        const auto steady = solve_plate(input, key, h, limits, clock, stop);
+        auto model = material_model(input, steady, step);
+        const auto& eq = std::get<j1::FreeEquilibrium>(steady.equilibrium);
+        auto parent = take(j1::steady_free_parent(model, eq, options, c.endpoint, stop, &clock));
+        const auto order = take(j1::history_dimension(model, parent));
+        Owner result(new CaseHistory(std::move(source), std::move(model), std::move(c),
+                                     std::move(parent), eq.branch.conditions, std::move(clock),
+                                     order));
+        (void)take(result->execution(stop));
+        return result;
+    });
+}
+numeric::Result<coupled::j1::HistoryProduct>
+CaseHistory::apply(std::span<const numeric::WordPair> values, const Rational& conversion,
+                   const std::stop_token& stop) noexcept {
+    if (auto start = clock_.inspect(stop); !start)
+        return std::unexpected(start.error());
+    auto result = coupled::j1::apply_history_vector(
+        model_, endpoint_, {endpoint_.parent->wake()->material_epoch().value}, values, conversion,
+        controls_, stop, &clock_, &workspace_);
+    if (auto end = clock_.inspect(stop); !end)
+        return std::unexpected(end.error());
+    return result;
+}
 numeric::Result<PrescribedStart> start_prescribed_plate(
     const PrescribedInput& source, coupled::transfer::Key key, const StaticRunLimits& limits,
     const coupled::j1::InitialLimits& initial_limits, const std::stop_token& stop) noexcept {
@@ -175,7 +322,7 @@ run_prescribed_plate(const PrescribedInput& source, coupled::transfer::Key key,
                     break;
                 }
             }
-            const auto& a = start.steady.equilibrium.conditions;
+            const auto& a = start.steady.branch().conditions;
             coupled::j1::AdvanceInput x{
                 start.initial.parent, {input.plate().seed().id, load}, a.wind, a.origin};
             namespace j1 = coupled::j1;
