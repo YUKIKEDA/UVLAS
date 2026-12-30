@@ -933,6 +933,69 @@ j1::TransientControls history_controls(const StaticRunLimits& cfg) {
         Rational(controls.force_tolerance) * Rational(controls.linear_fraction) / 8;
     return controls;
 }
+TEST_CASE("Loaded flutter continuation retains each requested speed after arclength correction",
+          "[CS-02][J1-D04][J1-D08][N4-05]") {
+    auto cfg = run_limits();
+    cfg.wake_intervals = 2;
+    const auto controls = history_controls(cfg);
+    const BranchCorrection arc{6, 8, Rational(1, 1000000000000LL), admission.each};
+    FlutterProgress progress;
+    CaseHistory::Parent parent;
+    std::uint64_t total{};
+    for (std::uint64_t u = 6; u <= 8; ++u) {
+        CAPTURE(u);
+        const uvlas::coupled::transfer::Key key{3, u - 2, 1, 5, 6};
+        auto input = flutter_point("solve-flutter-free-plus", 1, u, progress);
+        REQUIRE(input);
+        const auto flow = input->plate().input().conditions(key, Rational(1, 4), 2);
+        REQUIRE(flow);
+        auto point = parent ? CaseHistory::continue_flutter(std::move(*input), key, cfg, controls,
+                                                            *parent, {}, u == 7 ? &arc : nullptr)
+                            : CaseHistory::prepare_flutter(std::move(*input), key, cfg, controls);
+        if (!point)
+            FAIL(point.error().operation.data()
+                 << " code " << static_cast<int>(point.error().code));
+        const auto spent = (*point)->execution();
+        REQUIRE(spent);
+        if (!parent)
+            total = spent->limit.iterations;
+        REQUIRE(spent->limit.iterations == total - progress.iterations);
+        progress.iterations += spent->spent.iterations;
+        const auto anchor = (*point)->anchor();
+        REQUIRE(anchor);
+        REQUIRE(anchor->speed() == u);
+        REQUIRE((*point)->order() == 908);
+        REQUIRE((*point)->input().plate().input().data().speed == u);
+        const auto& eq = anchor->equilibrium().branch;
+        REQUIRE(eq.conditions.key == key);
+        REQUIRE(eq.conditions.transport == flow->transport);
+        const auto& tangent = anchor->tangent();
+        REQUIRE(bool(tangent) == bool(parent));
+        std::size_t intermediate{};
+        if (parent) {
+            REQUIRE(parent->speed() == u - 1);
+            REQUIRE(tangent->speed == 1);
+            REQUIRE(bool(tangent->arc) == (u == 7));
+            if (u == 7) {
+                const auto& path = tangent->arc->path;
+                REQUIRE(path.size() > 1);
+                intermediate = path.size() - 1;
+                REQUIRE(path.front().speed == 7);
+                REQUIRE(path.back().speed != 7);
+                REQUIRE(tangent->arc->corrected.branch.conditions.transport !=
+                        eq.conditions.transport);
+                REQUIRE(tangent->arc->corrected.branch.free != eq.free);
+            } else {
+                REQUIRE(tangent->previous_product);
+                REQUIRE(*tangent->previous_product > 0);
+            }
+        }
+        CAPTURE(progress.iterations, spent->spent.iterations, intermediate, eq.history.size());
+        // Endpoint circulation can consume additional iterations.
+        REQUIRE(spent->spent.iterations >= intermediate + eq.history.size() - 1);
+        parent = anchor;
+    }
+}
 TEST_CASE("Flutter continuation uses the previous equilibrium after releasing its history",
           "[CS-02][J1-D04][J1-D08]") {
     const auto solve = [](const std::string& label, bool multi) {
@@ -964,6 +1027,14 @@ TEST_CASE("Flutter continuation uses the previous equilibrium after releasing it
             auto reset = advance(next, 1, FlutterProgress{});
             REQUIRE_FALSE(reset);
             REQUIRE(reset.error().code == Code::StaleGeneration);
+            auto invalid = flutter_point(label, 1, 7, progress);
+            REQUIRE(invalid);
+            const BranchCorrection outside{Rational(13, 2), 8, 0, admission.each};
+            auto rejected = CaseHistory::continue_flutter(std::move(*invalid), next, cfg, controls,
+                                                          *anchor, {}, &outside);
+            REQUIRE_FALSE(rejected);
+            REQUIRE(rejected.error().code == Code::InvalidInput);
+            REQUIRE(anchor->speed() == 6);
             auto stale = advance(first, 1, progress);
             REQUIRE_FALSE(stale);
             REQUIRE(stale.error().code == Code::StaleGeneration);
