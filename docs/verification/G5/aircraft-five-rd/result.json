@@ -1,0 +1,58 @@
+{
+  "generator": "a6da035163e39eafa3b35ac41143ae651d09c5058a14e41aaea363151fc06e63",
+  "patch_hash": "19e26488c7b43d91b8fce364f5fcbf2fbaa802e76833e05c218050cc2fa1499e",
+  "first": 83085,
+  "trial": {
+    "span_chord": [
+      16,
+      5
+    ],
+    "beam_segments": 16,
+    "patches": {
+      "main": [
+        16,
+        5
+      ],
+      "tail": [
+        7,
+        5
+      ],
+      "web": [
+        17,
+        1
+      ],
+      "rib1": [
+        8,
+        1
+      ],
+      "rib2": [
+        7,
+        1
+      ],
+      "rib3": [
+        6,
+        1
+      ]
+    },
+    "ordinal": 2
+  },
+  "main": 25520,
+  "rank_lower": 17470,
+  "parts": [
+    4442,
+    4442,
+    4442,
+    4318
+  ],
+  "rank_upper": 17644,
+  "components": {
+    "beam": 96,
+    "auxiliary": 37584,
+    "vertical": 22428,
+    "tail": 14886
+  },
+  "root_upper": 1059,
+  "lower": 97563,
+  "upper": 99144,
+  "in_range": true
+}
