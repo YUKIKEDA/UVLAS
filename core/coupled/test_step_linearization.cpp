@@ -7,6 +7,7 @@
 #include "coupled/ritz_history.hpp"
 #include "coupled/scaled_history.hpp"
 #include "coupled/steady_parent.hpp"
+#include "coupled/test_original_columns.hpp"
 #include "coupled/test_recovery_trial.hpp"
 #include "structure/pg_stiffness.hpp"
 
@@ -16,6 +17,7 @@
 #include <cmath>
 #include <complex>
 #include <iomanip>
+#include <iostream>
 #include <limits>
 #include <sstream>
 
@@ -458,6 +460,101 @@ void loaded_window(F run) {
                          t.wind,
                          {}};
     run(t, model, parent, x, c, a, e);
+}
+using j1::column_test::original_column;
+// Extended diagnostic only. Redirect stdout to preserve exact rationals.
+TEST_CASE("Uncondensed fixed-window matrix with per-site input errors",
+          "[.g4-matrix][J1-D04][J1-D05][UW-D04]") {
+    SECTION("residual") {
+        loaded_window([](const Trial& t, const auto& model, const auto&, const auto& x,
+                         const auto& c, const auto&, const auto& e) {
+            std::vector<W> values(892);
+            values[881].hi = 0x1p-9;
+            const auto product = take(j1::apply_history_vector(model, x, {2}, values, width, c));
+            j1::column_test::export_mapping(t, x, e, product);
+            const auto rows = take(j1::history_residuals(model, product.step, e.plate.integration));
+            REQUIRE(rows.size() == 445);
+            for (const auto& row : rows) {
+                if (row.equation != j1::HistoryEquation::KinematicSpeed)
+                    std::cout << "residual " << row.output << " " << row.center << " " << row.radius
+                              << "\n";
+            }
+            REQUIRE(std::cout.good());
+        });
+    }
+    for (unsigned part = 0; part < 5; ++part) {
+        DYNAMIC_SECTION("matrix-" << part) {
+            loaded_window([part](const Trial& t, const auto&, const auto&, const auto& x,
+                                 const auto&, const auto&, const auto& e) {
+                shell::Bdf2Point point;
+                for (unsigned j = part; j < 229; j += 5) {
+                    j1::column_test::write_column(t, x, e, point, j);
+                }
+            });
+        }
+    }
+}
+TEST_CASE("Original fixed-window columns reproduce the condensed tangent at packed inputs",
+          "[J1-D04][J1-D05][UW-D04]") {
+    loaded_window([](const Trial& t, const auto& model, const auto& parent, const auto& x,
+                     const auto&, const auto&, const auto& e) {
+        shell::Bdf2Point point;
+        const auto p = original_column(t, x, e, point, 2);
+        const auto g = original_column(t, x, e, point, 216);
+        const auto z = original_column(t, x, e, point, 219);
+        REQUIRE(abs(p.rows[216].first) > p.rows[216].second);
+        REQUIRE(abs(g.rows[216].first) > g.rows[216].second);
+        REQUIRE(abs(z.rows[216].first) > z.rows[216].second);
+        // A low-order circulation term must change the uncondensed
+        // normal equation even when binary64 rounds it away.
+        constexpr double low = 0x1p-60;
+        const auto both = original_column(t, x, e, point, 216, low);
+        const auto& [cg0, wg0] = g.rows[216];
+        const auto& [cg1, wg1] = both.rows[216];
+        REQUIRE(abs(cg1 - cg0) > wg1 + wg0);
+        REQUIRE(abs(cg1 - (1 + Q(low)) * cg0) <= wg1 + (1 + Q(low)) * wg0);
+        auto dr = t.u, du = t.u;
+        dr.front()[2] = 1;
+        du.front()[2] = 3 / (2 * model.plate.step);
+        std::vector<flow::MaterialPosition> d;
+        for (const auto& pos : x.positions)
+            d.push_back({pos.id, {}});
+        d.front().position[2].hi = 1;
+        const j1::TransientDirection dx{parent, x.key, {{t.id, dr}, {t.id, du}, {t.id, t.zero}},
+                                        d,      {},    {}};
+        const auto a =
+            take(j1::transient_action(model, x, dx, e, {}, nullptr, nullptr, flow::FixedAge{2}));
+        const auto& eq = a.flow.rows.front().equation;
+        const Q dg = Q(eq.circulation.hi) + Q(eq.circulation.lo);
+        REQUIRE(dg != 0);
+        std::size_t index{};
+        auto compare = [&](const Q& value, const Q& radius) {
+            CAPTURE(index);
+            const auto& [cp, wp] = p.rows.at(index);
+            const auto& [cg, wg] = g.rows.at(index);
+            const auto& [cz, wz] = z.rows.at(index++);
+            REQUIRE(wp >= 0);
+            REQUIRE(wg >= 0);
+            REQUIRE(wz >= 0);
+            const Q allowed = wp + abs(dg) * wg + wz + radius;
+            REQUIRE(abs(cp + cg * dg + cz - value) <= allowed);
+            if (index == 217)
+                REQUIRE(abs(cp + cz - value) > allowed);
+        };
+        const auto& force = a.structure.derivative.balance.dual.free_force;
+        for (std::size_t i = 0; i < force.size(); ++i)
+            for (unsigned k = 0; k < 3; ++k)
+                compare(force[i][k], a.derivative_width.at(i)[k]);
+        auto check = [&](const auto& r) {
+            const auto [c, w] = j1::grid::read(r);
+            compare(c, w);
+        };
+        check(eq.residual);
+        for (const auto& r : a.flow.transport)
+            for (const auto& v : r.residual)
+                check(v);
+        REQUIRE(index == 229);
+    });
 }
 TEST_CASE("First real Arnoldi cycle rejects incomplete coverage at the loaded equilibrium",
           "[.][J1-D04][J1-D05][N4-07]") {
