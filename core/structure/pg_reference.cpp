@@ -1,6 +1,7 @@
 #include "structure/pg_reference.hpp"
 
 #include "structure/pg_transform.hpp"
+#include "structure/pg_web.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -502,5 +503,159 @@ detail::pg_value_row(const PgRank& rank, const PgFrame& frame, const PgVolumeTri
     return std::unexpected(numeric::Failure(Code::ResourceExceeded, "pg.value_row"));
 } catch (...) {
     return std::unexpected(numeric::Failure(Code::PrecisionUnresolved, "pg.value_row"));
+}
+namespace {
+int sign(const R& x, const Q& g, Work& work) {
+    work.inspect(x);
+    if (x.a == 0 && x.b == 0)
+        return 0;
+    if (x.a >= 0 && x.b >= 0)
+        return 1;
+    if (x.a <= 0 && x.b <= 0)
+        return -1;
+    const Q norm = x.a * x.a - g * x.b * x.b;
+    work.inspect(norm);
+    if (norm == 0)
+        return 0;
+    return (norm > 0) == (x.a > 0) ? 1 : -1;
+}
+void restrict_edge(const PgRankData& rank, const PgWebSegment& line, PgWebPosition& out,
+                   Work& work) {
+    const auto& g = rank.graph;
+    const auto& p = line.first;
+    const auto& q = line.last;
+    for (const auto* v : {&p.s, &p.t, &q.s, &q.t, &line.thickness})
+        work.inspect(*v);
+    if (line.thickness <= 0 || p == q)
+        throw Code::InvalidInput;
+    // This restriction handles a convex domain. Check the supporting
+    // half-planes, including on reversed polygons, for the entire segment.
+    int orientation = 0;
+    for (std::size_t i = 0; i < rank.domain.size(); ++i) {
+        const auto& a = rank.domain[i];
+        const auto& b = rank.domain[(i + 1) % rank.domain.size()];
+        const auto& c = rank.domain[(i + 2) % rank.domain.size()];
+        const Q turn = cross(a, b, c);
+        work.inspect(turn);
+        if (turn == 0)
+            continue;
+        const int direction = turn > 0 ? 1 : -1;
+        if (orientation && orientation != direction)
+            throw Code::Unsupported;
+        orientation = direction;
+    }
+    if (!orientation)
+        throw Code::GeometryInvalid;
+    for (std::size_t i = 0; i < rank.domain.size(); ++i) {
+        const auto& a = rank.domain[i];
+        const auto& b = rank.domain[(i + 1) % rank.domain.size()];
+        for (const auto& x : {p, q}) {
+            const Q side = orientation * cross(a, b, x);
+            work.inspect(side);
+            if (side < 0)
+                throw Code::InvalidInput;
+        }
+    }
+    for (const auto& [power, value] : g.height) {
+        work.visit();
+        if (power.first + power.second > 2 && value != 0)
+            throw Code::Unsupported;
+    }
+    const auto& geo = out.underside;
+    const auto& l = geo.frame.length;
+    // For a quadratic graph the physical gradient is affine. Its
+    // one-norm achieves a maximum at a vertex of the convex domain.
+    // The nominal line projection differs from the midsurface point by
+    // at most the sum of the two half thicknesses in either axis.
+    Q bound = 0;
+    for (const auto& vertex : rank.domain) {
+        const auto jet = surface(g, vertex, geo.triangle, work);
+        const Q gx = jet.fs / g.width;
+        const Q slope = abs(gx) + abs(jet.ft - g.sweep * gx);
+        work.inspect(slope);
+        bound = std::max(bound, slope);
+    }
+    const auto [lo, hi] = std::ranges::minmax(geo.triangle.thickness);
+    const Q rise = bound * (hi + line.thickness) / 2;
+    out.minimum_depth = lo / (2 * (1 + bound * bound)) - rise;
+    out.maximum_depth = hi / 2 + rise;
+    work.inspect(out.minimum_depth);
+    work.inspect(out.maximum_depth);
+    const auto h = surface(g, p, geo.triangle, work);
+    const Q s = q.s - p.s, t = q.t - p.t;
+    out.origin = {l * (g.x0 + g.width * p.s + g.sweep * p.t), l * p.t};
+    out.tangent = {l * (g.width * s + g.sweep * t), l * t};
+    out.z = {l * h.f, l * (s * h.fs + t * h.ft),
+             l * (s * s * h.fss + 2 * s * t * h.fst + t * t * h.ftt) / 2};
+    for (const auto& x : out.origin)
+        work.inspect(x);
+    for (const auto& x : out.tangent)
+        work.inspect(x);
+    for (const auto& x : out.z)
+        work.inspect(x);
+}
+void project(PgWebPosition& out, const Q& thickness, Work& work) {
+    const auto& geo = out.underside;
+    const auto& f = geo.frame;
+    const Field field{geo.g};
+    const auto& j = geo.jacobian;
+    const auto area = field.cofactor({j[0][0], j[1][0], j[2][0]}, {j[0][1], j[1][1], j[2][1]});
+    V local{};
+    for (unsigned i = 0; i < 3; ++i) {
+        const auto offset = add(geo.position[i], {-f.origin[i], 0});
+        for (unsigned k = 0; k < 3; ++k)
+            local[k] = add(local[k], scale(offset, f.rotation[i][k]));
+        out.projected_jacobian = add(out.projected_jacobian, scale(area[i], f.rotation[i][2]));
+        out.squared_area = add(out.squared_area, field.product(area[i], area[i]));
+    }
+    work.inspect(out.squared_area);
+    if (sign(out.projected_jacobian, geo.g, work) <= 0)
+        throw Code::GeometryInvalid;
+    const auto& [dx, dy] = out.tangent;
+    const Q d2 = dx * dx + dy * dy;
+    work.inspect(d2);
+    const R x = add(local[0], {-out.origin[0], 0});
+    const R y = add(local[1], {-out.origin[1], 0});
+    out.along = scale(add(scale(x, dx), scale(y, dy)), 1 / d2);
+    out.across = scale(add(scale(y, dx), scale(x, -dy)), 1 / d2);
+    work.inspect(out.across);
+    const auto& [z0, z1, z2] = out.z;
+    const auto z = add({z0, 0}, field.product(out.along, add({z1, 0}, scale(out.along, z2))));
+    out.depth = add(z, scale(local[2], -1));
+    work.inspect(out.depth);
+    // Squaring the transverse distance avoids a second unrelated root.
+    const auto margin =
+        add({thickness * thickness, 0}, scale(field.product(out.across, out.across), -4 * d2));
+    const auto side =
+        std::min({sign(out.along, geo.g, work),
+                  sign(add({1, 0}, scale(out.along, -1)), geo.g, work), sign(margin, geo.g, work)});
+    out.location = side < 0    ? PgWebLocation::Outside
+                   : side == 0 ? PgWebLocation::Boundary
+                               : PgWebLocation::Interior;
+}
+} // namespace
+numeric::Result<PgWebPosition>
+pg_web_position(const PgRank& rank, const PgFrame& frame, const PgVolumeTriangle& triangle,
+                const PgVolumeLocation& point, const PgWebSegment& segment,
+                PgReferenceLimits limits, const std::stop_token& stop) noexcept try {
+    Work work{limits, stop};
+    work.visit();
+    if (triangle.lower != -1 || point.depth != 0)
+        throw Code::InvalidInput;
+    PgReferencePoint geometry{};
+    prepare(rank.data(), frame, triangle, point, geometry, work);
+    PgWebPosition out{};
+    out.underside = std::move(static_cast<PgGeometry&>(geometry));
+    restrict_edge(rank.data(), segment, out, work);
+    project(out, segment.thickness, work);
+    work.visit();
+    out.underside.visits = work.count;
+    return out;
+} catch (Code code) {
+    return std::unexpected(numeric::Failure(code, "pg.web"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(numeric::Failure(Code::ResourceExceeded, "pg.web"));
+} catch (...) {
+    return std::unexpected(numeric::Failure(Code::PrecisionUnresolved, "pg.web"));
 }
 } // namespace uvlas::structure
