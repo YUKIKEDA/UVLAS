@@ -167,12 +167,21 @@ Rational fraction(const Wide& x, const Wide& y) {
     const Wide common = gcd(abs(x), y);
     return {mp::cpp_int(x / common), mp::cpp_int(y / common)};
 }
+// One workspace per prime. Published maps own all weights and never
+// refer to these temporary column coordinates.
+struct LiftWorkspace {
+    std::vector<Fraction> fractions;
+    std::vector<Int> rhs, bound;
+    std::vector<Digit> digits;
+    std::vector<Wide> residues;
+};
 struct Trial {
     const Matrix& matrix;
     const Discovery& lu;
     const Square& square;
     Work& work;
     std::vector<Wide> residual;
+    LiftWorkspace scratch{};
     bool prove(unsigned j, const std::vector<Fraction>& y, PgMap& weights) {
         Wide denominator = 1;
         for (const auto& x : y)
@@ -203,13 +212,14 @@ struct Trial {
     bool lift(unsigned j, PgMap& weights, unsigned& used) {
         const auto r = lu.factors.size();
         const auto prior = lu.prior[j];
-        std::vector<Fraction> y(r);
+        auto& [y, rhs, bound, digit, residue] = scratch;
+        y.assign(r, Fraction{});
         if (prior < r && lu.factors[prior].candidate == j) {
             y[prior].num = 1;
             return prove(j, y, weights);
         }
-        std::vector<Int> rhs(r);
-        auto bound = square.bound;
+        rhs.assign(r, Int{});
+        bound = square.bound;
         for (const auto& [row, x] : matrix.columns[j]) {
             const auto i = square.index[row];
             if (i == r)
@@ -218,8 +228,8 @@ struct Trial {
             if (abs(x) > bound[i])
                 bound[i] = abs(x);
         }
-        std::vector<Digit> digit(r);
-        std::vector<Wide> residue(r);
+        digit.resize(r); // solve overwrites every entry before reading it.
+        residue.assign(r, Wide{});
         Wide modulus = 1;
         for (unsigned step = 1; step <= work.limits.digits; ++step) {
             work.charge(r);
