@@ -1,0 +1,86 @@
+[
+  {
+    "id": "G5-spar-global-pg_coefficients.cpp",
+    "sha256": "51a5372d19db32614b2eca785acc04926b56f76d374962f2f9e3d8107d2f2bd2"
+  },
+  {
+    "id": "G5-spar-global-pg_dictionary.cpp",
+    "sha256": "b8a047d3dee37c64c9fc9a20811d0f61ccefb3040b246ce7e8979e6b26262f48"
+  },
+  {
+    "id": "G5-spar-global-geometry.py",
+    "sha256": "d3608cac434979e3faf6c12dae8ba19ab96221ef158eb3b3575ef71011156351"
+  },
+  {
+    "id": "G5-spar-global-mechanics.py",
+    "sha256": "80d0fb62ff26db347b3f269cdf167f2b7e1e1df8a81f36278979db1bf93990c4"
+  },
+  {
+    "id": "G5-spar-global-motion.py",
+    "sha256": "0bb51f167b91ece9a18c607744f3021fd482b3ff789fc01b5c5f29c3dff303cd"
+  },
+  {
+    "id": "G5-spar-global-assembled.cpp",
+    "sha256": "d3702653dd400b28568fe4c32c48126966fe59b367ddd8edf5ad485140a3ec60"
+  },
+  {
+    "id": "G5-spar-global-extra-mod.csv",
+    "sha256": "1c14017e2aa9ed6ac7fe6038da60bfd7628fc9121726c383ccf655c9027e8441"
+  },
+  {
+    "id": "G5-spar-global-extra.csv",
+    "sha256": "1c14017e2aa9ed6ac7fe6038da60bfd7628fc9121726c383ccf655c9027e8441"
+  },
+  {
+    "id": "G5-spar-global-free-mod.csv",
+    "sha256": "8112fa75a23a8492953c21c10b6923fee14525ef5128aff2e21c3592dbae3310"
+  },
+  {
+    "id": "G5-spar-global-free.csv",
+    "sha256": "8112fa75a23a8492953c21c10b6923fee14525ef5128aff2e21c3592dbae3310"
+  },
+  {
+    "id": "G5-spar-global-protocol.md",
+    "sha256": "58e40c57a3484bc908425e4edaa1b0b1a52e9b1869af9434a1d589921cca3190"
+  },
+  {
+    "id": "G5-spar-global-span-plan.md",
+    "sha256": "a0a610f54df57e85b59f068de7cfd4c6b36c83457472e6ad7369b9919e3b54e0"
+  },
+  {
+    "id": "G5-spar-global-span.py",
+    "sha256": "13290e75eb305e7cd47bfccf3a7334ca8d09d77198fd3d227a4609c3e6b28752"
+  },
+  {
+    "id": "G5-spar-global-supported-mod.csv",
+    "sha256": "cd8d356fc1eaa8969468a107a7cdbdc2ff35502fc2f67dfc8c574cb06a666116"
+  },
+  {
+    "id": "G5-spar-global-supported.csv",
+    "sha256": "cd8d356fc1eaa8969468a107a7cdbdc2ff35502fc2f67dfc8c574cb06a666116"
+  },
+  {
+    "id": "G5-spar-global-variational-plan.md",
+    "sha256": "9e07098339fab435a59dd32e99faaa409988b3bac8c3b097a3b4350e2ced1aa1"
+  },
+  {
+    "id": "G5-spar-global-variational-v1.json",
+    "sha256": "a28ece935bd1152724a3eaf8019390442eba7a0cf6795f74b9324c8171e87c1b"
+  },
+  {
+    "id": "G5-spar-global-variational-v2.json",
+    "sha256": "7536c92a0e3585c11c19a926aa49d8ce9b82ebd412f0f49328ec82fd4890068d"
+  },
+  {
+    "id": "G5-spar-global-variational.py",
+    "sha256": "7a753766c6141ce0919860cef60fcdbcbe399e2687d26c54fd4064f851065281"
+  },
+  {
+    "id": "G5-spar-global-width.json",
+    "sha256": "c8d800d03a4f4f0dbf186ddc3b3362664abfa81650c055bdb16213de0e623430"
+  },
+  {
+    "id": "G5-spar-global-width.py",
+    "sha256": "f27b0cf94ad7d42ad65c6d13d8bb3a4fe9255448bf362cf4f8367da1c486468d"
+  }
+]
