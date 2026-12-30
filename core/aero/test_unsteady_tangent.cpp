@@ -383,6 +383,93 @@ TEST_CASE("Independent circulation column and retry use the same endpoint",
     REQUIRE(Samples(*retry).data == Samples(*result).data);
     REQUIRE(p.parent->rows().empty());
 }
+TEST_CASE("An implicit fixed window reuses only its own checked circulation factor",
+          "[aero][UW-D08][J1-D04][J1-D05]") {
+    Problem p(0., 2, Transport::Free, true);
+    // Remove the two expired nodes from the trial, not the parent.
+    p.positions.erase(p.positions.begin(), p.positions.begin() + 2);
+    p.dp.erase(p.dp.begin(), p.dp.begin() + 2);
+    auto x = p.input();
+    x.window = FixedAge{1};
+    auto d = p.direction();
+    FixedTangentPoint point;
+    const auto apply = [&](UnsteadyLimits bounds = cap, std::stop_token token = {}) {
+        return linearize_unsteady(x, d, bounds, 10., token, &point);
+    };
+    const auto first = apply();
+    REQUIRE(first);
+    const auto& value = first->value;
+    // The PG grid rebuilds equivalent owners at each directional call.
+    const Problem other(0., 2, Transport::Free, false);
+    x.bound = other.bound;
+    x.mapping = other.mapping;
+    d.mapping = x.mapping;
+    d.wind = xyz(-.25, .5, .375);
+    const auto fresh = linearize_unsteady(x, d, cap, 10.);
+    REQUIRE(fresh);
+    const auto next = apply();
+    REQUIRE(next);
+    REQUIRE(next->value.candidate == value.candidate);
+    REQUIRE(next->value.mapping == x.mapping);
+    REQUIRE(next->value.usage.reservation == fresh->value.usage.reservation);
+    REQUIRE(next->value.usage.steps > 0);
+    REQUIRE(next->value.usage.steps < fresh->value.usage.steps);
+    REQUIRE(Samples(*next).data == Samples(*fresh).data);
+    REQUIRE(Samples(next->value, 0).data == Samples(fresh->value, 0).data);
+    REQUIRE(Samples(*next).data != Samples(*first).data);
+    auto low = cap;
+    low.growth.scatter.local.budget = P1Limits{value.usage.reservation, Admission::Estimate};
+    --low.growth.scatter.local.budget->capacity.steps;
+    const auto over = apply(low);
+    REQUIRE_FALSE(over);
+    REQUIRE(over.error().code == Code::ResourceExceeded);
+    std::stop_source cancel;
+    cancel.request_stop();
+    const auto stopped = apply(cap, cancel.get_token());
+    REQUIRE_FALSE(stopped);
+    REQUIRE(stopped.error().code == Code::Cancelled);
+    const auto again = apply();
+    REQUIRE(again);
+    REQUIRE(again->value.candidate == value.candidate);
+    // Mutating the borrowed array in place must invalidate the old LU.
+    p.positions.front().position[2].lo = 0x1p-60;
+    const auto moved = apply();
+    REQUIRE(moved);
+    REQUIRE(moved->value.candidate != value.candidate);
+    const auto reference = linearize_unsteady(x, d, cap, 10.);
+    REQUIRE(reference);
+    REQUIRE(Samples(*moved).data == Samples(*reference).data);
+    REQUIRE(moved->value.usage.steps == reference->value.usage.steps);
+    p.station.surface_velocity[0].lo = 0x1p-61;
+    const auto changed = apply();
+    REQUIRE(changed);
+    REQUIRE(changed->value.candidate != moved->value.candidate);
+    x.origin[0].lo = 0x1p-62;
+    const auto translated = apply();
+    REQUIRE(translated);
+    REQUIRE(translated->value.candidate != changed->value.candidate);
+    // Only the low word of a DOF changes on a new but identical grid.
+    const Plate rebuilt(flat());
+    auto motion = other.mapping->motion();
+    std::vector<Dof> dofs(motion.dofs.begin(), motion.dofs.end());
+    dofs.front().velocity.lo = 0x1p-63;
+    motion.dofs = dofs;
+    motion.assertions = {};
+    const auto updated = Kinematics::check(rebuilt.top, motion);
+    REQUIRE(updated);
+    x.bound = rebuilt.bound;
+    x.mapping = *updated;
+    d.mapping = x.mapping;
+    const auto remapped = apply();
+    REQUIRE(remapped);
+    REQUIRE(remapped->value.candidate != translated->value.candidate);
+    ++x.window->intervals;
+    REQUIRE_FALSE(apply());
+    --x.window->intervals;
+    const auto retry = apply();
+    REQUIRE(retry);
+    REQUIRE(retry->value.candidate == remapped->value.candidate);
+}
 TEST_CASE("A reversed trailing column induces the other wing through the same P1 trace",
           "[aero][UW-D03][UW-D06][J1-D04]") {
     Wing w;
