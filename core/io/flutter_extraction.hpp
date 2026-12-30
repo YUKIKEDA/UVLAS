@@ -1,0 +1,49 @@
+#pragma once
+#include "io/case_history.hpp"
+#include "io/flutter_arnoldi.hpp"
+
+namespace uvlas::io {
+// Fixed for the lifetime of one prepared equilibrium. The caller supplies
+// revision IDs and arithmetic work limits, never replacement Case settings.
+struct ExtractionWork {
+    numeric::EigenStamp stamp;
+    structure::PgTraceLimits workspace;
+    Rational input_gap, physical_gap, output_gap;
+    double projection_limit;
+};
+class FlutterExtraction final {
+    CaseHistory::Owner point_;
+    FlutterArnoldi policy_;
+    std::vector<double> diagonal_;
+    ExtractionWork work_;
+    numeric::ActionQuota quota_;
+    std::uint64_t attempts_{};
+    FlutterExtraction(CaseHistory::Owner, FlutterArnoldi&&, std::vector<double>&&,
+                      const ExtractionWork&);
+
+public:
+    using Owner = std::unique_ptr<FlutterExtraction>;
+    [[nodiscard]] static numeric::Result<Owner> prepare(CaseHistory::Owner, FlutterAdmission,
+                                                        const ExtractionWork&,
+                                                        const std::stop_token& = {}) noexcept;
+    [[nodiscard]] const FlutterArnoldi& policy() const& noexcept {
+        return policy_;
+    }
+    [[nodiscard]] std::span<const double> diagonal() const& noexcept {
+        return diagonal_;
+    }
+    [[nodiscard]] std::uint64_t attempts() const noexcept {
+        return attempts_;
+    }
+    [[nodiscard]] numeric::ActionQuota forward() const noexcept {
+        return quota_;
+    }
+    // The original physical operator shares the search's forward quota.
+    [[nodiscard]] numeric::Result<numeric::PairCheck>
+    check_right(const numeric::ArnoldiCandidates&, std::size_t index, std::uint64_t scope,
+                const std::stop_token& = {}) noexcept;
+    // Candidate generation alone never discharges the physical requirements.
+    [[nodiscard]] std::expected<numeric::ArnoldiCandidates, numeric::ArnoldiFailure>
+    extract(const std::stop_token& = {}) noexcept;
+};
+} // namespace uvlas::io

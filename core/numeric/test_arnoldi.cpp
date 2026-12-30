@@ -230,6 +230,16 @@ TEST_CASE("Arnoldi rejects clipped dimensions and missing initial or extra capac
     l.bytes = 0;
     reject(request, l, Code::ResourceExceeded);
     l = caps;
+    // Each allocation fits on its own. The combined peak is one byte too large.
+    Rotation sample;
+    ActionQuota available{100, 0};
+    auto result = largest_magnitude(sample, request, caps, available);
+    REQUIRE(result);
+    l.combined_bytes = result->diagnostics.bytes + result->diagnostics.backend_estimate_bytes;
+    REQUIRE(largest_magnitude(sample, request, l, available));
+    --l.combined_bytes;
+    reject(request, l, Code::ResourceExceeded);
+    l = caps;
     l.backend_estimate_bytes = 0;
     reject(request, l, Code::ResourceExceeded);
     REQUIRE(op.calls == 0);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "coupled/ritz_history.hpp"
+#include "io/branch_corrector.hpp"
 #include "io/static_execution.hpp"
 
 #include <memory>
@@ -10,6 +11,45 @@ namespace uvlas::io {
 // The PG trial and endpoint contain borrowed views. Keep both their
 // owners and the reusable equilibrium at stable addresses.
 class CaseHistory final {
+public:
+    // Owned equilibrium survives transfer of the history to the eigensolver.
+    // It is a continuation anchor, not proof of branch uniqueness.
+    struct Tangent {
+        numeric::KrylovVector high, low;
+        Rational speed;
+        std::optional<Rational> previous_product;
+        // Interior Newton seed, never the requested speed or endpoint.
+        std::optional<coupled::j1::ArcResult> arc;
+    };
+    class Anchor final {
+        friend class CaseHistory;
+        SourceDigest source_, requirements_;
+        std::uint64_t branch_, remaining_;
+        numeric::ExecutionBudget::Clock::time_point start_;
+        Rational speed_;
+        coupled::j1::FreeEquilibrium equilibrium_;
+        std::optional<Tangent> tangent_;
+        Anchor(const StaticInput&, numeric::ExecutionRecord, coupled::j1::FreeEquilibrium&&,
+               std::optional<Tangent>&&);
+
+    public:
+        const std::optional<Tangent>& tangent() const& noexcept {
+            return tangent_;
+        }
+        const std::optional<Tangent>& tangent() const&& = delete;
+        const Rational& speed() const& noexcept {
+            return speed_;
+        }
+        const Rational& speed() const&& = delete;
+        const coupled::j1::FreeEquilibrium& equilibrium() const& noexcept {
+            return equilibrium_;
+        }
+        const coupled::j1::FreeEquilibrium& equilibrium() const&& = delete;
+    };
+    using Parent = std::shared_ptr<const Anchor>;
+
+private:
+    Parent anchor_;
     std::unique_ptr<const StaticInput> source_;
     coupled::j1::TransientModel model_;
     coupled::j1::TransientControls controls_;
@@ -26,7 +66,8 @@ class CaseHistory final {
     static numeric::Result<std::unique_ptr<CaseHistory>>
     prepare_equilibrium(StaticInput&&, const Rational* transient_step, coupled::transfer::Key,
                         const StaticRunLimits&, const coupled::j1::TransientControls&,
-                        const std::stop_token&) noexcept;
+                        const std::stop_token&, const Anchor* = nullptr,
+                        const BranchCorrection* = nullptr) noexcept;
 
 public:
     using Owner = std::unique_ptr<CaseHistory>;
@@ -68,6 +109,15 @@ public:
     [[nodiscard]] coupled::transfer::Key endpoint_key() const noexcept {
         return endpoint_.key;
     }
+    [[nodiscard]] Parent anchor() const noexcept {
+        return anchor_;
+    }
+    // An explicit arclength plane provides an optional intermediate seed.
+    // The requested speed always receives its own fixed-speed correction.
+    [[nodiscard]] static numeric::Result<Owner>
+    continue_flutter(StaticInput&&, coupled::transfer::Key, const StaticRunLimits&,
+                     const coupled::j1::TransientControls&, const Anchor&,
+                     const std::stop_token& = {}, const BranchCorrection* = nullptr) noexcept;
     // The caller identifies layout, scaling and algorithm revisions. Use
     // endpoint_key() for the frozen operating point. Candidates only.
     [[nodiscard]] std::expected<numeric::ArnoldiCandidates, numeric::ArnoldiFailure>

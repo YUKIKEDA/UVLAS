@@ -52,7 +52,9 @@ void plan(std::size_t n, const ArnoldiRequest& r, ArnoldiLimits limits, ArnoldiD
     const Count small = times(16 * sizeof(Complex), times(r.ncv, r.ncv));
     const Count scratch = times(16 * sizeof(Complex), n);
     d.backend_estimate_bytes = plus(plus(basis, vectors), plus(small, scratch));
-    if (d.bytes > limits.bytes || d.backend_estimate_bytes > limits.backend_estimate_bytes)
+    if (d.bytes > limits.bytes || d.backend_estimate_bytes > limits.backend_estimate_bytes ||
+        d.bytes > limits.combined_bytes ||
+        d.backend_estimate_bytes > limits.combined_bytes - d.bytes)
         throw Code::ResourceExceeded;
 }
 struct Adapter {
