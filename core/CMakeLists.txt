@@ -132,6 +132,7 @@ add_library(uvlas_operators STATIC
     structure/pg_initial_points.cpp
     structure/pg_rank.cpp
     structure/pg_reference.cpp
+    structure/pg_wing_mass.cpp
     structure/pg_rank_activity.cpp
     structure/pg_rank_proof.cpp
     structure/pg_chart.cpp
@@ -214,6 +215,7 @@ operator_test(pg_rank structure/test_pg_rank.cpp)
 operator_test(beam structure/test_beam.cpp)
 operator_test(pg_reference structure/test_pg_reference.cpp)
 operator_test(pg_web structure/test_pg_web.cpp)
+operator_test(pg_wing_mass structure/test_pg_wing_mass.cpp)
 operator_test(pg_partition structure/test_pg_partition.cpp)
 operator_test(pg_quadrature structure/test_pg_quadrature.cpp)
 operator_test(si_map io/test_si_map.cpp)
