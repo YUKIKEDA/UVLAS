@@ -618,5 +618,111 @@ TEST_CASE("Static Case and SI fields drive the full constrained equilibrium", "[
         }
     }
 }
+auto prescribed_case(const std::string& label) {
+    const auto source = file(label + ".json"), side = file(label + ".si");
+    constexpr InputLimits docs{
+        1048576, 128, 100000, 50000, 1024, 256, 500000, Admission::EstimateAdmission, 500000000};
+    return prepare_prescribed_input(std::as_bytes(std::span{source}),
+                                    std::as_bytes(std::span{side}),
+                                    {{13}, {14}, docs, docs, limits, cap, prep, 500000000});
+}
+TEST_CASE("Prescribed transient input checks time partition and branch before the solve",
+          "[CS-02][J1-D03][IO4-01]") {
+    REQUIRE_FALSE(prescribed_case("solve-plus"));
+    REQUIRE_FALSE(prescribed_case("solve-start-partial"));
+    REQUIRE_FALSE(prescribed_case("solve-start-branch"));
+    auto source = prescribed_case("solve-start");
+    if (!source)
+        FAIL(source.error().operation.data() << " code " << static_cast<int>(source.error().code));
+    REQUIRE(source->interval.step == Rational(1, 4));
+    REQUIRE(source->interval.end == 1);
+    REQUIRE(source->perturbation.fields.size() == 1);
+    REQUIRE_FALSE(source->interval.physical);
+    const auto physical = prescribed_case("solve-start-physical");
+    if (!physical)
+        FAIL(physical.error().operation.data()
+             << " code " << static_cast<int>(physical.error().code));
+    REQUIRE(physical->interval.physical);
+    const auto& changes = physical->perturbation;
+    REQUIRE(changes.points.size() == 2);
+    REQUIRE(changes.points[0].value[2] == Rational(1, 100));
+    REQUIRE(changes.points[1].value[2] == Rational(1, 50));
+    REQUIRE(changes.fields.size() == 1);
+    const auto& field = changes.fields[0].field;
+    REQUIRE(field.displacement != source->perturbation.fields[0].field.displacement);
+    REQUIRE(field.velocity.size() == field.displacement.size());
+    for (std::size_t i = 0; i < field.velocity.size(); ++i)
+        for (unsigned k = 0; k < 3; ++k)
+            REQUIRE(field.velocity[i][k] == 2 * field.displacement[i][k]);
+}
+TEST_CASE("Case equilibrium feeds a prescribed two-strip J1 initial frame",
+          "[CS-02][J1-D03][SH-D03][UW-D03]") {
+    auto source = prescribed_case("solve-start");
+    if (!source)
+        FAIL(source.error().operation.data() << " code " << static_cast<int>(source.error().code));
+    const auto& plate = source->equilibrium.plate();
+    const uvlas::coupled::transfer::Key key{3, 4, plate.input().data().shell, 5, 6};
+    auto cfg = run_limits();
+    const auto& steady = cfg.solver.tangent.value;
+    auto exact = trace;
+    exact.integer_bits = 131072;
+    const Rational radius(1, 10000000000LL);
+    const j1::InitialLimits initial{
+        {{exact, exact, 20},
+         {steady.reference, steady.bytes, steady.actions, steady.conversion, steady.contact},
+         {{100, steady.contact, cfg.solver.tangent.induction, 1e-18, 1e-18, 1e-18, 1e-12, 1e-12},
+          32,
+          10000,
+          1e-12,
+          1.,
+          1e-15},
+         1.,
+         {radius, radius},
+         {radius, radius}},
+        {4096, 1024},
+        {1, 1, 1, 1, 1, 1},
+        exact};
+    cfg.wake_intervals = 0;
+    const auto missing = start_prescribed_plate(*source, key, cfg, initial);
+    REQUIRE_FALSE(missing);
+    REQUIRE(missing.error().code == Code::InvalidInput);
+    cfg.wake_intervals = 2;
+    const auto result = start_prescribed_plate(*source, key, cfg, initial);
+    if (!result)
+        FAIL(result.error().operation.data() << " code " << static_cast<int>(result.error().code));
+    const auto& frame = result->initial;
+    REQUIRE(frame.plate.auxiliary.time == -source->interval.step);
+    REQUIRE(frame.inherited.conditions.step == source->interval.step);
+    REQUIRE(result->execution.spent.iterations == result->steady.execution.spent.iterations);
+    REQUIRE(result->execution.spent.nanoseconds > result->steady.execution.spent.nanoseconds);
+    const auto& wing = result->steady.equilibrium.solution.wing;
+    REQUIRE(frame.rates.size() == wing.rows.size());
+    REQUIRE_FALSE(frame.inherited.fixed_age);
+    const auto span = frame.inherited.conditions.spanwise;
+    REQUIRE(frame.frozen.size() == 3 * span);
+    REQUIRE(frame.detached.size() == 3 * (span + 1));
+    for (std::size_t j = 0; j < wing.rows.size(); ++j) {
+        REQUIRE(frame.inherited.flow.rows[j].circulation == wing.rows[j].circulation);
+        REQUIRE(std::isfinite(frame.rates[j].rate.hi));
+        REQUIRE(std::abs(frame.rates[j].rate.hi) > 1e-8);
+    }
+    for (std::size_t j = 0; j < frame.frozen.size(); ++j) {
+        const auto& band = frame.frozen[j];
+        REQUIRE(band.epoch.value == j / span);
+        REQUIRE(band.strength.hi == wing.rows[wing.rows.size() - span + j % span].circulation);
+    }
+    const auto& lift = wing.force[2];
+    REQUIRE(std::abs(std::ldexp(lift.center.hi + lift.center.lo, lift.exponent) - 1.45942) < 5e-6);
+    Rational reaction{}, total{}, inertia{};
+    for (std::size_t i = 0; i < plate.translation().size(); ++i) {
+        reaction += plate.translation()[i] * frame.plate.balance.support[i][2];
+        total += plate.translation()[i] * frame.total_force[i][2];
+        inertia += plate.translation()[i] * frame.plate.balance.inertia[i][2];
+    }
+    CAPTURE(reaction.convert_to<double>(), total.convert_to<double>(), inertia.convert_to<double>(),
+            frame.rates[0].rate.hi);
+    REQUIRE(reaction < 0);
+    REQUIRE(reaction + total == inertia);
+}
 #endif
 } // namespace

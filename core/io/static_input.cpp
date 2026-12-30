@@ -26,9 +26,10 @@ namespace static_detail {
 class Preparation {
 public:
     template <class Acquire>
-    static numeric::Result<StaticInput> run(Acquire acquire, const StaticInputLimits& limits,
-                                            const std::stop_token& stop,
-                                            const ReferenceInput* source = nullptr) noexcept try {
+    static numeric::Result<StaticInput>
+    run(Acquire acquire, const StaticInputLimits& limits, const std::stop_token& stop,
+        const ReferenceInput* source = nullptr, InitialInterval* interval = nullptr,
+        InitialShellInput* initial = nullptr) noexcept try {
         const auto poll = [&] {
             if (stop.stop_requested())
                 throw numeric::Failure{numeric::Code::Cancelled, "static.input"};
@@ -65,12 +66,28 @@ public:
         poll();
         const auto validated = std::chrono::steady_clock::now();
         std::optional<StaticPlateIssue> plate_issue;
-        auto input =
-            require(read_static_plate(catalog, request, limits.plate, budget, stop, plate_issue));
+        auto input = require(
+            read_static_plate(catalog, request, limits.plate, budget, stop, plate_issue, interval));
         std::optional<std::int64_t> node;
         auto numerics = require(read_static_numerics(catalog, input, limits.plate.each.exact,
                                                      limits.plate.actions, budget, stop, node));
         auto plate = require(prepare_static_plate(std::move(input), limits.preparation, stop));
+        if (interval && initial) {
+            const auto patch = plate.trial().patch;
+            if (interval->physical) {
+                std::optional<SiMapIssue> issue;
+                const auto rows =
+                    require(catalog.match(request, limits.plate.match, budget, stop, issue));
+                *initial = require(read_initial_shells(
+                    catalog, rows, std::array{patch},
+                    {limits.plate.each, limits.plate.actions, limits.preparation.trace}, budget,
+                    node, stop));
+            } else {
+                initial->fields.push_back(require(structure::initial_increment(
+                    patch, structure::PgPolynomialField{}, structure::PgPolynomialField{},
+                    limits.preparation.trace, stop)));
+            }
+        }
         poll();
         return StaticInput(std::move(catalog), std::move(plate), std::move(numerics), validated);
     } catch (const numeric::Failure& failure) {
@@ -103,6 +120,21 @@ numeric::Result<StaticInput> prepare_static_input(std::span<const std::byte> cas
         limits, stop);
 }
 
+numeric::Result<PrescribedInput> prepare_prescribed_input(std::span<const std::byte> case_bytes,
+                                                          std::span<const std::byte> si_bytes,
+                                                          const StaticInputLimits& limits,
+                                                          const std::stop_token& stop) noexcept {
+    InitialInterval interval{};
+    InitialShellInput fields;
+    auto result = static_detail::Preparation::run(
+        [&](Envelope kind, std::uint64_t, DocumentBudget&) {
+            return kind == Envelope::Case ? case_bytes : si_bytes;
+        },
+        limits, stop, nullptr, &interval, &fields);
+    if (!result)
+        return std::unexpected(result.error());
+    return PrescribedInput{std::move(*result), std::move(interval), std::move(fields)};
+}
 namespace {
 using namespace reference_detail;
 void debit_path(U& paths, const std::filesystem::path& path) {

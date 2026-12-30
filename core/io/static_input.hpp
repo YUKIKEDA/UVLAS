@@ -1,4 +1,5 @@
 #pragma once
+#include "io/initial_shell.hpp"
 #include "io/prepare_static_plate.hpp"
 #include "io/static_numerics.hpp"
 
@@ -50,4 +51,14 @@ public:
 [[nodiscard]] numeric::Result<StaticInput>
 prepare_static_input(std::span<const std::byte> case_bytes, std::span<const std::byte> si_bytes,
                      const StaticInputLimits&, const std::stop_token& stop = {}) noexcept;
+// A transient Case owns its equilibrium inputs and SI-converted initial fields.
+// This adapter admits only the first fixed interval, without a restart.
+struct PrescribedInput {
+    StaticInput equilibrium;
+    InitialInterval interval;
+    InitialShellInput perturbation;
+};
+[[nodiscard]] numeric::Result<PrescribedInput>
+prepare_prescribed_input(std::span<const std::byte> case_bytes, std::span<const std::byte> si_bytes,
+                         const StaticInputLimits&, const std::stop_token& stop = {}) noexcept;
 } // namespace uvlas::io

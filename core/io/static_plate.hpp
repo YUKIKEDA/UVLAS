@@ -12,6 +12,10 @@ struct StaticPlateIssue {
     std::optional<std::int64_t> node;
     std::optional<SiMapIssue> requirements;
 };
+struct InitialInterval {
+    Rational step, end;
+    bool physical{};
+};
 struct PlateFields {
     InputDocument::Identity source, requirements;
     std::uint64_t shell, geometry, support, layer, material, branch, surface, root_boundary;
@@ -56,5 +60,6 @@ public:
 };
 [[nodiscard]] numeric::Result<StaticPlate>
 read_static_plate(const FieldCatalog&, const InputDocument& requirements, StaticPlateLimits,
-                  DocumentBudget&, std::stop_token, std::optional<StaticPlateIssue>&) noexcept;
+                  DocumentBudget&, std::stop_token, std::optional<StaticPlateIssue>&,
+                  InitialInterval* transient = nullptr) noexcept;
 } // namespace uvlas::io
