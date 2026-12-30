@@ -44,3 +44,9 @@ cmake --build "$work/build" --target uvlas_cli uvlas_python -j 4
 taskset -c 6 python3 -B "$dir/../r05_public.py" "$work/build" "$work/solve" --solve
 python3 -B "$dir/report.py" "$work/solve" "$work/summary"
 ```
+
+## 基底の独立性を証明する作業配列の再利用
+
+87579b67 では[素数ごとに5配列を保持](../../../../core/structure/pg_rank_proof.cpp)し、次の列の計算前に初期条件を復元した。[独立な有理数消去と照合する試験](../../../../core/structure/test_pg_rank.cpp)に、独立列、従属列、空列を交互に含む行列を加えた。変更前に測った142操作で全列の係数が分数として一致し、141操作では資源超過で停止した。
+
+[再測定18回](rank/runs.csv)で、独立性の判定は4,309回・107,470,452 Bから3,170回・3,270,812 Bになった。1入力あたり104,199,640 B減った。[計測コードを外した18回](rank/timing.csv)も5反復で完走し、9成分の照合値は変わらなかった。出力までの累積は68,929,056〜69,186,136 B。最大のGmshでは上限を2,077,272 B超えた。次に接線組立で各セルに必要な配列を調べる。
