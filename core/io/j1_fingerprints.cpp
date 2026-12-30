@@ -1,5 +1,6 @@
 #include "io/j1_fingerprints.hpp"
 
+#include "coupled/material_history.hpp"
 #include "io/checkpoint_fields.hpp"
 #include "structure/pg_trace_hash.hpp"
 
@@ -163,6 +164,12 @@ numeric::Result<Fingerprints> j1_fingerprints(const J1RunView& run, PgTraceLimit
         require(data.mesh.layers.size() == 1);
         Fingerprints ids;
         ids[0] = group(work, Group::Model, "j1-fixed-model-v1", [&](Fields& f) {
+            if (run.replay.material) {
+                const auto key = j1::material_identity(*run.replay.material, limits, stop);
+                if (!key)
+                    throw key.error();
+                f.id(*key);
+            }
             f.word(patch.physical);
             f.id(data.identity);
             for (const auto& row : patch.frame.rotation)
@@ -243,12 +250,12 @@ numeric::Result<Fingerprints> j1_fingerprints(const J1RunView& run, PgTraceLimit
                 f.precision(recover.transient);
             },
             run.requirements);
-        ids[6] = group(work, Group::Version, "j1-endpoint-v4", [](Fields& f) {
+        ids[6] = group(work, Group::Version, "j1-endpoint-v4", [&](Fields& f) {
             f.frame(container_schema.value);
             f.frame("PG-BDF2/1");
-            f.frame("UVWAKE1/1");
-            f.frame("J1-INIT/1");
-            f.frame("J1-ENDP/1");
+            f.frame(run.replay.material ? "UVWAKE1/2" : "UVWAKE1/1");
+            f.frame(run.replay.material ? "J1-MATL/1" : "J1-INIT/1");
+            f.frame(run.replay.material ? "J1-ENDP/2" : "J1-ENDP/1");
             f.frame("j1-output/1");
             f.frame("j1-stencil/1");
             f.frame("resume-budget-v1");
