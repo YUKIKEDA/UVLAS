@@ -180,6 +180,11 @@ class StaticRun(unittest.TestCase):
             "directory": "history",
             "retain": 2,
         }
+        if free:
+            scale = next(
+                x for x in case["numerics"]["scales"] if x["field"] == "transport_residual"
+            )
+            scale["values"] = [0.03125, 0.25, 0.5]
         # This success case stages the complete endpoint, including the manifest.
         case["resources"]["checkpoint_temporary_bytes"] = 512 << 20
         raw = json.dumps(case, separators=(",", ":")).encode()
@@ -193,6 +198,7 @@ class StaticRun(unittest.TestCase):
         self.assertTrue((saved / "manifest.json").is_file())
         self.assertFalse((self.root / "history").exists())
         if free:
+            self.check_transport_axes(saved, raw, request)
             # Zero lift alone cannot distinguish prescribed and induced convection.
             # The split wake block has a length prefix, version, three identity
             # words, physical epoch, transport and inherited row count.
@@ -256,6 +262,73 @@ class StaticRun(unittest.TestCase):
                         (final / chunk.name).read_bytes() == chunk.read_bytes(), chunk.name
                     )
             self.assertEqual((other.parent / "history/checkpoint-2").exists(), name == "cli")
+
+    def check_transport_axes(self, saved, raw, request):
+        # The FD-10 coefficient is exactly 10^-12 and dt is 1/4 s.
+        # All factors are powers of two. The nearest binary64 value of
+        # 10^-12 lies below the exact bound, so no extra ulp is allowed.
+        self.assertLess(Fraction(1e-12), Fraction(1, 10**12))
+        velocity = [1e-12 / 32, 1e-12 / 4, 1e-12 / 2]
+        position = [v / 4 for v in velocity]
+        policy = (saved / "chunk-stencil_0_policy_forcing.bin").read_bytes()
+        self.assertEqual(policy.count(struct.pack("<6d", *position, *velocity)), 1)
+        for k in range(3):
+            changed = json.loads(raw)
+            scale = next(
+                x for x in changed["numerics"]["scales"] if x["field"] == "transport_residual"
+            )
+            scale["values"][k] /= 2
+            data = json.dumps(changed, separators=(",", ":")).encode()
+            for name in ["cli", "python"] if binding else ["cli"]:
+                with self.subTest(axis=k, api=name):
+                    folder = self.root / f"changed-{k}-{name}"
+                    folder.mkdir()
+                    model = folder / "case.json"
+                    model.write_bytes(data)
+                    si = folder / "case.si"
+                    updated = dict(request)
+                    updated.update(
+                        source_byte_count=len(data), source_sha256=hashlib.sha256(data).hexdigest()
+                    )
+                    si.write_text(json.dumps(updated), encoding="utf-8")
+                    if name == "cli":
+                        result = subprocess.run(
+                            [
+                                cli,
+                                "resume",
+                                saved,
+                                "--case",
+                                model,
+                                "--si-requirements",
+                                si,
+                                "--wake-age-intervals",
+                                "2",
+                                "--wake-age-step-seconds",
+                                "0.25",
+                            ],
+                            cwd=self.root,
+                            capture_output=True,
+                            check=False,
+                        )
+                        self.assertEqual(result.returncode, 2, result.stderr)
+                        self.assertEqual(result.stdout, b"")
+                    else:
+                        result = uvlas.resume(
+                            saved,
+                            case=model,
+                            si_requirements=si,
+                            wake_age_step_seconds="0.25",
+                            wake_age_intervals=2,
+                        )
+                        self.assertFalse(result.ok)
+                        self.assertEqual(
+                            result.failure.code, uvlas.FailureCode.CheckpointIncompatible
+                        )
+                    status = json.loads((folder / "results/status.json").read_bytes())
+                    self.assertEqual((status["code"], status["operation"]), (16, "Recover"))
+                    self.assertIsNone(status["last_accepted"])
+                    self.assertFalse((folder / "results/observations.csv").exists())
+                    self.assertFalse((folder / "history/checkpoint-4").exists())
 
     def test_transient_admission(self):
         for label, age, code in (
