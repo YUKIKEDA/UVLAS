@@ -84,6 +84,7 @@ add_library(uvlas_operators STATIC
     coupled/transient_j1.cpp
     coupled/endpoint_history.cpp
     coupled/transient_newton.cpp
+    coupled/history_vector.cpp
     coupled/advance_j1.cpp
     coupled/static_newton.cpp
     coupled/inherited_flow.cpp
