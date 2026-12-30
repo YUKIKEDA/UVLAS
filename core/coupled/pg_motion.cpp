@@ -142,7 +142,7 @@ Mesh build(const PgGlobalPatch& patch, PlateGrid a, unsigned intervals, const Ma
                       edge(u, w)};
             if (!intervals && i + 1 == m)
                 trailing.push_back({quad.boundary[2].id, 1});
-            faces.push_back({face, i >= m ? Role{Wake{{(i - m) * n + j}}} : Role{Bound{}}, quad});
+            faces.push_back({face, i >= m ? Role{Wake{{j}}} : Role{Bound{}}, quad});
             if (i == m)
                 trailing.push_back(quad.boundary[0]);
             else if (i < m)

@@ -14,6 +14,12 @@ struct FixedAgeRates {
     // Only conversion of X into the stored two words. Does not bound
     // truncation of the age derivative or error of the startup step.
     structure::Rational free_conversion;
+    // W-P1 residual input. Bound columns precede independent downstream
+    // columns. Only the attached endpoint aliases the bound circulation.
+    std::vector<aero::detail::FaceTrace> traces;
+    std::vector<aero::detail::Strength> strengths;
+    std::vector<aero::detail::Motion> motions;
+    structure::Rational speed_conversion;
 };
 struct InheritedFlow {
     structure::PgFixedInitial state;
