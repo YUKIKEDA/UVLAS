@@ -134,6 +134,29 @@ class StaticRun(unittest.TestCase):
         self.assertFalse((folder / "observations.csv").exists())
         self.assertEqual(list((model.parent / "history").iterdir()), [])
 
+    def test_first_checkpoint_with_custom_memory(self):
+        model = self.install("start-zero", "first")
+        doc = json.loads(model.read_bytes())
+        doc["analysis"]["intervals"][0]["end"] = 0.25
+        doc["resources"].update(maximum_memory_bytes=128 << 20, checkpoint_temporary_bytes=16 << 20)
+        doc["output"]["checkpoint"] = {
+            "kind": "on",
+            "every_steps": 1,
+            "directory": "history",
+            "retain": 1,
+        }
+        raw = json.dumps(doc, separators=(",", ":")).encode()
+        model.write_bytes(raw)
+        request = json.loads(self.si.read_bytes())
+        request.update(source_byte_count=len(raw), source_sha256=hashlib.sha256(raw).hexdigest())
+        self.si.write_text(json.dumps(request), encoding="utf-8")
+        self.command(model, "0.25", 0, 2)
+        saved = model.parent / "history/checkpoint-1"
+        self.assertTrue((saved / "manifest.json").is_file())
+        size = sum(part.stat().st_size for part in saved.iterdir())
+        self.assertGreater(size, 4 << 20)
+        self.assertLessEqual(size, doc["resources"]["checkpoint_temporary_bytes"])
+
     def test_prescribed_resume(self):
         model = self.install("start-zero", "save")
         doc = json.loads(model.read_bytes())
