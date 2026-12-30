@@ -1,6 +1,7 @@
 # PERF-FL-01 の入力と計測計画（G5 5.1）
 
 [受入計画 A5-04〜06](../../requirements/practical-acceptance-plan.md) から、P-CURVED-BOX の構造候補 11 件、主翼 4,000 面、尾翼 1,000 面を生成する。
+後桁ウェブとリブには[材端と交差部の追加規約](../../requirements/practical-acceptance-web-trim.md)を適用する。[切断後の体積](web-trim.md)を独立積分で照合した。
 ここで固定するのは形状、材料、荷重、支持、分割と計測の条件である。製品の Case への変換、拘束後の自由度の選定、物理計算と性能判定はまだ行っていない。
 
 ## 生成と照合

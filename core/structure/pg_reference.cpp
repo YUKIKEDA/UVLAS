@@ -2,6 +2,7 @@
 
 #include "structure/pg_transform.hpp"
 #include "structure/pg_web.hpp"
+#include "structure/pg_web_trim.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -657,5 +658,68 @@ pg_web_position(const PgRank& rank, const PgFrame& frame, const PgVolumeTriangle
     return std::unexpected(numeric::Failure(Code::ResourceExceeded, "pg.web"));
 } catch (...) {
     return std::unexpected(numeric::Failure(Code::PrecisionUnresolved, "pg.web"));
+}
+numeric::Result<PgWebTrim>
+pg_trim_web(const PgRank& rank, const PgFrame& frame, const PgVolumeTriangle& triangle,
+            const PgVolumeLocation& point, std::span<const PgVerticalMember> members,
+            const Rational& depth, std::optional<std::uint64_t> continuous,
+            PgReferenceLimits limits, const std::stop_token& stop) noexcept try {
+    Work work{limits, stop};
+    work.inspect(depth);
+    if (depth <= 0 || members.empty() || members.size() > 2 || members[0].id == 0 ||
+        (members.size() == 2 && (members[1].id == 0 || members[0].id == members[1].id)) ||
+        (continuous &&
+         (members.size() != 2 || (*continuous != members[0].id && *continuous != members[1].id))))
+        throw Code::InvalidInput;
+    PgWebTrim result{};
+    // Both projections use the same reference sample, including the
+    // one-sided derivative of skin thickness. Never pair unrelated roots.
+    for (std::size_t i = 0; i < members.size(); ++i) {
+        const auto& m = members[i];
+        const auto remaining = PgReferenceLimits{limits.visits - work.count, limits.integer_bits};
+        auto face = pg_web_position(rank, frame, triangle, point, m.segment, remaining, stop);
+        if (!face)
+            return std::unexpected(face.error());
+        work.count += face->underside.visits;
+        auto& c = i == 0 ? result.first : result.second.emplace();
+        c.id = m.id;
+        c.location = face->location;
+        if (i == 0) {
+            result.underside = std::move(face->underside);
+            result.projected_jacobian = std::move(face->projected_jacobian);
+        }
+    }
+    for (unsigned i = 0; i < 3; ++i) {
+        result.bottom[i] = add(result.underside.position[i], {-depth * frame.rotation[i][2], 0});
+        work.inspect(result.bottom[i]);
+    }
+    const bool first = result.first.location != PgWebLocation::Outside;
+    const bool second = result.second && result.second->location != PgWebLocation::Outside;
+    if (first || second) {
+        if (first && second && !continuous)
+            throw Code::InvalidInput;
+        const bool cut_first = first && second && *continuous != result.first.id;
+        auto& owner = first && !cut_first ? result.first : *result.second;
+        auto& moments = owner.moments.emplace();
+        Q power = depth;
+        for (unsigned i = 0; i < 3; ++i) {
+            if (i > 0)
+                power *= depth;
+            work.inspect(power);
+            moments[i] = scale(result.projected_jacobian, power / (i + 1));
+            work.inspect(moments[i]);
+        }
+        if (first && second)
+            result.shared_volume = moments[0];
+    }
+    work.visit();
+    result.underside.visits = work.count;
+    return result;
+} catch (Code code) {
+    return std::unexpected(numeric::Failure(code, "pg.web.trim"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(numeric::Failure(Code::ResourceExceeded, "pg.web.trim"));
+} catch (...) {
+    return std::unexpected(numeric::Failure(Code::PrecisionUnresolved, "pg.web.trim"));
 }
 } // namespace uvlas::structure
