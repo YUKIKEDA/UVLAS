@@ -38,4 +38,11 @@ initialize_material(const TransientModel&, const Equilibrium&,
                     std::span<const structure::PgInitialPoint>, structure::PgChartInput external,
                     aero::Position wind_rate, const Limits&, const InitialLimits&,
                     const std::stop_token& stop = {}) noexcept;
+// Induced velocities are recomputed on the inherited geometry.
+[[nodiscard]] numeric::Result<MaterialStart>
+initialize_free_material(const TransientModel&, const FreeEquilibrium&,
+                         std::span<const structure::PgPatchIncrement>,
+                         std::span<const structure::PgInitialPoint>,
+                         structure::PgChartInput external, aero::Position wind_rate, const Limits&,
+                         const InitialLimits&, const std::stop_token& stop = {}) noexcept;
 } // namespace uvlas::coupled::j1

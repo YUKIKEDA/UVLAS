@@ -1,3 +1,4 @@
+#include "coupled/material_parent.hpp"
 #include "coupled/recovery_j1.hpp"
 #include "coupled/test_j1_plate.hpp"
 #include "coupled/transient_j1.hpp"
@@ -196,6 +197,39 @@ TEST_CASE("PG free wake trial matches the original shear balance and simultaneou
            minus.flow.value.rows.front().equation.circulation) /
               (2 * h),
           1e-8);
+}
+TEST_CASE("A material parent requires a seeded sheet of the selected transport",
+          "[pg][J1-D03][UW-D03]") {
+    const auto m = model();
+    const auto empty = start(m);
+    const auto& p = plate();
+    const auto id = p.chart.data().id;
+    const auto zero = mode(0), r = p.free(p.reference), u = p.free(zero);
+    const auto state =
+        take(plate_start(m.plate, 0, {{id, r}, {id, u}, {id, zero}}, {id, zero}, budget.plate));
+    const auto& bound = *empty->wake();
+    const flow::BoundFrame frame{bound.geometry(), bound.circulation(),    wind, {0},
+                                 m.growth.id,      m.growth.input_revision};
+    std::vector<flow::MaterialPosition> rows;
+    for (const auto& node : bound.front()) {
+        auto point = node.position;
+        point[1].hi -= 1;
+        rows.push_back({{node.id.point, {0}}, point});
+    }
+    const auto wake = take(flow::WakeGrowth::start_free(m.growth, frame, 1, rows, growth));
+    const auto seal = [&](const auto& owner, const auto& selected) {
+        return j1::initial::material_parent(selected, owner, state, empty->initial(), budget, {});
+    };
+    const auto parent = take(seal(wake, m));
+    REQUIRE(parent->wake() == wake);
+    REQUIRE(parent->wake()->epoch().value == 0);
+    REQUIRE(parent->wake()->material_epoch().value == 1);
+    REQUIRE_FALSE(seal(empty->wake(), m));
+    REQUIRE_FALSE(seal(wake, model(flow::Transport::Prescribed)));
+    auto wrong = m;
+    ++wrong.grid.key.model;
+    ++wrong.growth.id.value;
+    REQUIRE_FALSE(seal(wake, wrong));
 }
 TEST_CASE("An equilibrium advances the two clocks and replaces both auxiliary histories",
           "[pg][J1-D01][J1-D03][J1-D08]") {

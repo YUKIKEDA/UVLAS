@@ -129,7 +129,9 @@ initial::material_parent(const TransientModel& model, flow::WakeGrowth::Owner wa
     return attempt([&] {
         Work work{limits.plate.integration, stop};
         check_model(model, limits, work);
-        if (!wake || !wake->prescribed_sheet() || wake->epoch().value ||
+        if (!wake || wake->epoch().value || wake->model().id.value != model.growth.id.value ||
+            (model.growth.transport == flow::Transport::Free ? !wake->free_intervals()
+                                                             : !wake->prescribed_sheet()) ||
             rates.size() != wake->circulation().size() || state.initial.time != 0 ||
             state.auxiliary.origin != PlateOrigin::Taylor ||
             state.auxiliary.time != -model.plate.step)
