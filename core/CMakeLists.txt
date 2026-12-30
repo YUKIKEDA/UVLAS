@@ -115,6 +115,7 @@ add_library(uvlas_operators STATIC
     numeric/execution.cpp
     numeric/gmres.cpp
     numeric/known_spectrum.cpp
+    numeric/eigenpair.cpp
     structure/beam.cpp
     structure/pg_arrangement.cpp
     structure/pg_coefficients.cpp
@@ -213,6 +214,7 @@ operator_test(recovery_j1 coupled/test_recovery_j1.cpp)
 operator_test(endpoint_chunks io/test_endpoint_chunks.cpp)
 operator_test(endpoint_history coupled/test_endpoint_history.cpp)
 operator_test(known_spectrum numeric/test_known_spectrum.cpp)
+operator_test(eigenpair numeric/test_eigenpair.cpp)
 operator_test(induction aero/test_induction.cpp)
 operator_test(input_document io/test_document.cpp)
 operator_test(pg_initial structure/test_pg_initial.cpp)
