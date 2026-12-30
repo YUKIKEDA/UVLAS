@@ -1,5 +1,6 @@
 #include "app/catalog.hpp"
 #include "app/flutter.hpp"
+#include "app/static_output.hpp"
 #include "coupled/advance_j1.hpp"
 #include "coupled/history_comparison.hpp"
 #include "coupled/test_original_columns.hpp"
@@ -23,6 +24,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -721,6 +723,61 @@ auto flutter_point(const std::string& label, std::uint64_t branch = 1, const Rat
     return prepare_flutter_point(*checked, directory / (label + ".si"), policy, branch, speed, {},
                                  progress);
 }
+TEST_CASE("Flutter failure publishes exact trial speeds and the limiting residual",
+          "[CS-02][IO4-01][J1-D08][N4-08]") {
+    namespace fs = std::filesystem;
+    namespace app = uvlas::app;
+    namespace num = uvlas::numeric;
+    const auto root = fs::temp_directory_path() /
+                      ("uvlas-flutter-status-" +
+                       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    REQUIRE(fs::create_directory(root));
+    struct Cleanup {
+        const fs::path& root;
+        ~Cleanup() {
+            std::error_code error;
+            fs::remove_all(root, error);
+        }
+    } cleanup{root};
+    const auto path = root / "case.json";
+    REQUIRE(fs::copy_file(fs::path(UVLAS_PLATE_INPUTS) / "solve-flutter-extract.json", path));
+    const auto input = app::load_case(path);
+    REQUIRE(input);
+    app::FlutterStatus state;
+    state.requirements = SourceDigest{};
+    state.accepted = FlutterTrial{{}, {}, Rational(1, 4), 1, 3, 0, {}, 6};
+    state.pending = FlutterTrial{{}, {}, Rational(1, 4), 1, 5, 3, 6, Rational(19, 3)};
+    state.residual = app::FlutterStatus::Rejection{2, {902, 0.25, 0.125, 0.375, 0.0625}};
+    auto publish = [&]() {
+        return app::publish_static(
+            input->input(), "results", nullptr, 0, nullptr,
+            std::unexpected(num::Failure(Code::PrecisionUnresolved, "eigenpair.check")), {},
+            &state);
+    };
+    auto result = publish();
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().code == Code::PrecisionUnresolved);
+    auto read = [&]() {
+        std::ifstream file(root / "results/status.json");
+        REQUIRE(file);
+        return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    const auto raw = read();
+    REQUIRE(raw.contains("\"last_accepted\":3,"));
+    REQUIRE(
+        raw.contains(R"("accepted_trial":{"branch":1,"attempt":3,"parent":0,"speed_m_s":"6"})"));
+    REQUIRE(
+        raw.contains(R"("pending_trial":{"branch":1,"attempt":5,"parent":3,"speed_m_s":"19/3"})"));
+    REQUIRE(raw.contains(
+        R"("residual":{"candidate":2,"row":902,"center":0.25,"radius":0.125,"upper":0.375,"budget":0.0625})"));
+    REQUIRE_FALSE(fs::exists(root / "results/observations.csv"));
+    state.residual.reset();
+    auto duplicate = publish();
+    REQUIRE_FALSE(duplicate);
+    REQUIRE(std::string_view(duplicate.error().operation.data()) == "run.output");
+    REQUIRE(read() == raw);
+    REQUIRE(std::distance(fs::directory_iterator(root), fs::directory_iterator{}) == 2);
+}
 TEST_CASE("Flutter visits predicted and corrected points in speed and coverage order",
           "[CS-02][IO4-01][J1-D04][J1-D07][J1-D08]") {
     namespace app = uvlas::app;
@@ -763,12 +820,13 @@ TEST_CASE("Flutter visits predicted and corrected points in speed and coverage o
             return {};
         }
     } visitor;
+    app::FlutterStatus journal;
     auto run = [&](std::string name, const std::stop_token& stop = {}) {
         const auto directory = std::filesystem::path(UVLAS_PLATE_INPUTS);
         const auto label = "solve-flutter-visit" + name + "-free-zero";
         auto checked = app::load_case(directory / (label + ".json"));
         REQUIRE(checked);
-        return app::visit_flutter(*checked, directory / (label + ".si"), visitor, stop);
+        return app::visit_flutter(*checked, directory / (label + ".si"), visitor, stop, &journal);
     };
     SECTION("limits apply before a partial visit") {
         for (auto suffix : {"-global", "-local"}) {
@@ -797,6 +855,9 @@ TEST_CASE("Flutter visits predicted and corrected points in speed and coverage o
         REQUIRE_FALSE(failed);
         REQUIRE(failed.error().code == Code::RankUnresolved);
         REQUIRE(std::string_view(failed.error().operation.data()) == "test.visit");
+        REQUIRE_FALSE(journal.accepted);
+        REQUIRE(journal.pending);
+        REQUIRE(journal.pending->attempt == 1);
     }
     SECTION("two branches and three intervals including a shared endpoint") {
         const auto ok = run("");
@@ -805,6 +866,10 @@ TEST_CASE("Flutter visits predicted and corrected points in speed and coverage o
         REQUIRE(ok.error().code == Code::ResourceExceeded);
         REQUIRE(std::string_view(ok.error().operation.data()) == "flutter.point_limit");
         REQUIRE(visitor.seen == 5);
+        REQUIRE(journal.accepted);
+        REQUIRE(journal.accepted->attempt == 5);
+        REQUIRE(journal.accepted->speed == 8);
+        REQUIRE_FALSE(journal.pending);
     }
 }
 TEST_CASE("Flutter visits the upper endpoint only after two corrections on the same branch",

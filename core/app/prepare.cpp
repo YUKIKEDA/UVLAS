@@ -345,11 +345,13 @@ integrate(const io::CheckedCase& checked, const std::filesystem::path* resume,
 }
 } // namespace
 numeric::Result<void> visit_flutter(const io::CheckedCase& checked, const std::filesystem::path& si,
-                                    FlutterVisitor& visitor, const std::stop_token& stop) noexcept
-    try {
+                                    FlutterVisitor& visitor, const std::stop_token& stop,
+                                    FlutterStatus* status) noexcept try {
     using namespace io::schema_detail;
     using numeric::Code;
     using numeric::Failure;
+    if (status)
+        *status = {};
     io::FlutterProgress progress;
     auto search = io::prepare_flutter_search(checked, si, files, stop);
     if (!search)
@@ -358,6 +360,8 @@ numeric::Result<void> visit_flutter(const io::CheckedCase& checked, const std::f
     if (tag(field(field(analysis, "wake"), "retention")) != "closed_window")
         return std::unexpected(Failure(Code::Unsupported, "flutter.solver"));
 
+    if (status)
+        status->requirements = search->requirements.digest;
     auto queue = io::FlutterQueue::make(*search, {16384, 100000, 100000}, stop);
     if (!queue)
         return std::unexpected(queue.error());
@@ -381,6 +385,8 @@ numeric::Result<void> visit_flutter(const io::CheckedCase& checked, const std::f
         if (!*scheduled)
             break;
         const auto& trial = **scheduled;
+        if (status)
+            status->pending = trial;
         const auto branch =
             std::ranges::find(search->branches, trial.branch, &io::FlutterBranch::id);
         const auto pos = std::ranges::find(search->covered_branches, trial.branch);
@@ -434,6 +440,11 @@ numeric::Result<void> visit_flutter(const io::CheckedCase& checked, const std::f
             trial, trial.from ? io::FlutterReport::Corrected : io::FlutterReport::Seed, stop);
         if (!accepted)
             return std::unexpected(accepted.error());
+        if (status) {
+            status->accepted = std::move(status->pending);
+            status->pending.reset();
+            status->residual.reset();
+        }
         anchor = std::move(candidate);
     }
     for (const auto& range : queue->ranges()) {
@@ -453,8 +464,10 @@ numeric::Result<void> visit_flutter(const io::CheckedCase& checked, const std::f
 }
 numeric::Result<io::FlutterTrack> track_flutter(const io::CheckedCase& checked,
                                                 const std::filesystem::path& si,
-                                                const std::stop_token& stop) noexcept {
+                                                const std::stop_token& stop,
+                                                FlutterStatus* status) noexcept {
     struct CheckCandidates final : FlutterVisitor {
+        FlutterStatus* report{};
         io::FlutterTrack spectra{trace, {trace.rows, trace.actions}};
         numeric::Result<void> visit(const io::FlutterSearch& search,
                                     const io::FlutterBranch& branch, const io::FlutterInterval&,
@@ -486,7 +499,14 @@ numeric::Result<io::FlutterTrack> track_flutter(const io::CheckedCase& checked,
                 return std::unexpected(proof.error());
             return spectra.append(
                 search, trial, (*point)->history(), stamp, batch->candidates.size(),
-                [&](std::size_t i) { return (*point)->check_right(*batch, i, branch.id, token); },
+                [&](std::size_t i) {
+                    std::optional<numeric::ResidualCheck> residual;
+                    auto pair = (*point)->check_right(*batch, i, branch.id, token,
+                                                      report ? &residual : nullptr);
+                    if (!pair && report && residual)
+                        report->residual = FlutterStatus::Rejection{i, *residual};
+                    return pair;
+                },
                 token, std::move(*proof));
         } catch (const std::bad_alloc&) {
             return std::unexpected(
@@ -496,7 +516,8 @@ numeric::Result<io::FlutterTrack> track_flutter(const io::CheckedCase& checked,
                 numeric::Failure(numeric::Code::PrecisionUnresolved, "flutter.candidates"));
         }
     } candidates;
-    auto visited = visit_flutter(checked, si, candidates, stop);
+    candidates.report = status;
+    auto visited = visit_flutter(checked, si, candidates, stop, status);
     if (!visited)
         return std::unexpected(visited.error());
     return std::move(candidates.spectra);
@@ -519,11 +540,18 @@ numeric::Result<std::string> run_static(const io::CheckedCase& checked,
     if (io::schema_detail::tag(analysis) == "flutter") {
         if (seconds || intervals != 1)
             return std::unexpected(numeric::Failure(numeric::Code::InvalidInput, "run.no_wake"));
-        auto tracked = track_flutter(checked, si, stop);
-        if (!tracked)
-            return std::unexpected(tracked.error());
-        return std::unexpected(numeric::Failure(numeric::Code::EigenCoverageUnresolved,
-                                                "flutter.coverage_unresolved"));
+        auto destination = static_destination(source);
+        if (!destination)
+            return std::unexpected(destination.error());
+        FlutterStatus status;
+        auto tracked = track_flutter(checked, si, stop, &status);
+        auto failure = tracked ? numeric::Failure(numeric::Code::EigenCoverageUnresolved,
+                                                  "flutter.coverage_unresolved")
+                               : tracked.error();
+        if (!status.requirements || stop.stop_requested())
+            return std::unexpected(failure);
+        return publish_static(source, *destination, nullptr, 0, nullptr, std::unexpected(failure),
+                              stop, &status);
     }
     if (io::schema_detail::tag(analysis) == "static" &&
         io::schema_detail::tag(analysis, "physics") == "structural") {

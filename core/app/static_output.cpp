@@ -1,12 +1,15 @@
 #include "app/static_output.hpp"
 
 #include "app/build_info.hpp"
+#include "app/flutter.hpp"
 #include "io/checkpoint_native.hpp"
 #include "io/external_detail.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <iomanip>
+#include <limits>
 #include <locale>
 #include <sstream>
 
@@ -70,6 +73,30 @@ std::string csv(const StaticObservations& result, std::span<const TimedSample> s
         throw Code::ResourceExceeded;
     return std::move(out).str();
 }
+std::string trial_json(const std::optional<FlutterTrial>& t) {
+    if (!t)
+        return "null";
+    return "{\"branch\":" + std::to_string(t->branch) +
+           ",\"attempt\":" + std::to_string(t->attempt) +
+           ",\"parent\":" + std::to_string(t->parent) + ",\"speed_m_s\":\"" + t->speed.str() +
+           "\"}";
+}
+std::string flutter_json(const FlutterStatus& status) {
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << ",\"accepted_trial\":" << trial_json(status.accepted)
+        << ",\"pending_trial\":" << trial_json(status.pending);
+    if (status.residual) {
+        const auto& r = status.residual->bound;
+        out << std::setprecision(std::numeric_limits<double>::max_digits10)
+            << ",\"residual\":{\"candidate\":" << status.residual->candidate << ",\"row\":" << r.row
+            << ",\"center\":" << r.center << ",\"radius\":" << r.radius
+            << ",\"upper\":" << r.envelope << ",\"budget\":" << r.budget << "}";
+    }
+    if (!out)
+        throw Code::ResourceExceeded;
+    return std::move(out).str();
+}
 } // namespace
 numeric::Result<std::string> static_destination(const ReferenceInput& source,
                                                 bool transient) noexcept try {
@@ -98,7 +125,8 @@ numeric::Result<std::string> publish_static(const ReferenceInput& source,
                                             const std::string& destination, const Rational* step,
                                             unsigned intervals, const StaticNumerics* policy,
                                             const numeric::Result<Publication>& run,
-                                            const std::stop_token& stop) noexcept try {
+                                            const std::stop_token& stop,
+                                            const FlutterStatus* flutter) noexcept try {
     const auto& root = ref::RestartAccess::root(source);
     const auto info = build_info();
     if (!info)
@@ -110,7 +138,9 @@ numeric::Result<std::string> publish_static(const ReferenceInput& source,
         provenance += ",\"wake_age_step_seconds\":\"" + step->str() +
                       "\",\"wake_age_intervals\":" + std::to_string(intervals);
     provenance += ",\"build\":" + info->json;
-    if (policy)
+    if (flutter && flutter->requirements)
+        provenance += ",\"si_sha256\":\"" + hex(*flutter->requirements) + "\"";
+    else if (policy)
         provenance += ",\"si_sha256\":\"" + hex(policy->requirements.digest) + "\"";
     provenance += "}\n";
     std::string status;
@@ -128,11 +158,14 @@ numeric::Result<std::string> publish_static(const ReferenceInput& source,
             status += ",\"comparison_input\":\"comparison-input.csv\"";
         status += "}\n";
     } else {
-        const auto last = run.error().accepted ? std::to_string(run.error().accepted->value)
-                                               : std::string("null");
+        const auto last = flutter ? (flutter->accepted ? std::to_string(flutter->accepted->attempt)
+                                                       : std::string("null"))
+                          : run.error().accepted ? std::to_string(run.error().accepted->value)
+                                                 : std::string("null");
         status = "{\"ok\":false,\"last_accepted\":" + last +
                  ",\"code\":" + std::to_string(static_cast<unsigned>(run.error().code)) +
-                 ",\"operation\":\"" + run.error().operation.data() + "\"}\n";
+                 ",\"operation\":\"" + run.error().operation.data() + "\"" +
+                 (flutter ? flutter_json(*flutter) : "") + "}\n";
     }
     std::string data =
         run ? csv(run->observations, run->subsequent, run->first_accepted) : std::string{};

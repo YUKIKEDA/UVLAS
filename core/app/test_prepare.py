@@ -158,6 +158,30 @@ class Prepare(unittest.TestCase):
                         )
                         self.assertEqual(failure.operation, expected)
 
+    def test_flutter_output_policy_precedes_the_first_trial(self):
+        self.install("solve-flutter-limited")
+        case = json.loads(self.model.read_bytes())
+        case["output"]["directory"] = "Results"
+        raw = json.dumps(case, separators=(",", ":")).encode()
+        self.model.write_bytes(raw)
+        rows = json.loads(self.si.read_bytes())
+        rows.update(source_byte_count=len(raw), source_sha256=hashlib.sha256(raw).hexdigest())
+        self.si.write_bytes(json.dumps(rows).encode())
+        answer = subprocess.run(
+            [cli, "run", self.model, "--si-requirements", self.si],
+            cwd=self.root,
+            capture_output=True,
+            check=False,
+            timeout=300,
+        )
+        self.assertEqual(answer.returncode, 2, answer)
+        self.assertEqual(answer.stderr.decode().strip(), "run: run.output_policy")
+        if binding:
+            failure = uvlas.run(self.model, si_requirements=self.si).failure
+            self.assertEqual(failure.code, uvlas.FailureCode.Unsupported)
+            self.assertEqual(failure.operation, "run.output_policy")
+        self.assertEqual(list(self.model.parent.iterdir()), [self.model])
+
     def test_flutter_run_enforces_point_and_operator_limits(self):
         for label, expected, status in (
             ("limited", "arnoldi.actions", 5),
@@ -175,6 +199,41 @@ class Prepare(unittest.TestCase):
             self.assertEqual(answer.returncode, status, answer)
             self.assertEqual(answer.stdout, b"")
             self.assertEqual(answer.stderr.decode().strip(), f"run: {expected}")
+
+            def read_failure(entry, label, expected):
+                folder = self.model.parent / "results"
+                self.assertEqual(
+                    sorted(path.name for path in folder.iterdir()),
+                    ["provenance.json", "resolved-case.json", "status.json"],
+                )
+                self.assertEqual(
+                    (folder / "resolved-case.json").read_bytes(), self.model.read_bytes()
+                )
+                proof = json.loads((folder / "provenance.json").read_bytes())
+                for key, path in (("case", self.model), ("si", self.si)):
+                    self.assertEqual(
+                        proof[key + "_sha256"], hashlib.sha256(path.read_bytes()).hexdigest()
+                    )
+                raw = (folder / "status.json").read_bytes()
+                record = json.loads(raw)
+                self.assertIs(record["ok"], False)
+                self.assertIsNone(record["last_accepted"])
+                self.assertIsNone(record["accepted_trial"])
+                self.assertEqual(record["operation"], expected)
+                self.assertEqual(record["code"], 12)
+                if label == "limited":
+                    pending = record["pending_trial"]
+                    self.assertEqual(pending["speed_m_s"], "6")
+                    self.assertEqual(pending["attempt"], 1)
+                    self.assertEqual(pending["parent"], 0)
+                    self.assertEqual(pending["branch"], 1)
+                else:
+                    self.assertIsNone(record["pending_trial"])
+                self.assertNotIn("residual", record)
+                folder.rename(self.root / f"{entry}-{label}")
+                return raw
+
+            cli_status = read_failure("cli", label, expected)
             if binding:
                 failure = uvlas.run(self.model, si_requirements=self.si).failure
                 code = uvlas.FailureCode
@@ -183,6 +242,7 @@ class Prepare(unittest.TestCase):
                     code.ResourceExceeded,
                 )
                 self.assertEqual(failure.operation, expected)
+                self.assertEqual(read_failure("python", label, expected), cli_status)
             self.assertEqual(list(self.model.parent.iterdir()), [self.model])
 
     def test_flutter_search_rejects_stale_si(self):

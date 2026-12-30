@@ -2,6 +2,7 @@
 #include "io/references.hpp"
 #include "io/static_execution.hpp"
 namespace uvlas::app {
+struct FlutterStatus;
 // Subsequent accepted samples use the original Case's time origin and
 // segment 0. The initial sample is held in Publication::observations.
 struct TimedSample {
@@ -17,9 +18,8 @@ struct Publication {
 };
 [[nodiscard]] numeric::Result<std::string> static_destination(const io::ReferenceInput&,
                                                               bool transient = false) noexcept;
-[[nodiscard]] numeric::Result<std::string> publish_static(const io::ReferenceInput&,
-                                                          const std::string&, const io::Rational*,
-                                                          unsigned, const io::StaticNumerics*,
-                                                          const numeric::Result<Publication>&,
-                                                          const std::stop_token&) noexcept;
+[[nodiscard]] numeric::Result<std::string>
+publish_static(const io::ReferenceInput&, const std::string&, const io::Rational*, unsigned,
+               const io::StaticNumerics*, const numeric::Result<Publication>&,
+               const std::stop_token&, const FlutterStatus* = nullptr) noexcept;
 } // namespace uvlas::app
