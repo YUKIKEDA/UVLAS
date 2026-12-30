@@ -104,6 +104,7 @@ add_library(uvlas_operators STATIC
     coupled/ritz_history.cpp
     coupled/advance_j1.cpp
     coupled/static_newton.cpp
+    coupled/static_rank.cpp
     coupled/inherited_flow.cpp
     coupled/pg_transfer.cpp
     coupled/pg_wing.cpp
