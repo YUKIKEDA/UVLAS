@@ -191,6 +191,7 @@ struct Members {
     void web(WingMass& out, const std::stop_token& stop) const {
         const S span = surface.s.span;
         std::array<S, 4> knots{-radius, crossing(0), crossing(span), radius};
+        out.root_split = knots[1];
         if (knots[1] > knots[2])
             std::swap(knots[1], knots[2]);
         for (unsigned i = 1; i < knots.size(); ++i)

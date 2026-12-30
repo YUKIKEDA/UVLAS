@@ -33,9 +33,9 @@ struct Foot {
 };
 // Solve the horizontal strip equation on a fixed material span line.
 // Increasing width points in the (-1,b,0) direction, not along x.
-Foot foot(const WingSkin& s, const WingSpar& f, const S& v, const S& width) {
-    const S b = s.sweep - s.taper * f.fraction;
-    const S c = s.root - s.taper * v, base = f.fraction * c - width * sqrt(1 + b * b);
+Foot foot(const WingSkin& s, const S& fraction, const S& v, const S& width) {
+    const S b = s.sweep - s.taper * fraction;
+    const S c = s.root - s.taper * v, base = fraction * c - width * sqrt(1 + b * b);
     S a = base;
     for (unsigned i = 0; i < 32; ++i) {
         const S p = s.camber * (c - 2 * a), q = s.rise - s.sweep * p - s.camber * s.taper * a;
@@ -62,7 +62,7 @@ Foot foot(const WingSkin& s, const WingSpar& f, const S& v, const S& width) {
     throw Failure(Code::NonlinearUnconverged, "pg.spar.foot");
 }
 beam::Frame frame(const WingSkin& s, const WingSpar& f, const S& v) {
-    auto point = foot(s, f, v, 0);
+    auto point = foot(s, f.fraction, v, 0);
     point.position[2] -= f.offset;
     // Rz(azimuth) Ry(-elevation): e1=tangent, e3=projected vertical.
     const S b = s.sweep - s.taper * f.fraction;
@@ -157,7 +157,7 @@ numeric::Result<SparTrace> PgSparMesh::trace(unsigned row, const S& t,
         check(isfinite(t) && isfinite(width), Code::Nonfinite);
         check(row < segments_.size() && t >= 0 && t <= 1 && abs(width) <= spar_.width / 2);
         const S v = skin_.span * (row + t) / segments_.size();
-        const auto p = foot(skin_, spar_, v, width);
+        const auto p = foot(skin_, spar_.fraction, v, width);
         const S c = skin_.root - skin_.taper * v;
         const S root = skin_.root - skin_.taper * skin_.span * row / segments_.size();
         const auto col = floor(p.a * columns_ / c).convert_to<unsigned>();
@@ -213,13 +213,14 @@ numeric::Result<SparBond> PgSparMesh::bond(unsigned row, const S& t, const S& wi
         Vec gap{ref.eta[0], ref.eta[1] - width, ref.eta[2] - z};
         auto top = take(element.point(nodes, ref.coordinate, width, z, velocity));
         auto attached = take(element.attachment(nodes, ref.coordinate, ref.eta, velocity));
-        return SparBond{std::move(ref), gap, std::move(top), std::move(attached)};
+        return SparBond{{std::move(attached)}, std::move(ref), gap, std::move(top)};
     });
 }
 numeric::Result<BondKinematics>
-SparBond::residual(const BondKinematics& skin, const beam::Increment& acceleration) const noexcept {
+BeamAttachment::residual(const BondKinematics& shell,
+                         const beam::Increment& acceleration) const noexcept {
     return guard([&] {
-        BondKinematics out = skin;
+        BondKinematics out = shell;
         for (unsigned j = 0; j < 3; ++j) {
             out.position[j] -= attached.position[j];
             out.velocity[j] -= attached.velocity[j];
@@ -233,7 +234,140 @@ SparBond::residual(const BondKinematics& skin, const beam::Increment& accelerati
         return out;
     });
 }
-numeric::Result<beam::Increment> SparBond::reaction(const Vec& force) const noexcept {
+numeric::Result<beam::Increment> BeamAttachment::reaction(const Vec& force) const noexcept {
     return guard([&] { return take(attached.pullback({-force[0], -force[1], -force[2]}, {})); });
+}
+namespace {
+S web_slope(const WingSkin& s, const WebSection& web, const S& depth) {
+    check(isfinite(web.fraction) && isfinite(web.thickness) && isfinite(web.depth) &&
+              isfinite(depth),
+          Code::Nonfinite);
+    check(web.fraction > 0 && web.fraction < 1 && web.thickness > 0 && web.depth > 0 &&
+          depth >= 0 && depth <= web.depth);
+    const S b = s.sweep - web.fraction * s.taper;
+    check(b > 0 && b <= 1, Code::Unsupported);
+    return b;
+}
+S rib_y(const WingSkin& s, const WebSection& web, const WingRib& rib, const S& across,
+        CutSide side) {
+    check(isfinite(rib.y) && isfinite(rib.start_fraction) && isfinite(rib.end_fraction) &&
+              isfinite(across),
+          Code::Nonfinite);
+    check(side == CutSide::Leading || side == CutSide::Trailing);
+    check(abs(across) <= web.thickness / 2 && rib.y > web.thickness / 2 &&
+          rib.y + web.thickness / 2 < s.span);
+    check(rib.start_fraction >= 0 && rib.end_fraction <= 1 &&
+          rib.start_fraction < rib.end_fraction);
+    return rib.y + across;
+}
+// Solve y=v+h*q*nz in the horizontal projection of the underside.
+// The contraction bound used by the wing mass calculation also applies here.
+S material_span(const WingSkin& s, const S& fraction, const S& width, const S& y) {
+    S v = y;
+    for (unsigned i = 0; i < 32; ++i) {
+        const S delta = y - foot(s, fraction, v, width).position[1];
+        if (abs(delta) < s.span * S("1e-70")) {
+            check(v >= 0 && v <= s.span, Code::GeometryInvalid);
+            return v;
+        }
+        v += delta;
+    }
+    throw Failure(Code::NonlinearUnconverged, "pg.rib.edge");
+}
+VerticalFace cut(const WingSkin& s, const WingRib& rib, Vec top, const S& depth, const S& b) {
+    const S a = top[0] - s.x - s.sweep * rib.y, c = s.root - s.taper * rib.y;
+    check(a >= rib.start_fraction * c && a <= rib.end_fraction * c, Code::GeometryInvalid);
+    top[2] -= depth;
+    return {top, sqrt(1 + b * b)};
+}
+} // namespace
+numeric::Result<RibAttachment> PgSparMesh::rib_attachment(const WebSection& web, const WingRib& rib,
+                                                          CutSide side, const S& across,
+                                                          const S& depth) const noexcept {
+    return guard([&] {
+        web_slope(skin_, web, depth);
+        const S y = rib_y(skin_, web, rib, across, side);
+        check(web.fraction > spar_.fraction && web.depth == spar_.height, Code::Unsupported);
+        const S width = (side == CutSide::Leading ? 1 : -1) * spar_.width / 2;
+        const S v = material_span(skin_, spar_.fraction, width, y);
+        const S station = v * segments_.size() / skin_.span;
+        check(station >= 0 && station < segments_.size(), Code::GeometryInvalid);
+        const auto row = floor(station).convert_to<unsigned>();
+        auto edge = take(trace(row, station - row, width));
+        const S b = skin_.sweep - skin_.taper * spar_.fraction;
+        auto face = cut(skin_, rib, edge.position, depth, b);
+        const auto& seg = segments_[row];
+        const auto centre = take(seg.element.point(seg.nodes, edge.coordinate, 0, 0, {}));
+        Vec eta = edge.eta;
+        for (unsigned i = 0; i < 3; ++i)
+            eta[i] -= depth * centre.rotation[2][i];
+        return RibAttachment{face, std::move(edge), eta, seg.element};
+    });
+}
+numeric::Result<VerticalFace> PgSparMesh::rib_web(const WebSection& web, const WingRib& rib,
+                                                  CutSide side, const S& across,
+                                                  const S& depth) const noexcept {
+    return guard([&] {
+        const S b = web_slope(skin_, web, depth);
+        const S y = rib_y(skin_, web, rib, across, side);
+        const S width = (side == CutSide::Leading ? 1 : -1) * web.thickness / 2;
+        const S v = material_span(skin_, web.fraction, width, y);
+        return cut(skin_, rib, foot(skin_, web.fraction, v, width).position, depth, b);
+    });
+}
+numeric::Result<WebRoot> PgSparMesh::web_root(const WebSection& web, const S& r,
+                                              const S& depth) const noexcept {
+    return guard([&] {
+        const S b = web_slope(skin_, web, depth), g = 1 + b * b;
+        check(isfinite(r), Code::Nonfinite);
+        check(abs(r) <= web.thickness * sqrt(g) / 2);
+        const S width = -r / sqrt(g), y = -b * r / g;
+        const auto edge = foot(skin_, web.fraction, 0, width);
+        // The retained start is max(0,l_edge), with l=y+b*r/g.
+        const bool trimmed = edge.position[1] >= y;
+        auto position = edge.position;
+        S area = 1 / sqrt(g);
+        if (!trimmed) {
+            position =
+                foot(skin_, web.fraction, material_span(skin_, web.fraction, width, y), width)
+                    .position;
+        } else {
+            // Derivative of the projected root curve at v=0, dr=dx-b*dy.
+            const S p = skin_.camber * (skin_.root - 2 * edge.a);
+            const S q = skin_.rise - skin_.sweep * p - skin_.camber * skin_.taper * edge.a;
+            const S dp = -2 * skin_.camber, dq = skin_.camber * (2 * skin_.sweep - skin_.taper);
+            const S norm2 = 1 + p * p + q * q, h = skin_.thickness / (2 * sqrt(norm2)),
+                    dh = -h * (p * dp + q * dq) / norm2;
+            const S dx = 1 + h * dp + p * dh, dy = h * dq + q * dh;
+            check(dx - b * dy > 0, Code::GeometryInvalid);
+            area = sqrt(dx * dx + dy * dy) / (dx - b * dy);
+        }
+        position[2] -= depth;
+        return WebRoot{{position, area}, trimmed};
+    });
+}
+numeric::Result<BondKinematics> WebRoot::residual(const BondKinematics& current) const noexcept {
+    return current.difference({face.position, {}, {}});
+}
+numeric::Result<BondKinematics>
+BondKinematics::difference(const BondKinematics& other) const noexcept {
+    return guard([&] {
+        auto value = *this;
+        for (unsigned i = 0; i < 3; ++i) {
+            value.position[i] -= other.position[i];
+            value.velocity[i] -= other.velocity[i];
+            value.acceleration[i] -= other.acceleration[i];
+            check(isfinite(value.position[i]) && isfinite(value.velocity[i]) &&
+                      isfinite(value.acceleration[i]),
+                  Code::Nonfinite);
+        }
+        return value;
+    });
+}
+numeric::Result<BeamAttachment> RibAttachment::motion(const beam::Nodes& nodes,
+                                                      const beam::Increment& rate) const noexcept {
+    return guard([&] {
+        return BeamAttachment{take(element.attachment(nodes, edge.coordinate, eta, rate))};
+    });
 }
 } // namespace uvlas::structure::shell

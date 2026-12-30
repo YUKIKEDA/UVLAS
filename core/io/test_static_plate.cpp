@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <string>
 #include <tuple>
@@ -775,7 +776,158 @@ TEST_CASE("A5 spar tangent bend requires an absent cubic on an active skin cell"
         REQUIRE(pivots.size() == 88);
     }
 }
-TEST_CASE("A5 box shares the spar material with trimmed web and ribs", "[CN-D06][CS-02]") {
+// Invert both world coordinates together, independently of the fixed-width
+// material-span map. Return the material span and underside elevation.
+std::pair<S, S> underside(const S& x, const S& y) {
+    const S sweep(0x1.74b49cf3902d4p-2);
+    S u = x, v = y, z{};
+    for (unsigned i = 0; i < 32; ++i) {
+        const S a = u - sweep * v, c = S(".4") - v / 6;
+        const S p = (c - 2 * a) / 5, q = S(".04") - sweep * p - a / 30;
+        const S h = S(".0005") / sqrt(1 + p * p + q * q);
+        z = S(".04") * v + a * (c - a) / 5 - h;
+        u = x - p * h;
+        v = y - q * h;
+    }
+    return {v, z};
+}
+void verify_rib_attachment(const PgSparMesh& mesh, const RibAttachment& contact) {
+    const auto& seg = mesh.segments()[contact.edge.row];
+    const auto rate = rigid(seg)[5];
+    const auto motion = contact.motion(seg.nodes, rate);
+    REQUIRE(motion);
+    const auto& p = contact.face.position;
+    const BondKinematics expected{p, {-p[1], p[0], 0}, {-p[0], -p[1], 0}};
+    beam::Increment acceleration{};
+    for (unsigned i = 0; i < 2; ++i)
+        for (unsigned j = 0; j < 2; ++j)
+            acceleration[6 * i + j] = -seg.nodes[i].origin[j];
+    const auto residual = motion->residual(expected, acceleration);
+    REQUIRE(residual);
+    const Vec force{3, -4, 7};
+    const auto reaction = motion->reaction(force);
+    REQUIRE(reaction);
+    S work{};
+    for (unsigned j = 0; j < 3; ++j) {
+        REQUIRE(abs(residual->position[j]) < S("1e-70"));
+        REQUIRE(abs(residual->velocity[j]) < S("1e-70"));
+        REQUIRE(abs(residual->acceleration[j]) < S("1e-70"));
+        work += force[j] * expected.velocity[j];
+    }
+    for (unsigned j = 0; j < 12; ++j)
+        work += rate[j] * (*reaction)[j];
+    REQUIRE(abs(work) < S("1e-70"));
+}
+void verify_rib_faces(const PgCaseWeb& box) {
+    const auto& mesh = box.spar.mesh;
+    const auto& web = box.section;
+    const S sweep(0x1.74b49cf3902d4p-2);
+    const Vec spans{S(".3"), S(".6"), S(".9")};
+    REQUIRE_FALSE(box.members.front().rib);
+    for (unsigned i = 1; i <= 3; ++i) {
+        REQUIRE(box.members[i].rib);
+        const auto& rib = *box.members[i].rib;
+        REQUIRE(rib.y == spans[i - 1]);
+        for (auto side : {CutSide::Leading, CutSide::Trailing})
+            for (int j = -1; j <= 1; ++j)
+                for (int k = 0; k < 3; ++k) {
+                    CAPTURE(i, side, j, k);
+                    const S offset = j * S(".0004"), y = rib.y + offset, d = k * S(".0125");
+                    const auto front = mesh.rib_attachment(web, rib, side, offset, d);
+                    const auto rear = mesh.rib_web(web, rib, side, offset, d);
+                    REQUIRE(front);
+                    REQUIRE(rear);
+                    const BondKinematics shared{rear->position, {1, 2, 3}, {4, 5, 6}};
+                    const auto joined = shared.difference(shared);
+                    REQUIRE(joined);
+                    REQUIRE(joined->position == Vec{});
+                    REQUIRE(joined->velocity == Vec{});
+                    REQUIRE(joined->acceleration == Vec{});
+                    const auto open = shared.difference({{}, {}, {}});
+                    REQUIRE(open);
+                    REQUIRE(open->position == shared.position);
+                    REQUIRE(open->velocity == shared.velocity);
+                    REQUIRE(open->acceleration == shared.acceleration);
+                    for (bool forward : {false, true}) {
+                        const S f = forward ? S(".25") : S(".65"), b = sweep - f / 6;
+                        const S half = forward ? S(".002") : S(".0004");
+                        const S x = f * S(".4") + b * y +
+                                    (side == CutSide::Leading ? -1 : 1) * half * sqrt(1 + b * b);
+                        const auto [v, z] = underside(x, y);
+                        const auto& face = forward ? front->face : *rear;
+                        REQUIRE(abs(face.position[0] - x) < S("1e-60"));
+                        REQUIRE(abs(face.position[1] - y) < S("1e-60"));
+                        REQUIRE(abs(face.position[2] - z + d) < S("1e-60"));
+                        REQUIRE(abs(face.area - sqrt(1 + b * b)) < S("1e-60"));
+                        if (forward) {
+                            const auto& edge = front->edge;
+                            REQUIRE(edge.row == 4 * i - (j < 1 ? 1U : 0U));
+                            const auto& seg = mesh.segments()[edge.row];
+                            REQUIRE(abs(S(".075") * (edge.row + edge.coordinate / seg.length) - v) <
+                                    S("1e-60"));
+                            REQUIRE(abs(edge.position[2] - z) < S("1e-60"));
+                            if (k == 0)
+                                REQUIRE(edge.eta == front->eta);
+                            if (k == 2)
+                                REQUIRE(abs(edge.eta[0] - front->eta[0]) > S(".0007"));
+                            verify_rib_attachment(mesh, *front);
+                        }
+                    }
+                }
+    }
+    const auto& rib = *box.members[1].rib;
+    REQUIRE_FALSE(mesh.rib_attachment(web, rib, CutSide::Leading, S(".000401"), 0));
+    REQUIRE_FALSE(mesh.rib_attachment(web, rib, CutSide::Trailing, 0, S(".0251")));
+    REQUIRE_FALSE(mesh.rib_web(web, rib, CutSide::Leading, 0, -1));
+}
+void verify_root(const PgCaseWeb& box) {
+    const auto& mesh = box.spar.mesh;
+    const auto& web = box.section;
+    const S b = S(0x1.74b49cf3902d4p-2) - S(".65") / 6, g = 1 + b * b;
+    const S radius = S(".0004") * sqrt(g), h("1e-18");
+    REQUIRE(abs(box.root_split) < radius);
+    for (const auto& r : std::array<S, 5>{-radius, (box.root_split - radius) / 2, box.root_split,
+                                          (box.root_split + radius) / 2, radius}) {
+        for (const auto& d : std::array<S, 3>{0, S(".0125"), S(".025")}) {
+            const auto root = mesh.web_root(web, r, d);
+            REQUIRE(root);
+            const Vec p = root->face.position;
+            const auto [v, z] = underside(p[0], p[1]);
+            const S l = p[1] + b * r / g;
+            REQUIRE(abs(p[0] - S(".26") - b * p[1] - r) < S("1e-60"));
+            REQUIRE(abs(p[2] + d - z) < S("1e-60"));
+            REQUIRE(v >= -S("1e-60"));
+            REQUIRE(l >= -S("1e-60"));
+            if (r <= box.root_split)
+                REQUIRE(abs(l) < S("1e-60"));
+            if (r >= box.root_split)
+                REQUIRE(abs(v) < S("1e-60"));
+            const auto fixed = root->residual({p, {}, {}});
+            REQUIRE(fixed);
+            REQUIRE(fixed->position == Vec{});
+            auto shifted = BondKinematics{p, {0, 1, 0}, {0, 0, 2}};
+            shifted.position[0] += 1;
+            const auto moved = root->residual(shifted);
+            REQUIRE(moved);
+            REQUIRE(abs(moved->position[0] - 1) < S("1e-60"));
+            REQUIRE(moved->velocity == shifted.velocity);
+            REQUIRE(moved->acceleration == shifted.acceleration);
+            if (abs(r) < radius && r != box.root_split) {
+                REQUIRE(root->trimmed == (r > box.root_split));
+                const auto a = mesh.web_root(web, r - h, d), c = mesh.web_root(web, r + h, d);
+                REQUIRE(a);
+                REQUIRE(c);
+                const S dx = (c->face.position[0] - a->face.position[0]) / (2 * h);
+                const S dy = (c->face.position[1] - a->face.position[1]) / (2 * h);
+                REQUIRE(abs(root->face.area - sqrt(dx * dx + dy * dy)) < S("1e-34"));
+            }
+        }
+    }
+    REQUIRE_FALSE(mesh.web_root(web, radius * 2, 0));
+    REQUIRE_FALSE(mesh.web_root(web, 0, std::numeric_limits<S>::quiet_NaN()));
+}
+TEST_CASE("A5 box shares the spar material with trimmed web and ribs",
+          "[CN-D01][CN-D02][CN-D06][CS-02]") {
     auto prepare = [](const auto& catalog, const auto& si, const auto& layout, auto cap_skin,
                       auto& budget, auto& issue, const auto&, const auto&) {
         std::array<std::uint64_t, 16> beams{};
@@ -815,6 +967,8 @@ TEST_CASE("A5 box shares the spar material with trimmed web and ribs", "[CN-D06]
     REQUIRE(result->law.young == S("70e9"));
     REQUIRE(result->law.poisson == S(".33"));
     REQUIRE(result->density == 2700);
+    verify_rib_faces(*result);
+    verify_root(*result);
     // Independent integration of the web and the three retained ribs.
     const std::array expected{
         S("6.68809667081398088763199292119740e-2"), S("1.48484689162649583508796303951929e-2"),
