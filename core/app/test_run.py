@@ -136,10 +136,16 @@ class StaticRun(unittest.TestCase):
 
     def test_prescribed_resume(self):
         model = self.install("start-zero", "save")
-        raw = model.read_bytes().replace(
-            b'"checkpoint":{"kind":"off"}',
-            b'"checkpoint":{"kind":"on","every_steps":2,"directory":"history","retain":2}',
-        )
+        doc = json.loads(model.read_bytes())
+        doc["output"]["checkpoint"] = {
+            "kind": "on",
+            "every_steps": 2,
+            "directory": "history",
+            "retain": 2,
+        }
+        # This success case stages the complete endpoint, including the manifest.
+        doc["resources"]["checkpoint_temporary_bytes"] = 512 << 20
+        raw = json.dumps(doc, separators=(",", ":")).encode()
         model.write_bytes(raw)
         request = json.loads(self.si.read_bytes())
         request.update(source_byte_count=len(raw), source_sha256=hashlib.sha256(raw).hexdigest())
