@@ -1,9 +1,11 @@
 #include "coupled/initial_j1.hpp"
 
+#include "aero/material_birth.hpp"
 #include "aero/p1_meter.hpp"
 #include "coupled/fixed_start.hpp"
 #include "coupled/force_assembly.hpp"
 #include "coupled/initial_mass.hpp"
+#include "coupled/material_start.hpp"
 #include "coupled/pg_grid.hpp"
 #include "structure/pg_chart_detail.hpp"
 
@@ -74,12 +76,128 @@ void coefficient(Equation& eq, const flow::P1Enclosure& v, std::size_t j, const 
     eq.a.at(j) += scale * exact(v.center);
     eq.width.at(j) += abs(scale) * Q(v.radius);
 }
+// The attached positions have two right velocities. Scatter the old
+// sheet and the bound grid together with fluid velocity at their common
+// edge. Add the bound-only correction (structural minus fluid) and the
+// birth flux. Only the bound-only scatter supplies circulation columns.
+struct Detachment {
+    flow::WakeGrowth::Owner line;
+    std::vector<flow::Motion> old_motion, structural;
+    std::vector<flow::FaceTrace> old_traces;
+};
+Detachment detach(MaterialStart& out, const MovingWing& wing, const TransientModel& model,
+                  const InitialLimits& limits, Work& work, std::vector<flow::Strength>& strengths,
+                  std::vector<flow::Motion>& correction,
+                  const std::vector<flow::FaceTrace>& bound_traces) {
+    const auto& inherited = out.inherited;
+    const auto& a = inherited.conditions;
+    const auto& top = wing.value.contact->topology();
+    const auto& sheet = inherited.wing.contact->topology();
+    const auto points = sheet.input().points;
+    const auto faces = sheet.input().faces;
+    const auto m = bound_traces.size(), n = wing.bound.size();
+    const auto width = top.attached().size(), span = top.trailing().size();
+    if (n < width || width != static_cast<std::size_t>(a.spanwise) + 1 || span != a.spanwise ||
+        m < span || m != inherited.flow.rows.size() || n != correction.size() ||
+        points.size() != p1::checked_add(n, p1::checked_product(width, a.intervals)) ||
+        faces.size() != p1::checked_add(m, p1::checked_product(span, a.intervals)))
+        throw Code::StaleGeneration;
+    const auto start = n - width;
+    if (points.size() - start > limits.transient.flow.growth.material_points)
+        throw Code::ResourceExceeded;
+    storage<flow::Motion>(work, p1::checked_add(points.size(), width));
+    storage<flow::FaceTrace>(work, faces.size());
+    storage<flow::BoundStrength>(work, m);
+    storage<flow::MaterialPosition>(work, points.size() - start);
+    const auto band_count = p1::checked_add(faces.size() - m, span);
+    storage<FrozenBand>(work, band_count);
+    Detachment result{};
+    aero::Position velocity{};
+    Q fluid_error{};
+    const auto& tolerance = limits.transient.mapping.conversion.speed;
+    for (unsigned k = 0; k < 3; ++k)
+        velocity[k] = grid::pack(a.transport[k], fluid_error, tolerance);
+    std::vector<flow::BoundStrength> gamma;
+    gamma.reserve(m);
+    for (std::size_t i = 0; i < m; ++i) {
+        work.charge();
+        const auto& row = inherited.flow.rows[i];
+        if (row.station.face.value != i)
+            throw Code::StaleGeneration;
+        strengths[i].value.real = {row.circulation, 0};
+        gamma.push_back({row.station.face, strengths[i].value.real});
+    }
+    // This local frame evaluates only the instant's prescribed fluid
+    // velocity and signed trace at the TE. It is not a restart parent.
+    result.line = take(flow::WakeGrowth::start(
+        model.growth,
+        {wing.value.contact, gamma, velocity, {0}, model.growth.id, model.growth.input_revision},
+        limits.transient.flow.growth, work.stop));
+    result.old_motion.reserve(points.size());
+    result.structural.reserve(width);
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        work.charge();
+        if (points[i].id.value != i)
+            throw Code::StaleGeneration;
+        if (i < n) {
+            if (wing.bound[i].point != points[i].id)
+                throw Code::StaleGeneration;
+            for (unsigned k = 0; k < 3; ++k)
+                if (exact(points[i].current[k]) != exact(top.input().points[i].current[k]))
+                    throw Code::StaleGeneration;
+            if (i >= start) {
+                if (top.attached()[i - start].point != points[i].id)
+                    throw Code::StaleGeneration;
+                result.structural.push_back({points[i].id, wing.bound[i].location});
+                for (unsigned k = 0; k < 3; ++k)
+                    correction[i].direction[k] =
+                        grid::pack(exact(wing.bound[i].location[k]) - exact(velocity[k]),
+                                   out.speed_conversion, tolerance);
+            }
+        }
+        result.old_motion.push_back({points[i].id, i < start ? wing.bound[i].location : velocity});
+    }
+    // Packing the correction acts on already rounded velocities.
+    out.speed_conversion += fluid_error + wing.direction_error.metres;
+    if (out.speed_conversion > tolerance)
+        throw Code::PrecisionUnresolved;
+    // The steady closure assigned the same signed trace to each row.
+    // Its derivative is zero including the old, now detaching front.
+    result.old_traces.reserve(faces.size());
+    result.old_traces.insert(result.old_traces.end(), bound_traces.begin(), bound_traces.end());
+    const auto bands = result.line->bands();
+    out.detached.reserve(points.size() - start);
+    out.frozen.reserve(band_count);
+    for (std::size_t epoch = 0; epoch <= a.intervals; ++epoch) {
+        const auto age = a.intervals - epoch;
+        for (std::size_t j = 0; j < width; ++j) {
+            work.charge();
+            out.detached.push_back(
+                {{top.attached()[j].point, {epoch}}, points[start + age * width + j].current});
+        }
+        for (std::size_t j = 0; j < span; ++j) {
+            work.charge();
+            const auto& band = bands[j];
+            out.frozen.push_back({band.trailing, {epoch}, band.mu});
+        }
+    }
+    for (std::size_t i = m; i < faces.size(); ++i) {
+        work.charge();
+        const auto j = (i - m) % span;
+        const auto* wake = std::get_if<aero::Wake>(&faces[i].role);
+        if (!wake || wake->band.value != j || faces[i].id.value != i ||
+            top.trailing()[j].bound_face.value != m - span + j)
+            throw Code::StaleGeneration;
+        result.old_traces.push_back({faces[i].id, flow::ConstantWakeColumn{bands[j].column}});
+    }
+    return result;
+}
 // Use an unnormalized normal for exact replay. In the fixed-age case only
 // the attached strength derivative enters the implicit matrix.
 std::vector<Equation> equations(const TransientModel& model, const InitialForcing& initial,
                                 const MovingWing& wing, const InitialLimits& limits,
-                                flow::P1Usage& usage, Work& w,
-                                const InheritedFlow* fixed = nullptr) {
+                                flow::P1Usage& usage, Work& w, const InheritedFlow* retained,
+                                MaterialStart* material) {
     const auto& config = limits.transient;
     const auto& info = config.mapping;
     grid::Work work{info.actions, w.stop};
@@ -93,10 +211,11 @@ std::vector<Equation> equations(const TransientModel& model, const InitialForcin
     storage<Q>(w, 2 * m * m, 1);
     const auto queries =
         3 * m + (model.growth.transport == flow::Transport::Free ? top.attached().size() : 0);
-    const auto* age = fixed ? &fixed->fixed_age.value() : nullptr;
+    const auto* age = retained && !material ? &retained->fixed_age.value() : nullptr;
     const auto wake =
-        age ? fixed->wing.contact->topology().facets().size() - top.facets().size() : 0;
-    usage.reservation = take(flow::plan_p1(top.facets().size(), wake, queries));
+        retained ? retained->wing.contact->topology().facets().size() - top.facets().size() : 0;
+    usage.reservation =
+        take(flow::plan_p1(top.facets().size(), wake, p1::checked_add(queries, material ? m : 0)));
     p1::admit(usage.reservation, config.flow.growth.scatter.local.budget);
     std::vector<flow::FaceTrace> traces;
     std::vector<flow::Strength> strengths;
@@ -109,6 +228,9 @@ std::vector<Equation> equations(const TransientModel& model, const InitialForcin
     }
     for (const auto& p : raw.points)
         motions.push_back({p.id, {}});
+    std::optional<Detachment> detachment;
+    if (material)
+        detachment = detach(*material, wing, model, limits, w, strengths, motions, traces);
     std::vector<Equation> rows(m);
     for (std::size_t i = 0; i < m; ++i) {
         w.charge();
@@ -131,6 +253,36 @@ std::vector<Equation> equations(const TransientModel& model, const InitialForcin
             dn[k] -= normal[k] * projection;
         eq.direct = dot(normal, values(initial.wind_rate)) + dot(dn, u);
         Q speed_width = 0;
+        if (detachment) {
+            const auto& d = *detachment;
+            const flow::ScatterInput old{retained->wing.contact,
+                                         {3 * m + i},
+                                         flow::FreePoint{st.location},
+                                         model.growth.radius,
+                                         d.old_traces,
+                                         strengths,
+                                         d.old_motion,
+                                         st.surface_velocity,
+                                         flow::FixedRadius{},
+                                         {},
+                                         {},
+                                         flow::MappedStation{st.face, config.flow.probe_steps}};
+            const auto response = take(flow::scatter_p1(old, config.flow.growth.scatter, w.stop));
+            p1::combine(usage, response.usage);
+            w.charge(top.trailing().size());
+            const auto birth = take(flow::material_birth_rate(
+                *d.line, st.location, d.structural,
+                {top.trailing().size(), config.flow.growth.scatter.jvp}, w.stop));
+            for (unsigned axis = 0; axis < 3; ++axis) {
+                const auto [v, dv] = grid::read(response.velocity[axis].real);
+                const auto [j, dj] = grid::read(response.jvp[axis].real);
+                const auto [f, df] = grid::read(birth[axis]);
+                eq.speed += normal[axis] * v;
+                speed_width += abs(normal[axis]) * dv;
+                eq.direct += dn[axis] * v + normal[axis] * (j + f);
+                eq.direct_width += abs(dn[axis]) * dv + abs(normal[axis]) * (dj + df);
+            }
+        }
         bool need_primal = true;
         eq.a.resize(m);
         eq.width.resize(m);
@@ -146,7 +298,7 @@ std::vector<Equation> equations(const TransientModel& model, const InitialForcin
         for (unsigned k = 0; k < 3; ++k) {
             if (normal[k] == 0)
                 continue;
-            flow::ScatterInput query{fixed ? fixed->wing.contact : base.contact,
+            flow::ScatterInput query{age ? retained->wing.contact : base.contact,
                                      {3 * i + k},
                                      flow::FreePoint{st.location},
                                      model.growth.radius,
@@ -166,15 +318,19 @@ std::vector<Equation> equations(const TransientModel& model, const InitialForcin
             query.dual[k].real = {1, 0};
             const auto response = take(flow::scatter_p1(query, config.flow.growth.scatter, w.stop));
             p1::combine(usage, response.usage);
-            if (age && need_primal) {
+            if (retained && need_primal) {
                 need_primal = false;
                 for (unsigned axis = 0; axis < 3; ++axis) {
                     const auto [v, dv] = grid::read(response.velocity[axis].real);
                     const auto [j, dj] = grid::read(response.jvp[axis].real);
-                    eq.speed += normal[axis] * v;
-                    speed_width += abs(normal[axis]) * dv;
-                    eq.direct += dn[axis] * v + normal[axis] * j;
-                    eq.direct_width += abs(dn[axis]) * dv + abs(normal[axis]) * dj;
+                    if (age) {
+                        eq.speed += normal[axis] * v;
+                        speed_width += abs(normal[axis]) * dv;
+                        eq.direct += dn[axis] * v;
+                        eq.direct_width += abs(dn[axis]) * dv;
+                    }
+                    eq.direct += normal[axis] * j;
+                    eq.direct_width += abs(normal[axis]) * dj;
                 }
             }
             if (response.strengths.size() != (age ? age->strengths.size() : m))
@@ -218,7 +374,8 @@ Vector repeated(Index n, double x) {
 }
 Vector candidate_rates(const TransientModel& model, initial::Mass& mass,
                        const std::vector<Equation>& rows, const PgValues& applied,
-                       const InitialLimits& limits, Work& w, const InheritedFlow* fixed = nullptr) {
+                       const InitialLimits& limits, Work& w, const InheritedFlow* retained,
+                       Source source) {
     const auto n = mass.cartesian.rows(), m = idx(rows.size()), c = mass.constraint.rows();
     const auto& s = limits.scales;
     StartupBlock b{};
@@ -254,10 +411,11 @@ Vector candidate_rates(const TransientModel& model, initial::Mass& mass,
     }
     const Scales scales{repeated(n, s.force), repeated(m, s.flow_rate), repeated(c, s.acceleration),
                         repeated(m, s.flow),  repeated(c, s.length),    repeated(c, s.velocity)};
-    if (fixed) {
+    if (retained) {
         for (std::size_t i = 0; i < rows.size(); ++i)
-            b.circulation[idx(i)] = fixed->flow.rows.at(i).circulation;
-        return take(initial::solve_fixed_block(b, scales, limits.linear, w.stop)).circulation_rate;
+            b.circulation[idx(i)] = retained->flow.rows.at(i).circulation;
+        return take(initial::solve_prescribed_block(source, b, scales, limits.linear, w.stop))
+            .circulation_rate;
     }
     const Transport motion = model.growth.transport == flow::Transport::Free
                                  ? Transport{Free{}}
@@ -290,9 +448,9 @@ template <class Output>
 Output initialize(const TransientModel& model, const InitialForcing& input,
                   const InitialLimits& limits, const std::stop_token& stop, Output out,
                   const Limits* steady = nullptr) {
-    const InheritedFlow* fixed = nullptr;
-    if constexpr (std::is_same_v<Output, FixedStart>)
-        fixed = &out.inherited;
+    const InheritedFlow* retained = nullptr;
+    if constexpr (!std::is_same_v<Output, InitialSolution>)
+        retained = &out.inherited;
     Work work{limits.work, stop};
     work.charge();
     const auto& trial = model.plate.trial;
@@ -331,14 +489,17 @@ Output initialize(const TransientModel& model, const InitialForcing& input,
         take(moving_wing(trial.patch, model.grid, {key, value.position, velocity, {1}},
                          {key, velocity, zero, {1}}, config.mapping, stop));
 
-    const auto rows = equations(model, input, wing, limits, out.usage, work, fixed);
+    MaterialStart* material = nullptr;
+    if constexpr (std::is_same_v<Output, MaterialStart>)
+        material = &out;
+    const auto rows = equations(model, input, wing, limits, out.usage, work, retained, material);
     auto mass = take(initial::assemble_mass(model.plate, limits.linear, limits.work, stop));
-    if constexpr (std::is_same_v<Output, FixedStart>) {
+    if constexpr (!std::is_same_v<Output, InitialSolution>) {
         force_detail::cap(config.value, work);
-        if (value.position != fixed->state.position || velocity != fixed->state.velocity)
+        if (value.position != retained->state.position || velocity != retained->state.velocity)
             throw Code::StaleGeneration;
-        const auto& prepared = fixed->wing;
-        const auto& a = fixed->conditions;
+        const auto& prepared = retained->wing;
+        const auto& a = retained->conditions;
         auto loads = take(flow::retained_loads({prepared.contact,
                                                 prepared.kinematics,
                                                 prepared.stations,
@@ -347,7 +508,7 @@ Output initialize(const TransientModel& model, const InitialForcing& input,
                                                 a.origin,
                                                 a.core_radius,
                                                 a.density},
-                                               fixed->flow.rows, steady->wing, stop));
+                                               retained->flow.rows, steady->wing, stop));
         if (loads.generalized.size() != 3 * n)
             throw Code::StaleGeneration;
         storage<PgTriple>(work, 2 * n, 3);
@@ -383,7 +544,8 @@ Output initialize(const TransientModel& model, const InitialForcing& input,
     auto net = out.total_force;
     for (std::size_t i = 0; i < n; ++i)
         add(net[i], value.residual.internal[i], -1, work);
-    const auto rates = candidate_rates(model, mass, rows, net, limits, work, fixed);
+    const auto rates = candidate_rates(model, mass, rows, net, limits, work, retained,
+                                       material ? Source::Material : Source::Age);
     std::vector<flow::BoundStrength> gamma;
     std::vector<flow::InitialRate> derivative;
     for (std::size_t j = 0; j < rows.size(); ++j) {
@@ -409,6 +571,44 @@ Output initialize(const TransientModel& model, const InitialForcing& input,
         out.rates = std::move(derivative);
     return out;
 }
+template <class Output>
+numeric::Result<Output> initialize_inherited(const TransientModel& model, const Equilibrium& eq,
+                                             std::span<const PgPatchIncrement> fields,
+                                             std::span<const PgInitialPoint> points,
+                                             PgChartInput external, aero::Position wind_rate,
+                                             const Limits& steady, const InitialLimits& limits,
+                                             const std::stop_token& stop) noexcept {
+    constexpr bool material = std::is_same_v<Output, MaterialStart>;
+    return attempt([&] {
+        const auto& a = eq.conditions;
+        auto key = a.key;
+        key.trial = model.grid.key.trial;
+        if (key != model.grid.key || model.grid.chordwise != a.chordwise ||
+            model.grid.spanwise != a.spanwise || model.air_density != a.density ||
+            model.plate.step != a.step || exact(model.growth.radius) != exact(a.core_radius))
+            throw Code::StaleGeneration;
+        if (model.growth.transport != flow::Transport::Prescribed ||
+            a.intervals < (material ? 1u : 2u))
+            throw Code::InvalidInput;
+        // One strength per span and three coordinates per vertex. In
+        // material coordinates the old attached row detaches as well.
+        const auto entries_per_row = 4 * static_cast<std::uint64_t>(a.spanwise) + 3;
+        if (limits.linear.max_transport_entries < 0 ||
+            entries_per_row > static_cast<std::uint64_t>(limits.linear.max_transport_entries) /
+                                  (static_cast<std::uint64_t>(a.intervals) + (material ? 1u : 0u)))
+            throw Code::ResourceExceeded;
+        Output out{};
+        out.inherited =
+            take(inherit_prescribed(model.plate.trial, eq, key.trial, fields, points, steady, stop,
+                                    material ? Inheritance::Material : Inheritance::FixedAge));
+        const auto& state = out.inherited.state;
+        const InitialForcing input{
+            {{state.chart, state.free_position}, {state.chart, state.free_velocity}, external},
+            a.wind,
+            wind_rate};
+        return initialize(model, input, limits, stop, std::move(out), &steady);
+    });
+}
 } // namespace
 numeric::Result<InitialSolution> initialize_empty(const TransientModel& model,
                                                   const InitialForcing& input,
@@ -422,31 +622,14 @@ numeric::Result<FixedStart> initialize_fixed(const TransientModel& model, const 
                                              PgChartInput external, aero::Position wind_rate,
                                              const Limits& steady, const InitialLimits& limits,
                                              const std::stop_token& stop) noexcept {
-    return attempt([&] {
-        const auto& a = eq.conditions;
-        auto key = a.key;
-        key.trial = model.grid.key.trial;
-        if (key != model.grid.key || model.grid.chordwise != a.chordwise ||
-            model.grid.spanwise != a.spanwise || model.air_density != a.density ||
-            model.plate.step != a.step || exact(model.growth.radius) != exact(a.core_radius))
-            throw Code::StaleGeneration;
-        if (model.growth.transport != flow::Transport::Prescribed || a.intervals < 2)
-            throw Code::InvalidInput;
-        // Each age row retains three coordinates per vertex and one strength per strip.
-        const auto entries_per_row = 4 * static_cast<std::uint64_t>(a.spanwise) + 3;
-        if (limits.linear.max_transport_entries < 0 ||
-            entries_per_row >
-                static_cast<std::uint64_t>(limits.linear.max_transport_entries) / a.intervals)
-            throw Code::ResourceExceeded;
-        FixedStart out{};
-        out.inherited = take(
-            inherit_prescribed(model.plate.trial, eq, key.trial, fields, points, steady, stop));
-        const auto& state = out.inherited.state;
-        const InitialForcing input{
-            {{state.chart, state.free_position}, {state.chart, state.free_velocity}, external},
-            a.wind,
-            wind_rate};
-        return initialize(model, input, limits, stop, std::move(out), &steady);
-    });
+    return initialize_inherited<FixedStart>(model, eq, fields, points, external, wind_rate, steady,
+                                            limits, stop);
+}
+numeric::Result<MaterialStart> initialize_material(
+    const TransientModel& model, const Equilibrium& eq, std::span<const PgPatchIncrement> fields,
+    std::span<const PgInitialPoint> points, PgChartInput external, aero::Position wind_rate,
+    const Limits& steady, const InitialLimits& limits, const std::stop_token& stop) noexcept {
+    return initialize_inherited<MaterialStart>(model, eq, fields, points, external, wind_rate,
+                                               steady, limits, stop);
 }
 } // namespace uvlas::coupled::j1
