@@ -1,0 +1,54 @@
+[
+  {
+    "id": "G5-spar-tangent-geometry.py",
+    "sha256": "d3608cac434979e3faf6c12dae8ba19ab96221ef158eb3b3575ef71011156351"
+  },
+  {
+    "id": "G5-spar-tangent-motion.py",
+    "sha256": "0bb51f167b91ece9a18c607744f3021fd482b3ff789fc01b5c5f29c3dff303cd"
+  },
+  {
+    "id": "G5-spar-tangent-mechanics.py",
+    "sha256": "80d0fb62ff26db347b3f269cdf167f2b7e1e1df8a81f36278979db1bf93990c4"
+  },
+  {
+    "id": "G5-spar-tangent-nodes.py",
+    "sha256": "bff8c2466074d33c3dbb0418e1953bc7845158a03b4b4528763c7c5605bb66b3"
+  },
+  {
+    "id": "G5-spar-tangent-mass.py",
+    "sha256": "00f35142e80de934e46a0f488cacbfbe6060ff92ad5dafaa550154c5b79b388b"
+  },
+  {
+    "id": "G5-spar-tangent-difference-plan.md",
+    "sha256": "fcb5e1893ce2a0176f0f3cb0e7613cfb3dc36e844be081b19b35cbb0552dc9d9"
+  },
+  {
+    "id": "G5-spar-tangent-difference.json",
+    "sha256": "75b25b02da24fc7358e0780bd79ddded8ae3a8c31a722e7ca8cb0e8b5666f628"
+  },
+  {
+    "id": "G5-spar-tangent-difference.py",
+    "sha256": "3a0b9b6a26901c97373987da204a6d3fed44f2dd219f0aeed19a59fa0de04fc5"
+  },
+  {
+    "id": "G5-spar-tangent-direct.py",
+    "sha256": "d16362c0fe8aa01f37a063dcb8cb48066daa3ad548fe13b7a839c1ff57254f14"
+  },
+  {
+    "id": "G5-spar-tangent-element.py",
+    "sha256": "c6d657a56a9ca44ca84f6e56ae795820fce6b83f1e6bed7988241cc7c2901395"
+  },
+  {
+    "id": "G5-spar-tangent-initial.json",
+    "sha256": "9a67f861e23022d268115e0055cd20f5d029d4d7ae866a82b8001e5a0b9f3a38"
+  },
+  {
+    "id": "G5-spar-tangent-protocol.md",
+    "sha256": "589a52bbff10fce56a83e8a512006b88c2853d6fb954a460c236c05bedac0277"
+  },
+  {
+    "id": "G5-spar-tangent-verify.py",
+    "sha256": "35758784840914108e4ecf64bb2e9f6d102bc0a67b65c15673e6e7eca6d4ced0"
+  }
+]
