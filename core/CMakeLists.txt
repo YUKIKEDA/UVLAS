@@ -97,6 +97,7 @@ add_library(uvlas_operators STATIC
     coupled/endpoint_history.cpp
     coupled/transient_newton.cpp
     coupled/history_vector.cpp
+    coupled/history_comparison.cpp
     coupled/mapping_radii.cpp
     coupled/endpoint_radii.cpp
     coupled/scaled_history.cpp

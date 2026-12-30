@@ -1,5 +1,6 @@
 #include "coupled/history_vector.hpp"
 
+#include "coupled/history_comparison.hpp"
 #include "coupled/pg_grid.hpp"
 #include "structure/pg_chart_detail.hpp"
 
@@ -70,12 +71,19 @@ numeric::Result<HistoryProduct>
 apply_history_vector(const TransientModel& m, const TransientInput& x,
                      aero::detail::FixedAge window, std::span<const Word> values,
                      const Rational& limit, const TransientControls& c, const std::stop_token& stop,
-                     numeric::ExecutionBudget* execution, FixedAgeWorkspace* reusable) noexcept {
+                     numeric::ExecutionBudget* execution, FixedAgeWorkspace* reusable,
+                     const HistoryVerification* certification) noexcept {
     return attempt([&] {
         Work work{c.endpoint.plate.integration, stop};
         work.check(limit);
         if (limit < 0 || values.size() != checked(history_dimension(m, x.parent)))
             throw Code::InvalidInput;
+        if (certification) {
+            const auto valid =
+                certification->comparison.admit(certification->live, certification->limits, m, x);
+            if (!valid)
+                throw valid.error();
+        }
         const auto& chart = m.plate.trial.chart;
         const auto& columns = chart.data().free_columns;
         const auto& w = *x.parent->wake();
@@ -138,6 +146,16 @@ apply_history_vector(const TransientModel& m, const TransientInput& x,
             throw Code::InvalidInput;
         auto step =
             checked(apply_fixed_age_linearization(m, x, d, window, c, stop, execution, reusable));
+        std::optional<numeric::ComparisonBounds> certified;
+        if (certification)
+            certified = checked(certification->comparison.bound(
+                certification->limits, m, x, c.endpoint, d, step, stop, execution));
+        std::size_t cursor = 0;
+        const auto next_bound = [&]() -> std::optional<double> {
+            if (!certified)
+                return {};
+            return outward(certified->absolute.at(cursor++));
+        };
         const auto& next = step.next;
         std::vector<Word> y;
         y.reserve(values.size());
@@ -154,28 +172,39 @@ apply_history_vector(const TransientModel& m, const TransientInput& x,
         };
         // Packing is the only source of error on the earlier state.
         // The new state additionally needs a forward bound on the solve.
-        auto pack = [&](const PgValues& field, bool shift) {
+        auto pack = [&](const PgValues& field, bool shift, bool velocity) {
+            std::size_t component = 0;
             for (const auto& row : field)
                 for (const auto& v : row) {
                     Q gap{};
                     const auto z = grid::pack(v, gap, limit);
                     peak = std::max(peak, gap);
-                    put(z, shift ? std::optional{outward(gap)} : std::nullopt);
+                    if (shift)
+                        put(z, outward(gap));
+                    else if (certified) {
+                        // Exact kinematic residual: delta u = 3 delta r / (2 h).
+                        Q radius = certified->absolute.at(component++);
+                        if (velocity)
+                            radius *= 3 / (2 * m.plate.step);
+                        put(z, outward(radius + gap));
+                    } else
+                        put(z, std::nullopt);
                 }
         };
         for (const auto* h : {&next.current, &next.earlier}) {
             const bool shift = h == &next.earlier;
-            pack(h->position, shift);
+            pack(h->position, shift, false);
             PgValues v;
             v.reserve(columns.size());
             for (const auto i : columns)
                 v.push_back(h->velocity.at(i));
             if (tangent(v) != h->velocity)
                 throw Failure(Code::PrecisionUnresolved, "j1.history.chart");
-            pack(v, shift);
+            pack(v, shift, true);
         }
+        cursor = 3 * columns.size();
         for (const auto& g : next.circulation)
-            put(g.delta, std::nullopt);
+            put(g.delta, next_bound());
         for (const auto& g : next.prior)
             put(g.delta, 0.);
         // Use the trial stencil before the age IDs are rebound. A survivor
@@ -188,7 +217,7 @@ apply_history_vector(const TransientModel& m, const TransientInput& x,
         for (std::size_t i = 0; i < rows.size(); ++i) {
             const auto& r = next.material[i];
             for (auto z : r.position)
-                put(z, std::nullopt);
+                put(z, next_bound());
             const auto old = rows[i].stencil == aero::detail::Stencil::Birth ? attached : 0.;
             for (auto z : r.previous)
                 put(z, old);
@@ -197,7 +226,7 @@ apply_history_vector(const TransientModel& m, const TransientInput& x,
         // are exact two-word copies. The new attached trace is not a slot.
         for (const auto& b : next.released)
             put(b.mu, 0.);
-        if (y.size() != values.size())
+        if (y.size() != values.size() || (certified && cursor != certified->absolute.size()))
             throw Code::StaleGeneration;
         return HistoryProduct{std::move(y), peak, std::move(step), std::move(errors)};
     });

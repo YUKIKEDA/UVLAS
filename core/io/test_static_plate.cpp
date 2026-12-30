@@ -1,6 +1,7 @@
 #include "app/catalog.hpp"
 #include "app/flutter.hpp"
 #include "coupled/advance_j1.hpp"
+#include "coupled/history_comparison.hpp"
 #include "coupled/test_original_columns.hpp"
 #include "io/case_history.hpp"
 #include "io/flutter_arnoldi.hpp"
@@ -1070,7 +1071,7 @@ FlutterExtraction::Owner native_point(const std::string& label,
         FAIL(result.error().operation.data() << " code " << static_cast<int>(result.error().code));
     return std::move(*result);
 }
-TEST_CASE("Native physical recheck refuses missing bounds on a real history action",
+TEST_CASE("Native physical recheck rejects a false mode after both bounded actions",
           "[.][CS-02][J1-D05][N4-07][N4-08]") {
     uvlas::numeric::EigenStamp stamp{};
     auto point = native_point("solve-flutter-extract", &stamp);
@@ -1090,8 +1091,8 @@ TEST_CASE("Native physical recheck refuses missing bounds on a real history acti
     REQUIRE_FALSE(check);
     CAPTURE(check.error().operation.data());
     REQUIRE(check.error().code == Code::PrecisionUnresolved);
-    REQUIRE(std::string_view(check.error().operation.data()) == "j1.history.error");
-    REQUIRE(point->forward().used == 1);
+    REQUIRE(std::string_view(check.error().operation.data()) == "eigenpair.check");
+    REQUIRE(point->forward().used == 2);
 }
 TEST_CASE("Native flutter respects cancellation and action limits across calls",
           "[.][CS-02][J1-D05][N4-07][N4-08]") {
@@ -1484,6 +1485,76 @@ TEST_CASE("Two-panel Case original coefficients and mapping inputs",
                        pg::PgValues(op.input().plate().reference().size()), pg::PgValues(count)};
     const auto& x = op.endpoint();
     const auto& e = op.limits();
+    SECTION("certified direction") {
+        const auto k = op.endpoint_key();
+        const uvlas::numeric::EigenStamp live{k.model, k.trial, k.generation, 1, 2, 3, 4, 5};
+        j1::HistoryComparison comparison(live, t.model, x);
+        const j1::HistoryVerification verify{
+            comparison, live, {236, 64ULL << 20, 100000000, 32768}};
+        auto changed = verify;
+        ++changed.live.scales;
+        auto stale = op.apply(direction, width, {}, &changed);
+        REQUIRE_FALSE(stale);
+        REQUIRE(stale.error().code == Code::StaleGeneration);
+        const auto plan = uvlas::numeric::comparison_plan(236);
+        REQUIRE(plan);
+        auto shortfall = verify;
+        shortfall.limits.bytes = plan->preparation_bytes - 1;
+        auto denied = op.apply(direction, width, {}, &shortfall);
+        REQUIRE_FALSE(denied);
+        REQUIRE(denied.error().code == Code::ResourceExceeded);
+        const auto copy = x;
+        auto other = comparison.admit(live, verify.limits, t.model, copy);
+        REQUIRE_FALSE(other);
+        REQUIRE(other.error().code == Code::StaleGeneration);
+        for (unsigned pass = 0; pass < 2; ++pass) {
+            if (pass)
+                direction[material + 3 * 6 + 3].hi *= -1;
+            const auto result = op.apply(direction, width, {}, &verify);
+            if (!result)
+                FAIL(result.error().operation.data()
+                     << " code " << static_cast<int>(result.error().code) << " pass " << pass);
+            REQUIRE(result->require_complete());
+            REQUIRE(result->component_error.size() == 908);
+            const auto& err = result->component_error;
+            const auto max_error = [&](std::size_t start, std::size_t n) {
+                double peak = 0;
+                for (std::size_t k0 = start; k0 < start + n; ++k0)
+                    peak = std::max(peak, *err.at(k0));
+                return peak;
+            };
+            const double q = max_error(0, 216), v = max_error(216, 216), g = max_error(864, 2),
+                         w = max_error(868, 36);
+            CAPTURE(q, v, g, w);
+            REQUIRE(q > 0);
+            REQUIRE(v > 0);
+            REQUIRE(g > 0);
+            REQUIRE(w > 0);
+            REQUIRE(q <= 8.207e-24);
+            REQUIRE(v <= 4.924e-23);
+            REQUIRE(g <= 2.709e-21);
+            REQUIRE(w <= 1.887e-17);
+        }
+    }
+    SECTION("original action") {
+        j1::TransientPoint fixed;
+        pg::shell::Bdf2Point point;
+        for (unsigned index : {2u, 216u, 217u, 218u, 235u}) {
+            CAPTURE(index);
+            const auto actual = j1::column_test::take(
+                j1::comparison_detail::original_column(t.model, x, e, index, fixed));
+            const auto reference = j1::column_test::original_column(t, x, e, point, index);
+            REQUIRE(actual.rows.size() == 236);
+            for (std::size_t r = 0; r < actual.rows.size(); ++r) {
+                CAPTURE(r);
+                REQUIRE(bool(actual.rows[r].center == reference.rows[r].first));
+                REQUIRE(bool(actual.rows[r].radius == reference.rows[r].second));
+            }
+        }
+        auto invalid = j1::comparison_detail::original_column(t.model, x, e, 236, fixed);
+        REQUIRE_FALSE(invalid);
+        REQUIRE(invalid.error().code == Code::InvalidInput);
+    }
     SECTION("residual") {
         const auto product = j1::column_test::take(op.apply(direction, width));
         j1::column_test::export_mapping(t, x, e, product);

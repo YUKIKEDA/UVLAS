@@ -124,7 +124,7 @@ public:
                      const std::stop_token& = {}) const noexcept;
     // Same native SI ordering and two-word conversion bound as apply_history_vector.
     [[nodiscard]] numeric::Result<coupled::j1::HistoryProduct>
-    apply(std::span<const numeric::WordPair>, const Rational&,
-          const std::stop_token& = {}) noexcept;
+    apply(std::span<const numeric::WordPair>, const Rational&, const std::stop_token& = {},
+          const coupled::j1::HistoryVerification* = nullptr) noexcept;
 };
 } // namespace uvlas::io

@@ -397,12 +397,13 @@ CaseHistory::extract(const coupled::j1::HistoryScaling& scales, double projectio
 }
 numeric::Result<coupled::j1::HistoryProduct>
 CaseHistory::apply(std::span<const numeric::WordPair> values, const Rational& conversion,
-                   const std::stop_token& stop) noexcept {
+                   const std::stop_token& stop,
+                   const coupled::j1::HistoryVerification* comparison) noexcept {
     if (auto start = clock_.inspect(stop); !start)
         return std::unexpected(start.error());
     auto result = coupled::j1::apply_history_vector(
         model_, endpoint_, {endpoint_.parent->wake()->material_epoch().value}, values, conversion,
-        controls_, stop, &clock_, &workspace_);
+        controls_, stop, &clock_, &workspace_, comparison);
     if (auto end = clock_.inspect(stop); !end)
         return std::unexpected(end.error());
     return result;

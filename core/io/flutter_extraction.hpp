@@ -1,4 +1,5 @@
 #pragma once
+#include "coupled/history_comparison.hpp"
 #include "io/case_history.hpp"
 #include "io/flutter_arnoldi.hpp"
 
@@ -17,6 +18,8 @@ class FlutterExtraction final {
     std::vector<double> diagonal_;
     ExtractionWork work_;
     numeric::ActionQuota quota_;
+    std::optional<coupled::j1::HistoryComparison> comparison_;
+    std::atomic_flag busy_{};
     std::uint64_t attempts_{};
     FlutterExtraction(CaseHistory::Owner, FlutterArnoldi&&, std::vector<double>&&,
                       const ExtractionWork&);
