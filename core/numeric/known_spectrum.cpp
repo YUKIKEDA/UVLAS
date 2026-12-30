@@ -1,5 +1,7 @@
 #include "numeric/known_spectrum.hpp"
 
+#include "numeric/mass_mac.hpp"
+
 #include <boost/multiprecision/cpp_int.hpp>
 
 #include <algorithm>
@@ -229,5 +231,69 @@ Result<SpectrumComparison> compare_known_spectrum(std::span<const Multiplier> re
     return std::unexpected(Failure(Code::ResourceExceeded, "eigen.compare_known"));
 } catch (...) {
     return std::unexpected(Failure(Code::PrecisionUnresolved, "eigen.compare_known"));
+}
+Result<std::vector<RootGroup>>
+mass_mac_groups(std::span<const ModeSamples> previous, std::span<const ModeSamples> current,
+                std::uint64_t layout, std::span<const WordPair> masses,
+                const boost::multiprecision::cpp_rational& minimum, SearchLimits limits,
+                const std::stop_token& stop) noexcept try {
+    Work work{stop, limits.actions};
+    work.charge(0);
+    const auto n = previous.size();
+    if (!n || masses.empty() || minimum < 0 || minimum > 1)
+        throw Code::InvalidInput;
+    if (n != current.size())
+        throw Code::EigenCoverageUnresolved;
+    if (n > limits.roots || masses.size() > limits.actions / n)
+        throw Code::ResourceExceeded;
+    Matching graph(n, work);
+    auto norms = [&](std::span<const ModeSamples> modes) {
+        std::vector<Q> result;
+        result.reserve(n);
+        for (const auto& mode : modes) {
+            if (mode.layout != layout)
+                throw Code::StaleGeneration;
+            if (mode.components.size() != masses.size())
+                throw Code::InvalidInput;
+            Q sum{};
+            for (std::size_t k = 0; k < masses.size(); ++k) {
+                work.charge();
+                const Q weight = exact(masses[k]);
+                if (weight <= 0)
+                    throw Code::InvalidInput;
+                sum += weight * unpack(mode.components[k]).norm2;
+            }
+            if (sum == 0)
+                throw Code::EigenCoverageUnresolved;
+            result.push_back(std::move(sum));
+        }
+        return result;
+    };
+    const auto left = norms(previous), right = norms(current);
+    for (std::size_t i = 0; i < n; ++i) {
+        for (std::size_t j = 0; j < n; ++j) {
+            Q x{}, y{};
+            for (std::size_t k = 0; k < masses.size(); ++k) {
+                work.charge();
+                const auto a = previous[i].components[k], b = current[j].components[k];
+                const Q ar = exact(a.real), ai = exact(a.imag), br = exact(b.real),
+                        bi = exact(b.imag);
+                const Q weight = exact(masses[k]);
+                x += weight * (ar * br + ai * bi);
+                y += weight * (ar * bi - ai * br);
+            }
+            if (x * x + y * y >= minimum * left[i] * right[j])
+                graph.allow(i, j);
+        }
+    }
+    return graph.groups();
+} catch (Code code) {
+    return std::unexpected(Failure(code, "eigen.mass_mac"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "eigen.mass_mac"));
+} catch (const std::length_error&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "eigen.mass_mac"));
+} catch (...) {
+    return std::unexpected(Failure(Code::PrecisionUnresolved, "eigen.mass_mac"));
 }
 } // namespace uvlas::numeric
