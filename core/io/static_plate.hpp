@@ -14,6 +14,7 @@ struct StaticPlateIssue {
 };
 struct InitialInterval {
     Rational step, end;
+    std::uint64_t maximum_steps{};
     bool physical{};
 };
 struct PlateFields {

@@ -77,6 +77,19 @@ class Prepare(unittest.TestCase):
         self.assertFalse((self.model.parent / "results").exists())
         self.assertEqual(list(self.model.parent.iterdir()), [self.model])
 
+    def test_transient_equilibrium_and_physical_perturbation(self):
+        for label in ("solve-start", "solve-start-physical", "solve-start-zero"):
+            with self.subTest(label=label):
+                self.install(label)
+                self.verify(0)
+                if binding:
+                    self.python(uvlas.load_case(self.model).value, self.si, 0)
+                self.verify(2, inputs / "solve-plus.si")
+        for label in ("solve-start-partial", "solve-start-branch"):
+            with self.subTest(label=label):
+                self.install(label)
+                self.verify(2)
+
     def test_three_angles_without_publishing_results(self):
         for label in ("solve-zero", "solve-plus", "solve-minus"):
             with self.subTest(label=label):

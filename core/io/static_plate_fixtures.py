@@ -198,7 +198,7 @@ def make(output, label):
             independent_surface_degree=37,
             independent_thickness_points=10,
         )
-        if label != "solve-zero":
+        if label not in ("solve-zero", "solve-start-zero", "solve-start-steps", "solve-start-rows"):
             sign = 1 if label in ("solve-plus", "solve-start") else -1
             flow["uniform"]["value"] = [0, -7.99878156125113, sign * 0.1396192514982681]
     if label.startswith("observe"):
@@ -301,6 +301,13 @@ def make(output, label):
         analysis.update(
             kind="transient", intervals=[{"start": 0, "end": 1, "step": 0.25, "restart": "initial"}]
         )
+        if label == "solve-start-steps":
+            case["resources"]["maximum_steps"] = 3
+        if label == "solve-start-rows":
+            case["numerics"]["wake_rows"]["maximum_rows"] = 5
+        if label == "solve-start-zero":
+            case["resources"]["maximum_steps"] = 4
+            case["numerics"]["wake_rows"]["maximum_rows"] = 6
         if label == "solve-start-physical":
             data = source.with_name("case-initial-physical-state-examples.json")
             case["initial"] = json.loads(data.read_bytes())["root_cases"][
@@ -335,6 +342,9 @@ for name in [
     "shifted",
     "solve-zero",
     "solve-start",
+    "solve-start-zero",
+    "solve-start-steps",
+    "solve-start-rows",
     "solve-start-physical",
     "solve-start-partial",
     "solve-start-branch",

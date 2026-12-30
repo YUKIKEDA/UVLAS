@@ -132,8 +132,9 @@ public:
     }
     template <class Parent>
     static numeric::Result<Prepared<Parent>> files(const Parent&, const std::filesystem::path&,
-                                                   const StaticFileLimits&,
-                                                   const std::stop_token&) noexcept;
+                                                   const StaticFileLimits&, const std::stop_token&,
+                                                   InitialInterval* = nullptr,
+                                                   InitialShellInput* = nullptr) noexcept;
 };
 } // namespace static_detail
 
@@ -218,8 +219,8 @@ numeric::Result<StaticInput> prepare_static_files(const std::filesystem::path& c
 template <class Parent>
 numeric::Result<static_detail::Preparation::Prepared<Parent>>
 static_detail::Preparation::files(const Parent& parent, const std::filesystem::path& si_path,
-                                  const StaticFileLimits& limits,
-                                  const std::stop_token& stop) noexcept {
+                                  const StaticFileLimits& limits, const std::stop_token& stop,
+                                  InitialInterval* interval, InitialShellInput* fields) noexcept {
     Request request;
     const auto& source = [&]() -> const ReferenceInput& {
         if constexpr (std::is_same_v<Parent, CheckedCase>)
@@ -234,7 +235,7 @@ static_detail::Preparation::files(const Parent& parent, const std::filesystem::p
             request.pin(si_path, source.origin_->identity, budget, stop);
             return request.read(cap, limits, limits.total, budget, stop);
         },
-        limits.input, stop, &parent);
+        limits.input, stop, &parent, interval, fields);
 }
 
 numeric::Result<StaticInput> prepare_static_files(const ReferenceInput& source,
@@ -242,6 +243,18 @@ numeric::Result<StaticInput> prepare_static_files(const ReferenceInput& source,
                                                   const StaticFileLimits& limits,
                                                   const std::stop_token& stop) noexcept {
     return static_detail::Preparation::files(source, si_path, limits, stop);
+}
+numeric::Result<PrescribedInput> prepare_prescribed_files(const ReferenceInput& source,
+                                                          const std::filesystem::path& si_path,
+                                                          const StaticFileLimits& limits,
+                                                          const std::stop_token& stop) noexcept {
+    InitialInterval interval{};
+    InitialShellInput fields;
+    auto result =
+        static_detail::Preparation::files(source, si_path, limits, stop, &interval, &fields);
+    if (!result)
+        return std::unexpected(result.error());
+    return PrescribedInput{std::move(*result), std::move(interval), std::move(fields)};
 }
 numeric::Result<TractionInput> prepare_traction_files(const CheckedCase& source,
                                                       const std::filesystem::path& si_path,

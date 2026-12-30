@@ -382,6 +382,7 @@ class Reader {
             check(transient->step > 0 && transient->end > 0);
             const Rational steps = transient->end / transient->step;
             check(denominator(steps) == 1);
+            transient->maximum_steps = index(field(field(root, "resources"), "maximum_steps"));
         } else {
             auto speed = field(analysis, "speed");
             expect(speed, "value");
