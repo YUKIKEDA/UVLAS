@@ -1,0 +1,9 @@
+{
+  "local": 20320,
+  "scalar_constraints": 15916,
+  "pg": 13212,
+  "auxiliary": 37584,
+  "beam": 96,
+  "total": 50892,
+  "matching": true
+}
