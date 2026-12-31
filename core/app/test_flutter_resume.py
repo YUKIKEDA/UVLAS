@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from fractions import Fraction
 from pathlib import Path
 
 fixture, cli, inputs = (Path(p).resolve() for p in sys.argv[1:4])
@@ -41,6 +42,45 @@ def verify(model):
         or (model.parent / "history").exists()
     ):
         raise AssertionError(status)
+    spectra = status["accepted_spectra"]
+    if status["coverage"] != "unresolved" or len(spectra) != 2:
+        raise AssertionError("incorrect accepted prefix")
+    for attempt, point in enumerate(spectra, 1):
+        if (
+            point["trial"]
+            != {
+                "branch": 1,
+                "attempt": attempt,
+                "parent": attempt - 1,
+                "speed_m_s": str(5 + attempt),
+            }
+            or Fraction(point["step_s"]) != Fraction(1, 4)
+            or len(point["roots"]) != 2
+        ):
+            raise AssertionError(point["trial"])
+        for root, sign in zip(point["roots"], (1, -1), strict=True):
+            growth = list(map(Fraction, root["principal"]["growth_per_s"]))
+            omega = list(map(Fraction, root["principal"]["angular_frequency_rad_s"]))
+            # log(1+x) lies between x-x²/2 and x. The principal angle is ±pi/2.
+            x = Fraction(1, 2**70)
+            if (
+                root["growth_sign"] != "unresolved"
+                or root["real"] != [0, 0]
+                or root["imag"] != [sign, sign * 2.0**-70]
+                or not 0 < growth[0] <= growth[1]
+                or growth[1] < 4 * (x - x * x / 2)
+                or growth[0] > 4 * x
+                or omega[0] > omega[1]
+                or not all(Fraction(6283, 1000) < sign * w < Fraction(6284, 1000) for w in omega)
+            ):
+                raise AssertionError(root)
+        groups = point["displacement_groups"]
+        if attempt == 1 and groups:
+            raise AssertionError("seed has a parent")
+        if attempt == 2:
+            for side in ("parent", "current"):
+                if sorted(i for group in groups for i in group[side]) != [0, 1]:
+                    raise AssertionError(groups)
     return raw
 
 

@@ -14,6 +14,9 @@ struct FlutterStatus {
         numeric::ResidualCheck bound;
     };
     std::optional<Rejection> residual;
+    // Extraction can finish before queue submission. Only the prefix
+    // through accepted is visible in the diagnostic output.
+    std::optional<io::FlutterTrack> spectra;
 };
 // Internal resume inputs. The owner verifies the state binding and
 // supplies one physical parent slot per covered branch in Case order.

@@ -844,8 +844,11 @@ track_flutter(const io::CheckedCase& checked, const std::filesystem::path& si,
     }
     auto visited = visit_flutter(checked, si, candidates, stop, status,
                                  restart ? &*restart : nullptr, validated, session->requirements);
-    if (!visited)
+    if (!visited) {
+        if (status && status->accepted)
+            status->spectra.emplace(std::move(candidates.spectra));
         return std::unexpected(visited.error());
+    }
     return std::move(candidates.spectra);
 } catch (const numeric::Failure& failure) {
     return std::unexpected(failure);
@@ -880,6 +883,8 @@ numeric::Result<std::string> run_static(const io::CheckedCase& checked,
             return std::unexpected(destination.error());
         FlutterStatus status;
         auto tracked = track_flutter(checked, si, stop, &status, resume, validated);
+        if (tracked)
+            status.spectra.emplace(std::move(*tracked));
         auto failure = tracked ? numeric::Failure(numeric::Code::EigenCoverageUnresolved,
                                                   "flutter.coverage_unresolved")
                                : tracked.error();

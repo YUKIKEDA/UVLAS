@@ -81,11 +81,79 @@ std::string trial_json(const std::optional<FlutterTrial>& t) {
            ",\"parent\":" + std::to_string(t->parent) + ",\"speed_m_s\":\"" + t->speed.str() +
            "\"}";
 }
+std::string_view angle_name(numeric::AngleDecision angle) {
+    using enum numeric::AngleDecision;
+    switch (angle) {
+    case Within:
+        return "within";
+    case Exceeds:
+        return "exceeds";
+    case Unresolved:
+        return "unresolved";
+    case RankDeficient:
+        return "rank_deficient";
+    }
+    throw Code::InvalidInput;
+}
+void bounds(std::ostream& out, const numeric::RateInterval& interval) {
+    out << "[\"" << interval.lower.str() << "\",\"" << interval.upper.str() << "\"]";
+}
+void indices(std::ostream& out, std::span<const std::size_t> ids) {
+    out << '[';
+    for (std::size_t i = 0; i < ids.size(); ++i)
+        out << (i ? "," : "") << ids[i];
+    out << ']';
+}
+void spectra_json(std::ostream& out, const FlutterStatus& status) {
+    if (!status.accepted || !status.spectra)
+        return;
+    out << std::setprecision(std::numeric_limits<double>::max_digits10)
+        << R"(,"coverage":"unresolved","accepted_spectra":[)";
+    bool first = true;
+    for (const auto& p : status.spectra->points()) {
+        out << (first ? "" : ",") << R"({"trial":)" << trial_json(p.trial) << R"(,"step_s":")"
+            << p.trial.step.str() << R"(","roots":[)";
+        first = false;
+        for (std::size_t i = 0; i < p.roots.size(); ++i) {
+            const auto& root = p.roots[i];
+            const auto& z = root.pair.eigenvalue;
+            out << (i ? "," : "") << R"({"real":[)" << z.real.hi << ',' << z.real.lo
+                << R"(],"imag":[)" << z.imag.hi << ',' << z.imag.lo
+                << R"(],"growth_sign":"unresolved","principal":)";
+            if (const auto& rates = root.rates.principal) {
+                out << R"({"growth_per_s":)";
+                bounds(out, rates->growth);
+                out << R"(,"angular_frequency_rad_s":)";
+                bounds(out, rates->angular_frequency);
+                out << '}';
+            } else {
+                out << "null";
+            }
+            out << '}';
+        }
+        out << R"(],"displacement_groups":[)";
+        for (std::size_t i = 0; i < p.from_parent.size(); ++i) {
+            const auto& group = p.from_parent[i];
+            out << (i ? "," : "") << R"({"parent":)";
+            indices(out, group.reference);
+            out << R"(,"current":)";
+            indices(out, group.observed);
+            out << R"(,"angle":")" << angle_name(p.angles.at(i)) << R"("})";
+        }
+        out << "]}";
+        if (p.trial == *status.accepted) {
+            out << ']';
+            return;
+        }
+    }
+    throw Code::StaleGeneration;
+}
 std::string flutter_json(const FlutterStatus& status) {
     std::ostringstream out;
     out.imbue(std::locale::classic());
     out << ",\"accepted_trial\":" << trial_json(status.accepted)
         << ",\"pending_trial\":" << trial_json(status.pending);
+    spectra_json(out, status);
     if (status.residual) {
         const auto& r = status.residual->bound;
         out << std::setprecision(std::numeric_limits<double>::max_digits10)
