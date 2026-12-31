@@ -143,3 +143,28 @@ python3 -B "$scripts/check_refinement.py" coarse-1.json fine-1.json restored-1.j
 この組では両方の固有値計算の次数上限を1,028にそろえ、Caseの差を時間刻みだけに限定する。
 4行と8行で別々にCaseのバイト数とSHA-256をSI条件に反映する。SI条件の数量別の値は変更しない。
 4行の入力は上限1,000の試験とハッシュが異なるため、保存結果も分ける。
+
+## 7 m/sでの2行と4行の照合
+
+両方のCLIが `512bd295` で7 m/sまで進んだ第2世代を同じ方法で復元した。保持時間は0.5秒で共通。
+製品の比較処理に直接渡した結果と、それぞれの保存結果から候補と荷重を取り出して比較した結果は
+626,786バイト全てが一致した。SHA-256は `83f2e946b8976f93f7ddbb7419ca95bf89a145037ba3720d9b274bc3714fb493`。
+[刻み間の独立検査](check_refinement.py)と[4行での風速間の検査](check_speeds.py)も通った。
+
+| 7 m/s、候補0どうし | 2行、0.25秒刻み | 4行、0.125秒刻み |
+|---|---:|---:|
+| 主値の周波数（Hz） | 0.35831128 | 0.38306047 |
+| 成長率（毎秒） | −0.09293034 | −0.03597581 |
+
+この組の変位MACは0.999999999975だが、周波数は約0.02475 Hz、成長率は毎秒約0.05695違う。
+共役対を含む全4組を残した。ここでは個々のモードの対応も、成長率の収束も確定していない。
+
+~~~sh
+./export coarse checkpoint-2 >coarse-2.json
+./export fine checkpoint-2 >fine-2.json
+./restore coarse checkpoint-2 fine >restored-2.json
+./compare coarse-2.json fine-2.json >pairs-2.json
+cmp restored-2.json pairs-2.json
+python3 -B "$scripts/check_refinement.py" coarse-2.json fine-2.json pairs-2.json
+python3 -B "$scripts/check_speeds.py" fine-2.json
+~~~
