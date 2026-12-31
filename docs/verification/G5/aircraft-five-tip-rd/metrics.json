@@ -1,0 +1,42 @@
+{
+  "prepare": {
+    "seconds": 1.75,
+    "user": 1.62,
+    "system": 0.12,
+    "peak_kib": 135760
+  },
+  "400-0": {
+    "seconds": 19.94,
+    "user": 19.81,
+    "system": 0.12,
+    "peak_kib": 160692
+  },
+  "400-1": {
+    "seconds": 20.23,
+    "user": 20.09,
+    "system": 0.13,
+    "peak_kib": 160816
+  },
+  "827-0": {
+    "seconds": 118.57,
+    "user": 118.26,
+    "system": 0.29,
+    "peak_kib": 341804
+  },
+  "827-1": {
+    "seconds": 119.19,
+    "user": 118.83,
+    "system": 0.3,
+    "peak_kib": 341880
+  },
+  "check": {
+    "seconds": 3.89,
+    "user": 3.72,
+    "system": 0.17,
+    "peak_kib": 257056
+  },
+  "sha256": {
+    "400.rows": "842438577b1f0f6aab07c664802391d9ec0a838e422d02bdfc3e71070f9ef56b",
+    "827.rows": "7d9e0fba76d4de1e1f56f17f9aedc0590febef6b5d9962a875309534c891e3c0"
+  }
+}

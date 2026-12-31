@@ -1,0 +1,574 @@
+[
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 7.838313590473995e-07,
+    "mass_min": 2.1623352338731354e-11,
+    "condition": 1627626420891.9941,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 7.975978803898579e-07,
+    "mass_min": 2.223124642307546e-11,
+    "condition": 1571925711612.4153,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 7.976206801530872e-07,
+    "mass_min": 2.22325134556048e-11,
+    "condition": 1571835846786.442,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 7.976427917898055e-07,
+    "mass_min": 2.2233742253531125e-11,
+    "condition": 1571748701558.4146,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 7.976642151300785e-07,
+    "mass_min": 2.2234932804223476e-11,
+    "condition": 1571664275920.552,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 7.976849499147924e-07,
+    "mass_min": 2.2236085090176297e-11,
+    "condition": 1571582570237.464,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 7.977049959091293e-07,
+    "mass_min": 2.2237199095335723e-11,
+    "condition": 1571503584798.9272,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 7.977243529345635e-07,
+    "mass_min": 2.223827480688349e-11,
+    "condition": 1571427319693.874,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 7.977430207206376e-07,
+    "mass_min": 2.2239312206973413e-11,
+    "condition": 1571353775394.4146,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 7.977609991751372e-07,
+    "mass_min": 2.224031128779474e-11,
+    "condition": 1571282951691.4407,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 7.977782880191407e-07,
+    "mass_min": 2.2241272031224662e-11,
+    "condition": 1571214849132.4004,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 7.97794887086185e-07,
+    "mass_min": 2.224219442550837e-11,
+    "condition": 1571149467842.7385,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 7.978107961251935e-07,
+    "mass_min": 2.224307845427104e-11,
+    "condition": 1571086808302.2114,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 7.978260150339449e-07,
+    "mass_min": 2.2243924109535992e-11,
+    "condition": 1571026870425.3408,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 7.978405436324738e-07,
+    "mass_min": 2.2244731379089937e-11,
+    "condition": 1570969654453.9495,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 7.978543817194928e-07,
+    "mass_min": 2.2245500249628712e-11,
+    "condition": 1570915160734.903,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 7.978770331561993e-07,
+    "mass_min": 2.2247592996846113e-11,
+    "condition": 1570825966589.0513,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 8.657943858203568e-07,
+    "mass_min": 2.910484772885658e-11,
+    "condition": 1334044968917.5386,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 7.278491211116609e-07,
+    "mass_min": 2.281383171748658e-11,
+    "condition": 1887631761214.1394,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 8.070130180335735e-07,
+    "mass_min": 2.2973363021194683e-11,
+    "condition": 1535461456364.739,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 9.329116577108714e-07,
+    "mass_min": 2.980734281883875e-11,
+    "condition": 1148997172208.023,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 9.263168962682453e-07,
+    "mass_min": 3.000864270641292e-11,
+    "condition": 1165415603469.2957,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 8.957259649389635e-07,
+    "mass_min": 2.9833298043887295e-11,
+    "condition": 1246377708139.6636,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 7.392242165886739e-07,
+    "mass_min": 2.3250736213998832e-11,
+    "condition": 1829985415792.5454,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 8.085309968528448e-07,
+    "mass_min": 2.3056149052417827e-11,
+    "condition": 1529701355648.7588,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 9.236910847761045e-07,
+    "mass_min": 2.912887346342794e-11,
+    "condition": 1172050963177.2097,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 9.276617775636161e-07,
+    "mass_min": 2.941739844374738e-11,
+    "condition": 1162038921252.62,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 8.439538390606445e-07,
+    "mass_min": 2.854160945507302e-11,
+    "condition": 1403985471865.6118,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 7.147844921945731e-07,
+    "mass_min": 2.207429368297676e-11,
+    "condition": 1957265571301.9172,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 8.29575777146934e-07,
+    "mass_min": 2.4215585996163662e-11,
+    "condition": 1453074478128.5898,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 9.290201054770297e-07,
+    "mass_min": 2.9663134767894385e-11,
+    "condition": 1158643352144.3523,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 9.104847013189793e-07,
+    "mass_min": 2.9700346818508455e-11,
+    "condition": 1206298240410.744,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 7.855090951207528e-07,
+    "mass_min": 2.5919738190016108e-11,
+    "condition": 1620681087340.194,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 7.833681933141057e-07,
+    "mass_min": 2.1878465245322853e-11,
+    "condition": 1629551655158.4583,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 9.061601447913676e-07,
+    "mass_min": 2.8365466471301203e-11,
+    "condition": 1217839584520.8208,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 9.228080100974673e-07,
+    "mass_min": 2.9061791019342334e-11,
+    "condition": 1174295208433.8906,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 8.111541686421963e-07,
+    "mass_min": 2.7684114241208395e-11,
+    "condition": 1519823624978.1748,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 6.913503578923715e-07,
+    "mass_min": 2.1548396592007052e-11,
+    "condition": 2092202014840.2935,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 8.591246016284997e-07,
+    "mass_min": 2.593183420974633e-11,
+    "condition": 1354838997813.2236,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 9.192581348547592e-07,
+    "mass_min": 2.9392588537632006e-11,
+    "condition": 1183382210701.672,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 8.533245844873569e-07,
+    "mass_min": 2.8849437564043022e-11,
+    "condition": 1373319175538.3232,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 7.084652383456949e-07,
+    "mass_min": 2.181286825520755e-11,
+    "condition": 1992337494127.8904,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 8.559600752463808e-07,
+    "mass_min": 2.5804204461903012e-11,
+    "condition": 1364875328441.8914,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 224,
+    "ranks": [
+      224,
+      224,
+      224
+    ],
+    "ratio": 9.155361642138682e-07,
+    "mass_min": 2.8571395066354715e-11,
+    "condition": 1193023483111.267,
+    "cholesky": true,
+    "passes": false
+  }
+]

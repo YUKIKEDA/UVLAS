@@ -1,0 +1,56 @@
+[
+  {
+    "max_copies": 17,
+    "gram": 9.954510983267443e-15,
+    "condition": 4.123105625618272,
+    "dofs": 98937,
+    "expanded": 780480,
+    "stored": {
+      "node_map": 214904,
+      "members": 78848,
+      "projection": 11577776,
+      "coupled_volume": 423559168,
+      "coupled_basis": 247033600,
+      "tail_volume": 185307136,
+      "tail_basis": 99145200
+    },
+    "bytes": 966916632,
+    "direct": -300.4814897195989,
+    "projected": -300.48148971959847,
+    "relative": 7.66931831278795e-18,
+    "reaction": 3.1086244689504383e-15,
+    "equilibrium": 1.3322676295501878e-15,
+    "free_load": 1.0824674490095276e-15,
+    "wrong_sign": 3.165326659335826,
+    "mixed": 7.321400430360114e-15,
+    "mixed_free": 1.4988010832439613e-15,
+    "pass": true
+  },
+  {
+    "max_copies": 17,
+    "gram": 9.954510983267443e-15,
+    "condition": 4.123105625618272,
+    "dofs": 98937,
+    "expanded": 780480,
+    "stored": {
+      "node_map": 214904,
+      "members": 78848,
+      "projection": 11577776,
+      "coupled_volume": 423559168,
+      "coupled_basis": 247033600,
+      "tail_volume": 185307136,
+      "tail_basis": 99145200
+    },
+    "bytes": 966916632,
+    "direct": -447.58531300449494,
+    "projected": -447.5853130044946,
+    "relative": 5.740946881090582e-18,
+    "reaction": 4.3298697960381105e-15,
+    "equilibrium": 2.609024107869118e-15,
+    "free_load": 1.2299189444675562e-15,
+    "wrong_sign": 3.337149345630583,
+    "mixed": 7.921065452181795e-15,
+    "mixed_free": 1.2732870313669764e-15,
+    "pass": true
+  }
+]

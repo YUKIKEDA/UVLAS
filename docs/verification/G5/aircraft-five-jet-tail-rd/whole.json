@@ -1,0 +1,533 @@
+{
+  "points": [
+    {
+      "vertical": 1318912,
+      "tail": 143360,
+      "gradient_probes": [
+        6.863948906422277e-13,
+        4.1995595774433572e-16
+      ]
+    },
+    {
+      "vertical": 2146176,
+      "tail": 181440,
+      "gradient_probes": [
+        7.204287733938404e-13,
+        1.3665973848640466e-15
+      ]
+    }
+  ],
+  "vertical": {
+    "energy_J": [
+      25549278.612888027,
+      25459218.385018244
+    ],
+    "errors": {
+      "beam": 0.0657901562726229,
+      "skin": 0.1088196956077337,
+      "vertical": 0.024963903770729563,
+      "all": 0.02496390389023029,
+      "energy": 0.003537430981101153,
+      "work": 1.0364972768961422e-16
+    },
+    "passed": false
+  },
+  "tail": {
+    "energy_J": [
+      525967.6871290695,
+      525967.6871290705
+    ],
+    "errors": {
+      "load": 3.067721377844941e-15,
+      "energy": 1.9984014443252818e-15,
+      "work": 7.323785675139582e-16
+    },
+    "passed": true
+  },
+  "main": {
+    "energy_J": [
+      38445097.15719679,
+      38355036.92932702
+    ],
+    "errors": {
+      "beam": 0.009595246508542895,
+      "skin": 0.07771473812856981,
+      "vertical": 0.024963903770729563,
+      "all": 0.02496390302927136,
+      "energy": 0.0023480678179430775,
+      "work": 5.5402731014009277e-17
+    },
+    "passed": false
+  },
+  "aircraft": {
+    "energy_J": [
+      38971064.84432586,
+      38881004.61645609
+    ],
+    "errors": {
+      "load": 0.02496390302926244,
+      "energy": 0.002316304034789619,
+      "work": 1.0245710529988017e-16
+    },
+    "passed": false
+  },
+  "omitted_tail": 0.024963903043577394,
+  "tail_share": 8.454077583525867e-07,
+  "passed": false,
+  "crossings": {
+    "web": {
+      "groups": 304,
+      "span": 264,
+      "chord": 57,
+      "auxiliary": 0
+    },
+    "rib": {
+      "groups": 432,
+      "span": 0,
+      "chord": 136,
+      "auxiliary": 24
+    }
+  },
+  "panels": [
+    {
+      "member": "web",
+      "position": 0.0,
+      "part": 0,
+      "panel": 0,
+      "groups": 32,
+      "span": 24,
+      "chord": 3,
+      "auxiliary": 0
+    },
+    {
+      "member": "web",
+      "position": 0.0,
+      "part": 0,
+      "panel": 1,
+      "groups": 16,
+      "span": 16,
+      "chord": 4,
+      "auxiliary": 0
+    },
+    {
+      "member": "web",
+      "position": 0.0,
+      "part": 0,
+      "panel": 2,
+      "groups": 16,
+      "span": 16,
+      "chord": 4,
+      "auxiliary": 0
+    },
+    {
+      "member": "web",
+      "position": 0.0,
+      "part": 0,
+      "panel": 3,
+      "groups": 16,
+      "span": 16,
+      "chord": 4,
+      "auxiliary": 0
+    },
+    {
+      "member": "web",
+      "position": 0.0,
+      "part": 0,
+      "panel": 4,
+      "groups": 16,
+      "span": 8,
+      "chord": 2,
+      "auxiliary": 0
+    },
+    {
+      "member": "web",
+      "position": 0.0,
+      "part": 0,
+      "panel": 5,
+      "groups": 16,
+      "span": 16,
+      "chord": 4,
+      "auxiliary": 0
+    },
+    {
+      "member": "web",
+      "position": 0.0,
+      "part": 0,
+      "panel": 6,
+      "groups": 16,
+      "span": 16,
+      "chord": 3,
+      "auxiliary": 0
+    },
+    {
+      "member": "web",
+      "position": 0.0,
+      "part": 0,
+      "panel": 7,
+      "groups": 16,
+      "span": 16,
+      "chord": 4,
+      "auxiliary": 0
+    },
+    {
+      "member": "web",
+      "position": 0.0,
+      "part": 0,
+      "panel": 8,
+      "groups": 16,
+      "span": 8,
+      "chord": 2,
+      "auxiliary": 0
+    },
+    {
+      "member": "web",
+      "position": 0.0,
+      "part": 0,
+      "panel": 9,
+      "groups": 16,
+      "span": 16,
+      "chord": 4,
+      "auxiliary": 0
+    },
+    {
+      "member": "web",
+      "position": 0.0,
+      "part": 0,
+      "panel": 10,
+      "groups": 16,
+      "span": 16,
+      "chord": 4,
+      "auxiliary": 0
+    },
+    {
+      "member": "web",
+      "position": 0.0,
+      "part": 0,
+      "panel": 11,
+      "groups": 16,
+      "span": 16,
+      "chord": 4,
+      "auxiliary": 0
+    },
+    {
+      "member": "web",
+      "position": 0.0,
+      "part": 0,
+      "panel": 12,
+      "groups": 16,
+      "span": 8,
+      "chord": 1,
+      "auxiliary": 0
+    },
+    {
+      "member": "web",
+      "position": 0.0,
+      "part": 0,
+      "panel": 13,
+      "groups": 16,
+      "span": 16,
+      "chord": 4,
+      "auxiliary": 0
+    },
+    {
+      "member": "web",
+      "position": 0.0,
+      "part": 0,
+      "panel": 14,
+      "groups": 16,
+      "span": 16,
+      "chord": 4,
+      "auxiliary": 0
+    },
+    {
+      "member": "web",
+      "position": 0.0,
+      "part": 0,
+      "panel": 15,
+      "groups": 16,
+      "span": 16,
+      "chord": 3,
+      "auxiliary": 0
+    },
+    {
+      "member": "web",
+      "position": 0.0,
+      "part": 0,
+      "panel": 16,
+      "groups": 32,
+      "span": 24,
+      "chord": 3,
+      "auxiliary": 0
+    },
+    {
+      "member": "rib",
+      "position": 0.3,
+      "part": 0,
+      "panel": 0,
+      "groups": 16,
+      "span": 0,
+      "chord": 7,
+      "auxiliary": 4
+    },
+    {
+      "member": "rib",
+      "position": 0.3,
+      "part": 0,
+      "panel": 1,
+      "groups": 16,
+      "span": 0,
+      "chord": 2,
+      "auxiliary": 0
+    },
+    {
+      "member": "rib",
+      "position": 0.3,
+      "part": 1,
+      "panel": 0,
+      "groups": 16,
+      "span": 0,
+      "chord": 0,
+      "auxiliary": 0
+    },
+    {
+      "member": "rib",
+      "position": 0.3,
+      "part": 1,
+      "panel": 1,
+      "groups": 16,
+      "span": 0,
+      "chord": 7,
+      "auxiliary": 0
+    },
+    {
+      "member": "rib",
+      "position": 0.3,
+      "part": 1,
+      "panel": 2,
+      "groups": 16,
+      "span": 0,
+      "chord": 4,
+      "auxiliary": 0
+    },
+    {
+      "member": "rib",
+      "position": 0.3,
+      "part": 1,
+      "panel": 3,
+      "groups": 16,
+      "span": 0,
+      "chord": 6,
+      "auxiliary": 0
+    },
+    {
+      "member": "rib",
+      "position": 0.3,
+      "part": 1,
+      "panel": 4,
+      "groups": 16,
+      "span": 0,
+      "chord": 1,
+      "auxiliary": 4
+    },
+    {
+      "member": "rib",
+      "position": 0.3,
+      "part": 2,
+      "panel": 0,
+      "groups": 16,
+      "span": 0,
+      "chord": 2,
+      "auxiliary": 0
+    },
+    {
+      "member": "rib",
+      "position": 0.3,
+      "part": 2,
+      "panel": 1,
+      "groups": 16,
+      "span": 0,
+      "chord": 5,
+      "auxiliary": 0
+    },
+    {
+      "member": "rib",
+      "position": 0.3,
+      "part": 2,
+      "panel": 2,
+      "groups": 16,
+      "span": 0,
+      "chord": 2,
+      "auxiliary": 0
+    },
+    {
+      "member": "rib",
+      "position": 0.6,
+      "part": 0,
+      "panel": 0,
+      "groups": 16,
+      "span": 0,
+      "chord": 11,
+      "auxiliary": 4
+    },
+    {
+      "member": "rib",
+      "position": 0.6,
+      "part": 0,
+      "panel": 1,
+      "groups": 16,
+      "span": 0,
+      "chord": 0,
+      "auxiliary": 0
+    },
+    {
+      "member": "rib",
+      "position": 0.6,
+      "part": 1,
+      "panel": 0,
+      "groups": 16,
+      "span": 0,
+      "chord": 4,
+      "auxiliary": 0
+    },
+    {
+      "member": "rib",
+      "position": 0.6,
+      "part": 1,
+      "panel": 1,
+      "groups": 16,
+      "span": 0,
+      "chord": 8,
+      "auxiliary": 0
+    },
+    {
+      "member": "rib",
+      "position": 0.6,
+      "part": 1,
+      "panel": 2,
+      "groups": 16,
+      "span": 0,
+      "chord": 11,
+      "auxiliary": 0
+    },
+    {
+      "member": "rib",
+      "position": 0.6,
+      "part": 1,
+      "panel": 3,
+      "groups": 16,
+      "span": 0,
+      "chord": 4,
+      "auxiliary": 4
+    },
+    {
+      "member": "rib",
+      "position": 0.6,
+      "part": 2,
+      "panel": 0,
+      "groups": 16,
+      "span": 0,
+      "chord": 2,
+      "auxiliary": 0
+    },
+    {
+      "member": "rib",
+      "position": 0.6,
+      "part": 2,
+      "panel": 1,
+      "groups": 16,
+      "span": 0,
+      "chord": 6,
+      "auxiliary": 0
+    },
+    {
+      "member": "rib",
+      "position": 0.6,
+      "part": 2,
+      "panel": 2,
+      "groups": 16,
+      "span": 0,
+      "chord": 8,
+      "auxiliary": 0
+    },
+    {
+      "member": "rib",
+      "position": 0.9,
+      "part": 0,
+      "panel": 0,
+      "groups": 16,
+      "span": 0,
+      "chord": 9,
+      "auxiliary": 4
+    },
+    {
+      "member": "rib",
+      "position": 0.9,
+      "part": 0,
+      "panel": 1,
+      "groups": 16,
+      "span": 0,
+      "chord": 0,
+      "auxiliary": 0
+    },
+    {
+      "member": "rib",
+      "position": 0.9,
+      "part": 1,
+      "panel": 0,
+      "groups": 16,
+      "span": 0,
+      "chord": 8,
+      "auxiliary": 0
+    },
+    {
+      "member": "rib",
+      "position": 0.9,
+      "part": 1,
+      "panel": 1,
+      "groups": 16,
+      "span": 0,
+      "chord": 6,
+      "auxiliary": 0
+    },
+    {
+      "member": "rib",
+      "position": 0.9,
+      "part": 1,
+      "panel": 2,
+      "groups": 16,
+      "span": 0,
+      "chord": 8,
+      "auxiliary": 4
+    },
+    {
+      "member": "rib",
+      "position": 0.9,
+      "part": 1,
+      "panel": 3,
+      "groups": 16,
+      "span": 0,
+      "chord": 0,
+      "auxiliary": 0
+    },
+    {
+      "member": "rib",
+      "position": 0.9,
+      "part": 2,
+      "panel": 0,
+      "groups": 16,
+      "span": 0,
+      "chord": 10,
+      "auxiliary": 0
+    },
+    {
+      "member": "rib",
+      "position": 0.9,
+      "part": 2,
+      "panel": 1,
+      "groups": 16,
+      "span": 0,
+      "chord": 5,
+      "auxiliary": 0
+    }
+  ]
+}

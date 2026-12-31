@@ -1,0 +1,28 @@
+{
+  "private": 6062,
+  "shared": 1414,
+  "remaining": {
+    "columns": 1414,
+    "ranks": [
+      1414,
+      1414,
+      1414
+    ],
+    "ratio": 1.0254568954883587e-06,
+    "mass_min": 3.579760239849099e-11,
+    "condition": 950966417454.1129,
+    "cholesky": true,
+    "passes": false
+  },
+  "global_qr": true,
+  "local_bytes": 16464896,
+  "common_bytes": 15995168,
+  "private_error": 3.4879609996066874e-11,
+  "cross_error": 1.7263616380321127e-10,
+  "shared_identity_error": 2.139585933965089e-10,
+  "deviation": 3.264986324428768e-10,
+  "normalized_min_bound": 0.9999999993470028,
+  "speed_error": 7.911577167673072e-16,
+  "vertical_work": 1.105716567170635e-06,
+  "eligible": true
+}

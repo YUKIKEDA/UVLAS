@@ -138,7 +138,7 @@ def rational(q):
     return {"numerator": str(q.numerator), "denominator": str(q.denominator)}
 
 
-def skin(case, tail, i, j):
+def skin(case, tail, i, j, columns):
     # A5-04 geometry in local (s,t), interpolated at six points of the
     # polynomial extension. The input keeps x/y/z offsets in metres.
     pg = case["model"]["geometry"][0]
@@ -151,7 +151,7 @@ def skin(case, tail, i, j):
     def position(s, t):
         span = y + dy * t
         c = chord - slope * dy * t
-        a = (j * c + s * chord) / 4
+        a = (j * c + s * chord) / columns
         x = (Q(6, 5) if tail else 0) + shear * span + a
         z = (Q(3, 20) if tail else span / 25) + a * (c - a) / (10 if tail else 5)
         return x, span, z
@@ -167,7 +167,7 @@ def skin(case, tail, i, j):
     pg.update(
         n=2,
         degree=[2, 2],
-        width=rational(chord / (4 * dy)),
+        width=rational(chord / (columns * dy)),
         skew=rational((position(0, 1)[0] - origin[0]) / dy),
         coefficients=[{"powers": p, "coefficient": rational(q)} for p, q in terms.items()],
         reference_length=float(dy),
@@ -195,7 +195,7 @@ def skin(case, tail, i, j):
         layers.append(layer)
 
 
-def make(output, label):
+def make(output, label, columns=4):
     source = Path(__file__).resolve().parents[2] / "docs/specs/foundation/case-schema-examples.json"
     case = json.loads(source.read_bytes())["schema_examples"]["coupled_transient"]
     case.pop("initial")
@@ -352,9 +352,9 @@ def make(output, label):
         if label.startswith("mass-"):
             model["materials"][0]["density"] = 1600
         _, wing, i, j = label.split("-")
-        skin(case, wing == "tail", int(i), int(j))
+        skin(case, wing == "tail", int(i), int(j), columns)
     if label.startswith("patch-"):
-        skin(case, False, 0, 0)
+        skin(case, False, 0, 0, columns)
         pg["n"] = 1
         if label == "patch-frame":
             pg["frame"]["rotation"][0][0] = -1
@@ -425,13 +425,13 @@ if "--skins" in sys.argv[2:]:
             for j in range(4):
                 make(dest, f"skin-{wing}-{i}-{j}")
 
-for wing, rows in (("main", 16), ("tail", 7)):
-    for i in range(rows):
-        for j in range(4):
-            make(dest, f"mass-{wing}-{i}-{j}")
 
+def wing_case(output, columns):
+    for wing, rows in (("main", 16), ("tail", 7)):
+        for i in range(rows):
+            for j in range(columns):
+                make(output, f"mass-{wing}-{i}-{j}", columns)
 
-def wing_case(output):
     # One structural Case, with independent orders for the shell and
     # geometry arrays. Numbering is explicit, never a proximity match.
     base = json.loads((output / "mass-main-0-0.json").read_bytes())
@@ -441,7 +441,7 @@ def wing_case(output):
     geometries, shells, supports = [], [], []
     for wing, count in (("main", 16), ("tail", 7)):
         for i in range(count):
-            for j in range(4):
+            for j in range(columns):
                 tile = json.loads((output / f"mass-{wing}-{i}-{j}.json").read_bytes())["model"]
                 number = 1 + len(shells)
                 pg = tile["geometry"][0]
@@ -546,4 +546,7 @@ def wing_case(output):
     (output / "wing.si").write_bytes(json.dumps(req, separators=(",", ":")).encode())
 
 
-wing_case(dest)
+wing_case(dest, 4)
+if "--five" in sys.argv[2:]:
+    (dest / "five").mkdir(exist_ok=True)
+    wing_case(dest / "five", 5)

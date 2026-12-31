@@ -1,0 +1,259 @@
+{
+  "fronts": [
+    {
+      "row": 17,
+      "eliminated": 462,
+      "retained": 210
+    },
+    {
+      "row": 18,
+      "eliminated": 672,
+      "retained": 0
+    },
+    {
+      "row": 19,
+      "eliminated": 462,
+      "retained": 882
+    },
+    {
+      "row": 20,
+      "eliminated": 462,
+      "retained": 882
+    },
+    {
+      "row": 21,
+      "eliminated": 462,
+      "retained": 882
+    },
+    {
+      "row": 22,
+      "eliminated": 462,
+      "retained": 882
+    },
+    {
+      "row": 23,
+      "eliminated": 672,
+      "retained": 672
+    },
+    {
+      "row": 24,
+      "eliminated": 462,
+      "retained": 882
+    },
+    {
+      "row": 25,
+      "eliminated": 462,
+      "retained": 882
+    },
+    {
+      "row": 26,
+      "eliminated": 672,
+      "retained": 672
+    },
+    {
+      "row": 27,
+      "eliminated": 462,
+      "retained": 210
+    },
+    {
+      "row": 28,
+      "eliminated": 672,
+      "retained": 0
+    },
+    {
+      "row": 29,
+      "eliminated": 462,
+      "retained": 1380
+    },
+    {
+      "row": 30,
+      "eliminated": 462,
+      "retained": 1380
+    },
+    {
+      "row": 31,
+      "eliminated": 462,
+      "retained": 1380
+    },
+    {
+      "row": 32,
+      "eliminated": 672,
+      "retained": 1170
+    },
+    {
+      "row": 33,
+      "eliminated": 462,
+      "retained": 1380
+    },
+    {
+      "row": 34,
+      "eliminated": 462,
+      "retained": 1380
+    },
+    {
+      "row": 35,
+      "eliminated": 672,
+      "retained": 1170
+    },
+    {
+      "row": 36,
+      "eliminated": 462,
+      "retained": 210
+    },
+    {
+      "row": 37,
+      "eliminated": 672,
+      "retained": 0
+    },
+    {
+      "row": 38,
+      "eliminated": 462,
+      "retained": 1878
+    },
+    {
+      "row": 39,
+      "eliminated": 462,
+      "retained": 1878
+    },
+    {
+      "row": 40,
+      "eliminated": 462,
+      "retained": 1878
+    },
+    {
+      "row": 41,
+      "eliminated": 672,
+      "retained": 1668
+    },
+    {
+      "row": 42,
+      "eliminated": 462,
+      "retained": 1878
+    },
+    {
+      "row": 43,
+      "eliminated": 672,
+      "retained": 1668
+    },
+    {
+      "row": 0,
+      "eliminated": 462,
+      "retained": 1704
+    },
+    {
+      "row": 1,
+      "eliminated": 462,
+      "retained": 1704
+    },
+    {
+      "row": 2,
+      "eliminated": 462,
+      "retained": 1704
+    },
+    {
+      "row": 3,
+      "eliminated": 462,
+      "retained": 1668
+    },
+    {
+      "row": 4,
+      "eliminated": 462,
+      "retained": 1206
+    },
+    {
+      "row": 5,
+      "eliminated": 462,
+      "retained": 1206
+    },
+    {
+      "row": 6,
+      "eliminated": 462,
+      "retained": 1206
+    },
+    {
+      "row": 7,
+      "eliminated": 462,
+      "retained": 1170
+    },
+    {
+      "row": 8,
+      "eliminated": 462,
+      "retained": 708
+    },
+    {
+      "row": 9,
+      "eliminated": 462,
+      "retained": 708
+    },
+    {
+      "row": 10,
+      "eliminated": 462,
+      "retained": 708
+    },
+    {
+      "row": 11,
+      "eliminated": 462,
+      "retained": 672
+    },
+    {
+      "row": 12,
+      "eliminated": 462,
+      "retained": 210
+    },
+    {
+      "row": 13,
+      "eliminated": 462,
+      "retained": 210
+    },
+    {
+      "row": 14,
+      "eliminated": 462,
+      "retained": 210
+    },
+    {
+      "row": 15,
+      "eliminated": 462,
+      "retained": 210
+    },
+    {
+      "row": 16,
+      "eliminated": 672,
+      "retained": 0
+    }
+  ],
+  "factor_bytes": 263271456,
+  "solve_s": 3.676400151103735,
+  "web": {
+    "bytes": 61415424,
+    "count": 374528,
+    "16": {
+      "load": 3.631206171885952e-16,
+      "work": 2.220446049250313e-16
+    },
+    "18": {
+      "load": 3.724133121604949e-15,
+      "work": 8.881784197001252e-16
+    }
+  },
+  "ribs": {
+    "bytes": 325140480,
+    "count": 3248784,
+    "16": {
+      "load": 6.356724692755468e-16,
+      "work": 2.220446049250313e-16
+    },
+    "18": {
+      "load": 1.711255222447158e-12,
+      "work": 2.6645352591003757e-14
+    },
+    "omitted": 0.3613871283779957
+  },
+  "16": {
+    "load": 6.708486788137149e-16,
+    "displacement": 1.3636169534094887e-06
+  },
+  "18": {
+    "load": 6.976955928654757e-16,
+    "displacement": 0.003218969908357889
+  }
+}

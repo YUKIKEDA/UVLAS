@@ -1,0 +1,132 @@
+[
+  {
+    "columns": 2688,
+    "ranks": [
+      2688,
+      2688,
+      2688
+    ],
+    "ratio": 6.426672816533391e-07,
+    "mass_min": 2.2480418230298073e-11,
+    "condition": 2421183017922.781,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 378,
+    "ranks": [
+      378,
+      378,
+      378
+    ],
+    "ratio": 8.505210639874884e-07,
+    "mass_min": 2.8941764450329038e-11,
+    "condition": 1382387672712.8496,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 840,
+    "ranks": [
+      840,
+      840,
+      840
+    ],
+    "ratio": 8.685259039687534e-07,
+    "mass_min": 2.9738300404454096e-11,
+    "condition": 1325667008333.4443,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 532,
+    "ranks": [
+      532,
+      532,
+      532
+    ],
+    "ratio": 9.257407442300054e-07,
+    "mass_min": 2.9313551017815843e-11,
+    "condition": 1166866691209.1204,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 378,
+    "ranks": [
+      378,
+      378,
+      378
+    ],
+    "ratio": 8.41158698297875e-07,
+    "mass_min": 2.849486631185393e-11,
+    "condition": 1413331763469.4124,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 686,
+    "ranks": [
+      686,
+      686,
+      686
+    ],
+    "ratio": 8.590605609548246e-07,
+    "mass_min": 2.9130477761362457e-11,
+    "condition": 1355041004610.2463,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 532,
+    "ranks": [
+      532,
+      532,
+      532
+    ],
+    "ratio": 9.192469185806444e-07,
+    "mass_min": 2.894797993198176e-11,
+    "condition": 1183411089167.2205,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 378,
+    "ranks": [
+      378,
+      378,
+      378
+    ],
+    "ratio": 8.110874545524506e-07,
+    "mass_min": 2.7683031775044882e-11,
+    "condition": 1520073654291.52,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 686,
+    "ranks": [
+      686,
+      686,
+      686
+    ],
+    "ratio": 8.507374208285301e-07,
+    "mass_min": 2.8779329892685643e-11,
+    "condition": 1381684633229.7964,
+    "cholesky": true,
+    "passes": false
+  },
+  {
+    "columns": 378,
+    "ranks": [
+      378,
+      378,
+      378
+    ],
+    "ratio": 9.068241939423033e-07,
+    "mass_min": 2.829957914993135e-11,
+    "condition": 1216056638613.2578,
+    "cholesky": true,
+    "passes": false
+  }
+]

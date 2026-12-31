@@ -1,0 +1,18 @@
+[
+  {
+    "kind": "separate",
+    "entries": 1376487531,
+    "values": 44048392488,
+    "added_transforms": 426379160,
+    "subtotal": 45461618848,
+    "left48": 6077988704
+  },
+  {
+    "kind": "global",
+    "entries": 1958633613,
+    "values": 62677067112,
+    "added_transforms": 469400600,
+    "subtotal": 64133314912,
+    "left48": -12593707360
+  }
+]

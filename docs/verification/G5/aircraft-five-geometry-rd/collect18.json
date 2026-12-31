@@ -1,0 +1,7 @@
+{
+  "pairs": 91204,
+  "max_abs": 3.310086353573452e-13,
+  "direct_asymmetry": 4.20156893263754e-18,
+  "by_transpose_asymmetry": 2.7969746201934455e-12,
+  "passed": true
+}

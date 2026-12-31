@@ -1,0 +1,13 @@
+fe56f929ac4643154fea0987ffa91073a8a6dc39bd3a49a100c61e6f99079de2  combined.py
+7b83222e218e155d09693c448926dfac2806f41828399fda47b9e1b0e8a57dd0  web_action.py
+be436a6685cf29b7b3385c7d3afa15116f27e06503b096da6d0ef1e3ac2e5a63  web_transfer.py
+d369ce84c4f160908d8c71f43f9cfb44278c54bbf40fb6909113e851133a5a6f  environment.sh
+4ee043a2caa64e06aab54ca4c62fa75b858638dd6cc36c31a04f7ce5bfa049c3  run.sh
+8d305d8badc121c374e81e9aad0add1268f95a7f03b3f49315d977762df63b06  whole.json
+7e9f5074ccae581c400c8b696921c51b713e5e356f3823c4a24e47cc70664ba2  protocol.md
+cee8d2ecbbccc7ba8f272629e608a90291f6499d362a6d632d447b31fd1e3856  ../aircraft-five-jet-spar-rd/assembled.py
+e2674036e649409849370c2a3c7dd60813922fdddf85c5148602140f35934fd8  ../aircraft-five-jet-spar-rd/logarithm.py
+d419c28951ffaca9b5e53ebdac43e838dd89aec225cb334fed94b757ea426f7c  ../wing-web-interior-rd/domain.py
+8453ebc78cb7d9c78d95d538c857c22f2e8bf2558901976211af0b2d42500b99  ../wing-web-action-rd/direct_field.py
+d5d792f3e9696b896cc86ca2385fc8385bd8b31cb35ee731cbdd8bbc1350ef0f  ../wing-web-action-rd/mapped.py
+37dc50b2eff4a7b50b20818c7355cec03f2123400fa05f0e29fd4c9510880daf  ../wing-total-action-rd/upper.py
