@@ -17,6 +17,17 @@ class FlutterMode final {
     structure::PgValues real_, imag_, mass_real_, mass_imag_;
     FlutterMode(const PlateFields&, structure::PgTraceId, numeric::EigenStamp);
 
+    friend class FlutterTrack;
+    struct Frame {
+        const StaticInput& input;
+        const numeric::ExecutionBudget& budget;
+        coupled::transfer::Key key;
+        std::size_t order;
+    };
+    [[nodiscard]] static numeric::Result<FlutterMode>
+    prepare(const Frame&, const numeric::PairCheck&, numeric::EigenStamp, structure::PgTraceLimits,
+            const std::stop_token&) noexcept;
+
     using Fields = std::vector<numeric::MassField>;
     static std::pair<Fields, Fields> comparison(std::span<const FlutterMode>,
                                                 std::span<const FlutterMode>, const FlutterSearch&,

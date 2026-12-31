@@ -45,20 +45,29 @@ numeric::Result<FlutterMode> FlutterMode::prepare(const CaseHistory& point,
                                                   numeric::EigenStamp expected,
                                                   structure::PgTraceLimits cap,
                                                   const std::stop_token& stop) noexcept {
+    return prepare(
+        Frame{point.input(), point.execution_budget(), point.endpoint_key(), point.order()}, pair,
+        expected, cap, stop);
+}
+numeric::Result<FlutterMode> FlutterMode::prepare(const Frame& point,
+                                                  const numeric::PairCheck& pair,
+                                                  numeric::EigenStamp expected,
+                                                  structure::PgTraceLimits cap,
+                                                  const std::stop_token& stop) noexcept {
     return checked<FlutterMode>([&] {
-        (void)take(point.execution(stop));
-        const auto key = point.endpoint_key();
+        (void)take(point.budget.inspect(stop));
+        const auto key = point.key;
         if (pair.stamp != expected || expected.model != key.model ||
             expected.generation != key.generation || expected.trial != key.trial)
             throw Code::StaleGeneration;
-        const auto& plate = point.input().plate();
+        const auto& plate = point.input.plate();
         const auto& data = plate.input().data();
         const auto trial = plate.trial();
         const auto& chart = trial.chart;
         const auto& id = chart.data().id;
         const auto n = chart.data().free_columns.size();
         if (!data.window || pair.side != numeric::PairSide::Right ||
-            pair.vector.size() != point.order() || n > point.order() / 3)
+            pair.vector.size() != point.order || n > point.order / 3)
             throw Code::InvalidInput;
         using namespace structure::chart_detail;
         Work work{cap, stop};
@@ -85,7 +94,7 @@ numeric::Result<FlutterMode> FlutterMode::prepare(const CaseHistory& point,
         };
         recover(&numeric::Multiplier::real, result.real_, result.mass_real_);
         recover(&numeric::Multiplier::imag, result.imag_, result.mass_imag_);
-        (void)take(point.execution(stop));
+        (void)take(point.budget.inspect(stop));
         return result;
     });
 }

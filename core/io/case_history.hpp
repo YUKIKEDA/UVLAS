@@ -9,6 +9,12 @@
 #include <memory>
 
 namespace uvlas::io {
+// Native rectangular fixed-age layout from a prepared flutter input.
+// No equilibrium solve or saved diagonal is required.
+[[nodiscard]] numeric::Result<std::vector<double>>
+history_diagonal(const StaticInput&, const numeric::ExecutionBudget&, ExactLimits,
+                 std::uint64_t bytes, const std::stop_token& = {}) noexcept;
+
 // Single operating point of the unperturbed free-transport Case.
 // The PG trial and endpoint contain borrowed views. Keep both their
 // owners and the reusable equilibrium at stable addresses.
@@ -127,6 +133,10 @@ public:
     execution(const std::stop_token& stop = {}) const noexcept {
         return clock_.inspect(stop);
     }
+    [[nodiscard]] const numeric::ExecutionBudget& execution_budget() const& noexcept {
+        return clock_;
+    }
+    const numeric::ExecutionBudget& execution_budget() const&& = delete;
     [[nodiscard]] coupled::transfer::Key endpoint_key() const noexcept {
         return endpoint_.key;
     }
