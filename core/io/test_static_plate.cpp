@@ -2281,7 +2281,7 @@ TEST_CASE("Read checked modes without solving the previous equilibrium",
     REQUIRE(*encoded == saved->chunks.front());
     REQUIRE(mode_disk::commit(root, 5, mode_ids(), std::span{&*encoded, 1}, mode_plan));
 }
-TEST_CASE("Flutter restored track reproduces parent groups and angles without a history",
+TEST_CASE("Flutter restored track replays parent groups and visits only the pending speed",
           "[CS-02][IO4-06][J1-D07][J1-D08][N4-07]") {
     namespace num = uvlas::numeric;
     const std::string label = "solve-flutter-scales-free-zero";
@@ -2295,15 +2295,23 @@ TEST_CASE("Flutter restored track reproduces parent groups and angles without a 
     std::vector<CheckpointChunk> chunks;
     std::vector<uvlas::coupled::transfer::Key> keys;
     auto stamp = [](const uvlas::coupled::transfer::Key& k) {
-        return num::EigenStamp{k.model, k.trial, k.generation, 1, 2, 3, 4, 5};
+        return num::EigenStamp{k.model, k.trial, k.generation, 1, 1, 1, 1, 1};
     };
+    auto schedule = FlutterQueue::make(*search, {16384, 100000, 100000});
+    REQUIRE(schedule);
     for (std::uint64_t speed : {6U, 7U}) {
+        auto scheduled = schedule->next();
+        REQUIRE(scheduled);
+        REQUIRE(*scheduled);
+        const auto trial = **scheduled;
+        REQUIRE(trial.speed == speed);
         auto input = flutter_point(label, 1, speed, progress);
         REQUIRE(input);
         auto cfg = run_limits();
         cfg.wake_intervals = 2;
         const auto controls = history_controls(cfg);
-        const uvlas::coupled::transfer::Key key{3, speed, 1, 5, 6};
+        const uvlas::coupled::transfer::Key key{1, trial.attempt,
+                                                input->plate().input().data().shell, 1, 1};
         auto point =
             parent ? CaseHistory::continue_flutter(std::move(*input), key, cfg, controls, *parent)
                    : CaseHistory::prepare_flutter(std::move(*input), key, cfg, controls);
@@ -2318,18 +2326,6 @@ TEST_CASE("Flutter restored track reproduces parent groups and angles without a 
         REQUIRE(diagonal);
         auto policy = read_flutter_arnoldi(h.input(), h.order(), admission);
         REQUIRE(policy);
-        FlutterTrial trial{search->source.digest,
-                           search->requirements.digest,
-                           search->step,
-                           1,
-                           speed,
-                           0,
-                           {},
-                           speed};
-        if (speed == 7) {
-            trial.parent = 6;
-            trial.from = 6;
-        }
         const ModeBinding binding{trial,     *policy,     stamp(keys.back()),
                                   *diagonal, keys.back(), h.endpoint().origin};
         auto roots = manufactured_modes(binding);
@@ -2347,7 +2343,13 @@ TEST_CASE("Flutter restored track reproduces parent groups and angles without a 
                                             trace.bytes);
         REQUIRE(chunk);
         chunks.push_back(std::move(*chunk));
+        REQUIRE(
+            schedule->submit(trial, trial.from ? FlutterReport::Corrected : FlutterReport::Seed));
     }
+    auto saved_parent = CaseHistory::save_anchor(*parent, trace, trace.bytes);
+    REQUIRE(saved_parent);
+    auto saved_queue = flutter_queue_chunk(*schedule, trace, trace.bytes);
+    REQUIRE(saved_queue);
     parent.reset();
     const num::ExecutionLimit allowed{120000000000ULL, 200};
     const num::ExecutionRecord past{allowed, {1, 13}};
@@ -2454,6 +2456,45 @@ TEST_CASE("Flutter restored track reproduces parent groups and angles without a 
         ++index;
     }
     REQUIRE(index == 2);
+    namespace app = uvlas::app;
+    const auto dir = std::filesystem::path(UVLAS_PLATE_INPUTS);
+    auto source = app::load_case(dir / (label + ".json"));
+    REQUIRE(source);
+    const auto si = dir / (label + ".si");
+    std::ranges::reverse(chunks);
+    auto reload = [&](std::span<const CheckpointChunk> records) {
+        return app::restore_sweep(*source, si, *saved_queue, records, std::span{&*saved_parent, 1},
+                                  *budget, trace.bytes);
+    };
+    REQUIRE_FALSE(reload(std::span{chunks}.first(1)));
+    auto recovered = reload(chunks);
+    if (!recovered)
+        FAIL(recovered.error().operation.data()
+             << " code " << static_cast<int>(recovered.error().code));
+    REQUIRE(recovered->trials.size() == 2);
+    REQUIRE(recovered->trials.front().speed == 6);
+    REQUIRE(recovered->trials.back().speed == 7);
+    REQUIRE(recovered->parents.size() == 1);
+    REQUIRE(recovered->parents.front());
+    REQUIRE(recovered->parents.front()->speed() == 7);
+    REQUIRE(recovered->track.points().back().angles == live.points().back().angles);
+    struct FinalPoint final : app::FlutterVisitor {
+        unsigned calls{};
+        num::Result<void> visit(const FlutterSearch&, const FlutterBranch&, const FlutterInterval&,
+                                const FlutterTrial& trial, CaseHistory::Owner history,
+                                const std::stop_token&) noexcept override {
+            if (++calls != 1 || trial.speed != 8 || trial.parent != 2 ||
+                !history->anchor()->tangent())
+                return std::unexpected(num::Failure(Code::InvalidInput, "test.final"));
+            return {};
+        }
+    } final_point;
+    app::FlutterRestart restart{*saved_queue, recovered->trials, recovered->parents, *budget,
+                                trace.bytes};
+    auto finish = app::visit_flutter(*source, si, final_point, {}, nullptr, &restart);
+    if (!finish)
+        FAIL(finish.error().operation.data() << " code " << static_cast<int>(finish.error().code));
+    REQUIRE(final_point.calls == 1);
     const auto spent = budget->inspect({});
     REQUIRE(spent);
     REQUIRE(spent->spent.iterations == past.spent.iterations);

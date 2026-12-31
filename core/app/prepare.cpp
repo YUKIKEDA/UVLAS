@@ -5,6 +5,7 @@
 #include "app/static_output.hpp"
 #include "io/external_detail.hpp"
 #include "io/flutter_extraction.hpp"
+#include "io/flutter_mode_chunk.hpp"
 #include "io/flutter_queue.hpp"
 #include "io/flutter_queue_chunk.hpp"
 #include "io/flutter_search.hpp"
@@ -345,7 +346,104 @@ integrate(const io::CheckedCase& checked, const std::filesystem::path* resume,
                           Publication{*samples.first, run->execution, nullptr, samples.later},
                           stop);
 }
+constexpr io::FlutterQueueLimits sweep_limits{16384, 100000, 100000};
+constexpr io::FlutterAdmission sweep_admission{{16384, 100000}, 1000000, 64ULL << 20, {}};
+numeric::EigenStamp sweep_stamp(coupled::transfer::Key key) noexcept {
+    return {key.model, key.trial, key.generation, 1, 1, 1, 1, 1};
+}
 } // namespace
+numeric::Result<RestoredSweep>
+restore_sweep(const io::CheckedCase& checked, const std::filesystem::path& si,
+              const io::CheckpointChunk& schedule, std::span<const io::CheckpointChunk> spectra,
+              std::span<const io::CheckpointChunk> parents, const numeric::ExecutionBudget& budget,
+              std::uint64_t bytes, const std::stop_token& stop) noexcept try {
+    using numeric::Code;
+    auto take = []<class T>(numeric::Result<T>&& result) -> T {
+        if (!result)
+            throw result.error();
+        return std::move(*result);
+    };
+    (void)take(budget.inspect(stop));
+    auto search = take(io::prepare_flutter_search(checked, si, files, stop));
+    if (spectra.size() > search.maximum_points || spectra.size() > trace.rows ||
+        parents.size() > search.covered_branches.size())
+        throw Code::ResourceExceeded;
+    struct Item {
+        io::SpectrumIndex index;
+        const io::CheckpointChunk* chunk;
+    };
+    std::vector<Item> ordered;
+    ordered.reserve(spectra.size());
+    for (const auto& chunk : spectra) {
+        (void)take(budget.inspect(stop));
+        auto index = take(io::inspect_regular_spectrum(chunk, search, trace, bytes, stop));
+        ordered.push_back({std::move(index), &chunk});
+    }
+    std::ranges::sort(ordered, {}, [](const Item& item) { return item.index.trial.attempt; });
+    RestoredSweep out{{trace, {trace.rows, trace.actions}}, {}, {}};
+    std::map<std::uint64_t, std::uint64_t> last;
+    for (auto& item : ordered) {
+        const auto& t = item.index.trial;
+        last[t.branch] = t.attempt;
+        out.trials.push_back(std::move(item.index.trial));
+    }
+    (void)take(
+        io::resume_flutter_queue(search, sweep_limits, out.trials, schedule, trace, bytes, stop));
+    if (last.size() != parents.size())
+        throw Code::CheckpointCorrupt;
+    std::map<std::string_view, const io::CheckpointChunk*> by_name;
+    for (const auto& chunk : parents)
+        if (!by_name.emplace(chunk.name, &chunk).second)
+            throw Code::CheckpointCorrupt;
+    out.parents.resize(search.covered_branches.size());
+    for (std::size_t i = 0; i < ordered.size(); ++i) {
+        const auto& t = out.trials[i];
+        auto input = take(io::prepare_flutter_point(checked, si, files, t.branch, t.speed, stop,
+                                                    io::FlutterProgress(budget)));
+        const auto& plate = input.plate().input();
+        const auto& data = plate.data();
+        if (!data.window || data.source.digest != t.source ||
+            data.requirements.digest != t.requirements)
+            throw Code::StaleGeneration;
+        const coupled::transfer::Key key{1, t.attempt, data.shell, 1, 1};
+        const auto flow = take(plate.conditions(key, t.step, data.window->intervals));
+        auto endpoint = key;
+        // material_model and CaseHistory each advance the trial once.
+        endpoint.trial += 2;
+        auto d = take(
+            io::history_diagonal(input, budget, sweep_admission.each, sweep_admission.bytes, stop));
+        auto policy = take(io::read_flutter_arnoldi(input, d.size(), sweep_admission, stop));
+        const io::ModeBinding binding{t, policy, sweep_stamp(endpoint), d, endpoint, flow.origin};
+        const auto n = take(io::regular_spectrum_order(input));
+        auto packet = take(io::restore_regular_spectrum(
+            *ordered[i].chunk, binding, ordered[i].index.count, n, trace, bytes, stop));
+        auto added = out.track.restore(search, input, binding, budget, std::move(packet.roots),
+                                       stop, std::move(packet.proof));
+        if (!added)
+            throw added.error();
+        if (last.at(t.branch) != t.attempt)
+            continue;
+        const auto it = by_name.find("flutter_anchor_v1_" + std::to_string(t.branch));
+        const auto pos = std::ranges::find(search.covered_branches, t.branch);
+        if (it == by_name.end() || pos == search.covered_branches.end())
+            throw Code::CheckpointCorrupt;
+        auto controls =
+            take(material_controls(&input.numerics(), search.step, data.window->intervals));
+        out.parents[static_cast<std::size_t>(pos - search.covered_branches.begin())] =
+            take(io::CaseHistory::restore_anchor(input, key, controls.cfg, *it->second, trace,
+                                                 bytes, stop));
+    }
+    (void)take(budget.inspect(stop));
+    return out;
+} catch (const numeric::Failure& failure) {
+    return std::unexpected(failure);
+} catch (numeric::Code code) {
+    return std::unexpected(numeric::Failure(code, "flutter.restore"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(numeric::Failure(numeric::Code::ResourceExceeded, "flutter.restore"));
+} catch (...) {
+    return std::unexpected(numeric::Failure(numeric::Code::CheckpointCorrupt, "flutter.restore"));
+}
 numeric::Result<void> visit_flutter(const io::CheckedCase& checked, const std::filesystem::path& si,
                                     FlutterVisitor& visitor, const std::stop_token& stop,
                                     FlutterStatus* status, const FlutterRestart* restart) noexcept
@@ -371,7 +469,7 @@ numeric::Result<void> visit_flutter(const io::CheckedCase& checked, const std::f
 
     if (status)
         status->requirements = search->requirements.digest;
-    constexpr io::FlutterQueueLimits caps{16384, 100000, 100000};
+    constexpr auto caps = sweep_limits;
     auto queue = restart
                      ? io::resume_flutter_queue(*search, caps, restart->spectra, restart->schedule,
                                                 trace, restart->chunk_bytes, stop)
@@ -526,10 +624,10 @@ numeric::Result<io::FlutterTrack> track_flutter(const io::CheckedCase& checked,
             const auto key = history->endpoint_key();
             // Local revisions for this fixed history layout, SI scaling,
             // two-word arithmetic, direct map and Arnoldi implementation.
-            const numeric::EigenStamp stamp{key.model, key.trial, key.generation, 1, 1, 1, 1, 1};
+            const auto stamp = sweep_stamp(key);
             const io::Rational gap(1, boost::multiprecision::cpp_int(1) << 80);
             const io::ExtractionWork work{stamp, trace, gap, gap, gap, 1e-12};
-            constexpr io::FlutterAdmission admission{{16384, 100000}, 1000000, 64ULL << 20, {}};
+            constexpr auto admission = sweep_admission;
             auto point = io::FlutterExtraction::prepare(std::move(history), admission, work, token);
             if (!point)
                 return std::unexpected(point.error());

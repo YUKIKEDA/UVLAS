@@ -24,6 +24,18 @@ struct FlutterRestart {
     const numeric::ExecutionBudget& budget;
     std::uint64_t chunk_bytes;
 };
+// Restore the physical part of a fingerprint- and budget-verified
+// checkpoint. Inputs may arrive in manifest order, not trial order.
+struct RestoredSweep {
+    io::FlutterTrack track;
+    std::vector<io::FlutterTrial> trials;
+    std::vector<io::CaseHistory::Parent> parents;
+};
+[[nodiscard]] numeric::Result<RestoredSweep>
+restore_sweep(const io::CheckedCase&, const std::filesystem::path& si,
+              const io::CheckpointChunk& schedule, std::span<const io::CheckpointChunk> spectra,
+              std::span<const io::CheckpointChunk> parents, const numeric::ExecutionBudget&,
+              std::uint64_t chunk_bytes, const std::stop_token& = {}) noexcept;
 // Only the equilibrium is transferred. The search, branch, interval and
 // queue trial are borrowed for the duration of the call.
 struct FlutterVisitor {
