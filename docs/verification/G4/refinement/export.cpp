@@ -1,12 +1,14 @@
 #include "app/build_info.hpp"
 #include "app/catalog.hpp"
 #include "app/flutter_archive.hpp"
+#include "io/flutter_loads.hpp"
 
 #include <nlohmann/json.hpp>
 
 #include <array>
 #include <cstdint>
 #include <iostream>
+#include <string_view>
 #include <vector>
 namespace fs = std::filesystem;
 using namespace uvlas;
@@ -17,10 +19,52 @@ T take(numeric::Result<T>&& x) {
         throw x.error();
     return std::move(*x);
 }
+J channel(const io::LoadChannel& value) {
+    const auto bounds = [](const io::LoadInterval& x) {
+        return J::array({x.lower.str(), x.upper.str()});
+    };
+    J result;
+    if (value.mac)
+        result["mac"] = bounds(*value.mac);
+    if (value.transfer) {
+        result["real"] = bounds(value.transfer->real);
+        result["imag"] = bounds(value.transfer->imag);
+    }
+    return result;
+}
+J speed_links(const io::TrackedSpectrum& parent, const io::TrackedSpectrum& child) {
+    if (parent.trial.attempt != child.trial.parent || parent.trial.speed != child.trial.from ||
+        parent.trial.branch != child.trial.branch || parent.trial.step != child.trial.step ||
+        parent.trial.source != child.trial.source ||
+        parent.trial.requirements != child.trial.requirements)
+        throw numeric::Failure(numeric::Code::StaleGeneration, "export.parent");
+    J groups = J::array();
+    for (std::size_t k = 0; k < child.from_parent.size(); ++k) {
+        const auto& members = child.from_parent.at(k);
+        J group;
+        group["parent"] = members.reference;
+        group["current"] = members.observed;
+        group["angle"] = std::array{"within", "exceeds", "unresolved", "deficient"}.at(
+            static_cast<std::size_t>(child.angles.at(k)));
+        for (auto i : members.reference)
+            for (auto j : members.observed) {
+                const auto loads = take(io::compare_endpoint_loads(
+                    parent, i, child, j, {100000, 100000, 1ULL << 28, 100000000, 32768}));
+                J pair;
+                pair["indices"] = {i, j};
+                pair["force"] = channel(loads.force);
+                pair["moment"] = channel(loads.moment);
+                group["pairs"].push_back(std::move(pair));
+            }
+        groups.push_back(std::move(group));
+    }
+    return groups;
+}
 int main(int argc, char** argv) try {
     if (argc != 3)
         return 2;
-    if (std::string_view(argv[2]) != "checkpoint-1")
+    const std::string_view name(argv[2]);
+    if (name != "checkpoint-1" && name != "checkpoint-2" && name != "checkpoint-3")
         return 2;
     const fs::path dir = argv[1], selected = dir / "history" / argv[2];
     const auto t = numeric::ExecutionBudget::Clock::now();
@@ -35,8 +79,12 @@ int main(int argc, char** argv) try {
     out["mac"] = search.mac_minimum.str();
     out["angle"] = search.angle_coefficient.str();
     out["generation"] = session.loaded->saved.number;
+    const io::TrackedSpectrum* previous = nullptr;
     for (const auto& point : session.restored->track.points()) {
         J record;
+        if (previous)
+            record["from_parent"] = speed_links(*previous, point);
+        previous = &point;
         record["speed"] = point.trial.speed.str();
         record["attempt"] = point.trial.attempt;
         record["parent"] = point.trial.parent;

@@ -241,6 +241,10 @@ def compute(coarse, fine):
         all(left[k] == right[k] for k in ("attempt", "parent", "speed", "branch")),
         "trial",
     )
+    return compare_fields(left, right, dec(Q(coarse["step"])), refinement=True)
+
+
+def compare_fields(left, right, step, *, refinement):
     c, f = left["roots"], right["roots"]
     origin = c[0]["origins"][0]
     af, bf = checked_fields(c, origin), checked_fields(f, origin)
@@ -263,7 +267,10 @@ def compute(coarse, fine):
                 a = ar * br + ai * bi
                 b = ar * bi - ai * br
                 overlap = a * x - b * y, a * y + b * x
-                turns, intervals, extra = rates(z(u), z(v), dec(Q(coarse["step"])), pi)
+                if refinement:
+                    turns, intervals, extra = rates(z(u), z(v), step, pi)
+                else:
+                    turns, intervals, extra = None, {}, {}
                 record = {
                     "indices": [i, j],
                     "turns": turns,
@@ -290,13 +297,14 @@ def compute(coarse, fine):
     return summary, pairs
 
 
-def verify(expected, result):
+def verify(expected, result, *, refinement=True):
     summary, pairs = expected
     require(summary["speed"] == result["speed"], "speed")
     require(len(result["groups"]) == 1, "group count")
     g = result["groups"][0]
+    first, second = ("coarse", "fine") if refinement else ("parent", "current")
     require(
-        g["coarse"] == g["fine"] == [0, 1] and g["angle"] == "within",
+        g[first] == g[second] == [0, 1] and g["angle"] == "within",
         "displacement group",
     )
     seen = set()
@@ -305,7 +313,8 @@ def verify(expected, result):
         require(index in pairs and index not in seen, "pair index")
         seen.add(index)
         turns, intervals, channels = pairs[index]
-        require(row["turns"] == turns, "turns")
+        if refinement:
+            require(row["turns"] == turns, "turns")
         for name, value in intervals.items():
             low, high = map(Q, row[name])
             require(low <= Q(value) <= high, (index, name))

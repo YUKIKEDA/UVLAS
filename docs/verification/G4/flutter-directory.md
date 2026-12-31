@@ -184,5 +184,5 @@ python3 sweep_replay.py "$cli" "$python" --through 2
 ~~~
 
 第2世代を使ってCLIから再開する場合は、別の出力先に同じCaseとSI条件を置く。
-第3世代が保存された後で `python3 sweep_replay.py "$cli" "$after_two" --resume-after 2` を使う。
+両実行で第3世代と停止記録がそろった後で `python3 sweep_replay.py "$cli" "$after_two" --resume-after 2` を使う。
 再開先で親世代を再出力していないことも検査する。

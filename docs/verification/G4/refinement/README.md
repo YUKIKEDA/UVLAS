@@ -63,3 +63,22 @@ python3 -B "$scripts/test_refinement.py" .
 | bounded-pairs-1.json | `35e8e0865ac57115223cf1d6a1b024edac2cdcd637adc37cd243b23b69ea0b1e` |
 
 マニフェストは時間予算、取り出したJSONは実行環境を含むため、別の実行に同じハッシュを要求しない。
+
+## 6 m/sから7 m/sへ進んだときの比較
+
+`512bd295` のライブラリで `export.cpp` をビルドし、[第2世代](../flutter-directory.md)を復元した。
+試行番号と親の風速、枝、刻み、CaseとSI条件の識別子を照合してから、復元した群内の全組で
+風速間の力とモーメントを比較した。CLIの連続実行とPythonでの再開から得たJSONは全バイトが一致した。
+[独立検査](check_speeds.py)では、共役対の成分と親子関係を確認し、荷重のMACと複素伝達の全48端点を照合した。
+
+6→7 m/sで最大主角は約0.00070136 rad。候補0どうしと1どうしは変位MACが約0.99999961、
+力とモーメントのMACは約0.99966124と0.99966067だった。交差する2組も変位MACが約0.99998794で、下限0を全4組が満たすため、
+対応は一意に決まらない。主値の周波数の絶対値は0.35837159 Hzから0.35831128 Hz、
+成長率は−0.09034709毎秒から−0.09293034毎秒へ変化した。これらは粗い側の刻み0.25秒だけの値である。
+
+~~~sh
+./export "$cli" checkpoint-2 >cli-2.json
+./export "$python" checkpoint-2 >python-2.json
+cmp cli-2.json python-2.json
+python3 -B "$scripts/check_speeds.py" cli-2.json
+~~~
