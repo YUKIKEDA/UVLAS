@@ -47,6 +47,7 @@ class Prepare(unittest.TestCase):
         else:
             self.assertEqual(answer.stdout, b"")
             self.assertTrue(answer.stderr)
+        return answer
 
     def python(self, case, requirements, code):
         result = uvlas.prepare(case, si_requirements=requirements)
@@ -99,18 +100,30 @@ class Prepare(unittest.TestCase):
                 self.assertEqual(self.si.read_bytes(), (inputs / f"{label}.si").read_bytes())
 
     def test_flutter_closed_window_prepares_endpoints_without_solving(self):
-        for label, code in (
-            ("wide-search", 0),
-            ("archive-free-zero", 0),
-            ("visit-global-free-zero", 5),
-            ("visit-local-free-zero", 5),
-            ("short", 5),
-            ("half", 2),
+        for label, code, operation in (
+            ("wide-search", 0, None),
+            ("archive-free-zero", 0, None),
+            ("visit-global-free-zero", 5, "flutter.maximum_points"),
+            ("visit-local-free-zero", 5, "flutter.branch_points"),
+            ("short", 5, "plate.input"),
+            ("half", 2, "flutter.fractional_window"),
         ):
             with self.subTest(label=label):
                 self.install("solve-flutter-" + label)
-                self.verify(code)
-                self.assertEqual(set(self.model.parent.iterdir()), {self.model, self.si})
+                if operation is None:
+                    self.verify(0)
+                else:
+                    answer = self.command(self.model, "--si-requirements", self.si, code=code)
+                    self.assertEqual(answer.stderr.decode().strip(), f"prepare: {operation}")
+                    if binding:
+                        error = uvlas.prepare(self.model, si_requirements=self.si).failure
+                        kinds = uvlas.FailureCode
+                        self.assertEqual(
+                            error.code, kinds.Unsupported if code == 2 else kinds.ResourceExceeded
+                        )
+                        self.assertEqual(error.operation, operation)
+                self.assertEqual(set(self.root.iterdir()), {self.model.parent, self.si})
+                self.assertEqual(set(self.model.parent.iterdir()), {self.model})
 
     def test_flutter_search_has_no_execution_claim(self):
         template = (inputs.parent / "schema-inputs" / "coupled_flutter.json").read_bytes()
