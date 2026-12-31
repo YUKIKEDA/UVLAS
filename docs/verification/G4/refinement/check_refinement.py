@@ -228,7 +228,7 @@ def checked_fields(roots, origin):
 
 def compute(coarse, fine):
     require(coarse["environment"] == fine["environment"], "environment")
-    require(coarse["step"] == "1/4" and fine["step"] == "1/8", "steps")
+    require((coarse["step"], fine["step"]) in (("1/4", "1/8"), ("1/8", "1/16")), "steps")
     require(
         all(
             s["mac"] == "0" and s["angle"] == "1" and len(s["points"]) == s["generation"]

@@ -62,10 +62,12 @@ int main(int argc, char** argv) try {
     if (argc != 3)
         return 2;
     const auto a = J::parse(std::ifstream(argv[1])), b = J::parse(std::ifstream(argv[2]));
-    if (a.at("environment") != b.at("environment") || a.at("step") != "1/4" ||
-        b.at("step") != "1/8" || a.at("mac") != "0" || b.at("mac") != "0" || a.at("angle") != "1" ||
-        b.at("angle") != "1")
+    const bool first = a.at("step") == "1/4" && b.at("step") == "1/8";
+    const bool next = a.at("step") == "1/8" && b.at("step") == "1/16";
+    if (a.at("environment") != b.at("environment") || (!first && !next) || a.at("mac") != "0" ||
+        b.at("mac") != "0" || a.at("angle") != "1" || b.at("angle") != "1")
         return 3;
+    const Q step(1, first ? 4 : 8);
     auto& l = a.at("points").back();
     auto& r = b.at("points").back();
     for (const auto key : {"branch", "attempt", "parent", "speed"})
@@ -121,12 +123,12 @@ int main(int argc, char** argv) try {
                 };
                 one["force"] = channel(loads.force);
                 one["moment"] = channel(loads.moment);
-                auto growth = half_step_growth(c.at(i).z, f.at(j).z, Q(1, 4));
+                auto growth = half_step_growth(c.at(i).z, f.at(j).z, step);
                 if (growth)
                     one["growth_difference"] = J::array({growth->lower.str(), growth->upper.str()});
                 else if (growth.error().code != Code::EigenCoverageUnresolved)
                     throw growth.error();
-                auto phase = compare_half_step(c.at(i).z, f.at(j).z, Q(1, 4));
+                auto phase = compare_half_step(c.at(i).z, f.at(j).z, step);
                 if (phase) {
                     one["turns"] = phase->coarse_turns;
                     auto bounds = [](const RateInterval& x) {

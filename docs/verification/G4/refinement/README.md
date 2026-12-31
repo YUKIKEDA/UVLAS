@@ -103,3 +103,13 @@ python3 -B "$scripts/check_speeds.py" cli-3.json
 python3 -B "$scripts/check_terminal.py" cli-3.json "$cli/results/status.json"
 python3 -B "$scripts/test_terminal.py" cli-3.json "$cli/results/status.json"
 ~~~
+
+## 4行から8行への比較条件
+
+[比較処理](compare.cpp)と[独立計算](check_refinement.py)は刻み0.25秒と0.125秒、または0.125秒と0.0625秒をこの順で受け取る。
+対象Caseの保持時間は0.5秒である。刻みを飛ばした組、同じ刻み、逆順、対象外の刻みを拒否する。
+最初の粗密の組で比較結果は変更前とバイト単位で一致し、[76例の改変](test_refinement.py)を全て拒否した。
+
+刻みと周波数・成長率の関係を調べる試験では6 m/sの取り出し結果の乗数を固定し、刻みの欄だけを両方とも半分にした。
+荷重と位相の回転数は不変で、4組の周波数、角周波数差、成長率差の計16区間は両端とも正確に2倍となった。
+この試験に8行の解析結果は使っていない。

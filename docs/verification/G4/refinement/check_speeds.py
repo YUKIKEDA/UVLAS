@@ -23,7 +23,7 @@ def inspect(data):
     points = data["points"]
     require(2 <= len(points) <= 3 and data["generation"] == len(points), "generation")
     require(data["mac"] == "0" and data["angle"] == "1", "policy")
-    require(data["step"] in ("1/4", "1/8"), "step")
+    require(data["step"] in ("1/4", "1/8", "1/16"), "step")
     records = []
     with localcontext() as ctx:
         ctx.prec = 200

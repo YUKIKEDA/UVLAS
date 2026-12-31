@@ -30,7 +30,7 @@ def check(data, status):
             )
             if i == 2:
                 require(status["accepted_trial"] == trial, "accepted")
-            require(s["step_s"] == data["step"] and data["step"] in ("1/4", "1/8"), "step")
+            require(s["step_s"] == data["step"] and data["step"] in ("1/4", "1/8", "1/16"), "step")
             h = dec(Fraction(data["step"]))
             groups = [
                 {k: g[k] for k in ("parent", "current", "angle")} for g in p.get("from_parent", [])

@@ -38,6 +38,8 @@ def main(path):
         else:
             raise AssertionError("mutation escaped")
 
+    for left, right in (("1/4", "1/16"), ("1/8", "1/8"), ("1/8", "1/4"), ("1/16", "1/32")):
+        reject(lambda left=left, right=right: compute({**c, "step": left}, {**f, "step": right}))
     for index in range(4):
         for key in (
             "coarse_hz",
