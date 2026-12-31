@@ -11,7 +11,12 @@ namespace {
 using namespace structure::shell::history_detail;
 namespace j1 = coupled::j1;
 using U = std::uint64_t;
-std::string anchor_name(U branch) {
+std::string anchor_name(CaseHistory::AnchorSlot slot, U branch, U generation) {
+    if (slot == CaseHistory::AnchorSlot::Trial) {
+        require(generation != 0, Code::InvalidInput);
+        return "flutter_point_v1_" + std::to_string(generation);
+    }
+    require(slot == CaseHistory::AnchorSlot::Branch, Code::InvalidInput);
     return "flutter_anchor_v1_" + std::to_string(branch);
 }
 constexpr U version = 1;
@@ -199,13 +204,13 @@ Seed decode(Reader& in, const StaticInput& input, coupled::transfer::Key key,
     return seed;
 }
 } // namespace
-numeric::Result<CheckpointChunk> CaseHistory::save_anchor(const Anchor& anchor,
-                                                          structure::PgTraceLimits cap,
-                                                          U chunk_bytes,
-                                                          const std::stop_token& stop) noexcept {
+numeric::Result<CheckpointChunk>
+CaseHistory::save_anchor(const Anchor& anchor, structure::PgTraceLimits cap, U chunk_bytes,
+                         const std::stop_token& stop, AnchorSlot slot) noexcept {
     return guarded([&] {
         Work work{cap, stop};
-        const auto name = anchor_name(anchor.branch_);
+        const auto name = anchor_name(slot, anchor.branch_,
+                                      anchor.equilibrium().branch.conditions.key.generation);
         work.reserve<char>(name.size() + 1);
         work.reserve<std::int64_t>(1);
         const U budget = std::min(chunk_bytes, cap.bytes - work.bytes);
@@ -230,7 +235,7 @@ numeric::Result<CaseHistory::Parent>
 CaseHistory::restore_anchor(const StaticInput& input, coupled::transfer::Key key,
                             const StaticRunLimits& limits, const CheckpointChunk& chunk,
                             structure::PgTraceLimits cap, U chunk_bytes,
-                            const std::stop_token& stop) noexcept {
+                            const std::stop_token& stop, AnchorSlot slot) noexcept {
     return guarded([&]() -> Parent {
         Work work{cap, stop};
         const auto& data = input.plate().input().data();
@@ -246,8 +251,9 @@ CaseHistory::restore_anchor(const StaticInput& input, coupled::transfer::Key key
         (void)take(clock.inspect(stop));
         require(chunk.bytes.size() <= chunk_bytes, limit);
         work.reserve<unsigned char>(chunk.bytes.size());
-        require(chunk.name == anchor_name(data.branch) && chunk.dtype == ChunkType::U64 &&
-                chunk.shape.size() == 1 && chunk.bytes.size() % 8 == 0 &&
+        require(chunk.name == anchor_name(slot, data.branch, key.generation) &&
+                chunk.dtype == ChunkType::U64 && chunk.shape.size() == 1 &&
+                chunk.bytes.size() % 8 == 0 &&
                 chunk.shape[0] == static_cast<std::int64_t>(chunk.bytes.size() / 8));
         require(chunk.sha256 == checksum(chunk.bytes, work));
         const auto options = take(apply_static_policy(input.numerics(), limits.solver));
