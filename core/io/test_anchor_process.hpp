@@ -3,6 +3,7 @@
 #include "io/case_history.hpp"
 #include "io/checkpoint_directory.hpp"
 #include "io/execution_chunk.hpp"
+#include "io/flutter_fingerprints.hpp"
 #include "io/flutter_queue_chunk.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -30,9 +31,6 @@ inline void run(const CheckedCase& source, const std::filesystem::path& si,
         capacity};
     constexpr disk::DirectoryLimits plan{manifest, 32, 32, 1ULL << 26, 1ULL << 26};
     constexpr FlutterQueueLimits limits{16384, 100, 100};
-    Fingerprints ids{};
-    for (std::size_t i = 0; i < ids.size(); ++i)
-        ids[i].fill(static_cast<unsigned char>(1 + i));
     auto search = prepare_flutter_search(source, si, files);
     REQUIRE(search);
     auto queue = FlutterQueue::make(*search, limits);
@@ -47,6 +45,10 @@ inline void run(const CheckedCase& source, const std::filesystem::path& si,
     };
     const auto first = point(resumed ? 7 : 6, initial);
     REQUIRE(first);
+    const auto computed = flutter_fingerprints(*first, cfg, controls, arc, trace,
+                                               {10000, 1ULL << 24, 10000000, arc.each});
+    REQUIRE(computed);
+    const auto& ids = *computed;
     const auto policy = first->numerics().execution;
     REQUIRE(policy.iterations == 1000);
     REQUIRE(policy.nanoseconds == 3600000000000ULL);
