@@ -1,0 +1,46 @@
+{
+  "spar": {
+    "value": 6.056849652985459e-10,
+    "derivative": 1.0179275702866266e-12
+  },
+  "gravity_spar": {
+    "value": 4.561942287348471e-16,
+    "derivative": 2.2183812106973113e-12
+  },
+  "gravity_skin": {
+    "value": 1.5974745141034995e-16,
+    "derivative": 1.327096560890188e-13
+  },
+  "gravity_web": {
+    "value": 1.2900993390049678e-16,
+    "derivative": 9.464343087996554e-14
+  },
+  "gravity_ribs": {
+    "value": 9.672829212968979e-17,
+    "derivative": 5.779810156693701e-14
+  },
+  "main": {
+    "value": 3.339814161247662e-11,
+    "derivative": 2.0304749934794532e-13,
+    "relative_residual": 54108.896523021554,
+    "reverse_pressure": 1.7713023562433159e-06,
+    "residual_work_J": 0.0015996428346782832,
+    "omit_spar": 0.3980863903585066,
+    "freeze_gravity": 1.0108824150124384e-05,
+    "freeze_gravity_tangent": 3.38110962206407e-06
+  },
+  "tail": {
+    "value": 1.2712428288449258e-15,
+    "derivative": 2.9121846612664883e-16,
+    "relative_residual": 5354740.700288188,
+    "reverse_pressure": 2.1172395621281856e-07,
+    "residual_work_J": 146.33523177563234
+  },
+  "total": {
+    "value": 3.3397984459601545e-11,
+    "derivative": 2.0304690990957076e-13,
+    "relative_residual": 54109.15110426456,
+    "reverse_pressure": 1.771294140573006e-06,
+    "residual_work_J": 146.33683141846745
+  }
+}
