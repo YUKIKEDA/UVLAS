@@ -141,7 +141,13 @@ TEST_CASE("PG changes at a single station only affect its normal equation", "[J1
     reject(Code::GeometryInvalid);
     data.points[0].value = {0, 0, 0};
     s.position.value[0] = 10;
+    REQUIRE(propagate(x, cap));
+    // At x=7.47 the projection onto x=3 is 4.47 away, within
+    // 10g of sqrt(20). Distances to the vertices exceed sqrt(20).
+    s.position.value[0] = Q(747, 100);
+    s.position.gap = Q(3, 10000);
     reject(Code::PrecisionUnresolved);
+    s.position.gap = 0;
     s.position.value[0] = Q(1, 2);
     s.span.value[1] = Q(1, 2) - low;
     reject(Code::PrecisionUnresolved);
@@ -199,8 +205,11 @@ TEST_CASE("Four age rows certify proximity per triangle without a diameter short
     // Last face starts at 13/4. A target at -1/2 is outside the cutoff.
     s.position.value[0] = Q(-1, 2);
     const auto far = propagate(in, cap);
-    REQUIRE_FALSE(far);
-    REQUIRE(far.error().code == Code::PrecisionUnresolved);
+    REQUIRE(far);
+    REQUIRE(propagate(in, {cap.panels, cap.input_bits, far->actions}));
+    const auto exhausted = propagate(in, {cap.panels, cap.input_bits, far->actions - 1});
+    REQUIRE_FALSE(exhausted);
+    REQUIRE(exhausted.error().code == Code::ResourceExceeded);
     s.position.value[0] = Q(1, 2);
     points[0].gap = Q(1, 20);
     REQUIRE_FALSE(propagate(in, cap));
@@ -245,13 +254,25 @@ TEST_CASE("Complete wake rows share the static contour bound without changing th
         for (const auto& gap : stat->material_speed)
             REQUIRE(gap > 0);
         x.stationary = false;
-        const auto dynamic = propagate(x, cap);
         if (rows == 8) {
+            // The leading-edge midpoint is exactly 5/2 from the
+            // vertical edge at x=5/2. Both endpoints are separated.
+            data.points[0].value[0] = Q(-1, 100);
+            data.points[1].value[0] = Q(1, 100);
+            const auto dynamic = propagate(x, cap);
             REQUIRE_FALSE(dynamic);
             REQUIRE(dynamic.error().code == Code::PrecisionUnresolved);
             REQUIRE(std::string(dynamic.error().operation.data()) == "mapping.far");
+            data.points[0].value[0] = Q(1, 100);
+            REQUIRE(propagate(x, cap));
+            station.position.value = {Q(9, 8), Q(1, 4), Q(5, 2)};
+            REQUIRE_FALSE(propagate(x, cap));
+            station.position.value[2] += Q(1, 1000);
+            REQUIRE(propagate(x, cap));
+            station.position.value[2] -= Q(2, 1000);
+            REQUIRE(propagate(x, cap));
         } else
-            REQUIRE(dynamic);
+            REQUIRE(propagate(x, cap));
         x.stationary = true;
         x.points = x.points.first(data.points.size() - 1);
         const auto partial = propagate(x, cap);

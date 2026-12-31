@@ -80,6 +80,30 @@ Envelope mapped(const Field& f) {
     Q d = up(f.gap), m = up(f.direction_gap);
     return {magnitude(f.value) + d, up(f.direction) + m, d, m};
 }
+Q dot(const Vector& x, const Vector& y) {
+    return x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+}
+// Closest point on a nondegenerate closed triangle. An interior plane
+// projection minimizes distance; otherwise the minimum lies on its edges.
+Q distance_squared(const Vector& target, const Vector& a, const Vector& b, const Vector& c,
+                   Work& work) {
+    work.charge();
+    const auto u = minus(b, a), v = minus(c, a), r = minus(target, a);
+    const Q aa = dot(u, u), bb = dot(v, v), ab = dot(u, v), s = dot(u, r), t = dot(v, r);
+    const Q den = aa * bb - ab * ab, h = s * bb - t * ab, k = t * aa - s * ab;
+    if (h >= 0 && k >= 0 && h + k <= den)
+        return dot(r, r) - (h * s + k * t) / den;
+    auto edge = [&](const Vector& start, const Vector& end) -> Q {
+        work.charge();
+        const auto d = minus(target, start), z = minus(end, start);
+        const Q projection = dot(d, z), length = dot(z, z);
+        // The next directed edge includes this edge's end vertex.
+        if (projection <= 0 || projection >= length)
+            return dot(d, d);
+        return dot(d, d) - projection * projection / length;
+    };
+    return std::min({edge(a, b), edge(b, c), edge(c, a)});
+}
 void geometry(const Input& in, Work& work) {
     const auto p = in.stations.size(), n = in.surface_velocity.size(), count = in.points.size();
     constexpr auto max = std::numeric_limits<std::size_t>::max();
@@ -134,6 +158,17 @@ void geometry(const Input& in, Work& work) {
             diameter = std::max(diameter, magnitude(minus(location(i), location(j))));
         }
     diameter += 2 * gap;
+    for (std::size_t j = 0; j < in.edges.size(); ++j) {
+        const auto [a, b] = in.edges[j];
+        for (const auto& [c, d] : in.edges.first(j)) {
+            work.charge();
+            if ((a == c && b == d) || (a == d && b == c))
+                throw Code::InvalidInput;
+        }
+        work.charge();
+        if (a >= n || b >= n || a == b)
+            throw Code::InvalidInput;
+    }
     std::size_t bound{};
     for (std::size_t j = 0; j < in.facets.size(); ++j) {
         const auto& face = in.facets[j];
@@ -157,43 +192,37 @@ void geometry(const Input& in, Work& work) {
         // Static equilibrium and its derivative use ConstantWakeColumn:
         // only the contour kernel is evaluated, at every distance.
         if (!in.stationary && !face.bound && diameter >= 4 * length) {
-            // Certify the near branch against the actual Euclidean longest
-            // edge, separately at each target. Distance to a convex face is
-            // convex, so this also covers every load-edge midpoint.
-            auto square = [](const Vector& x) -> Q {
-                return x[0] * x[0] + x[1] * x[1] + x[2] * x[2];
-            };
-            const Q limit = 16 * std::max({square(u), square(v), square(minus(u, v))});
-            for (std::size_t i = 0; i < count + p; ++i) {
-                bool near = false;
+            const auto w = minus(u, v);
+            const Q limit = 16 * std::max({dot(u, u), dot(v, v), dot(w, w)});
+            const Q margin2 = 100 * gap * gap;
+            auto certify = [&](const Vector& target) {
                 for (auto id : face.ids) {
                     work.charge();
-                    const auto d = minus(location(i), location(id));
-                    // Distance may grow by 2g and four times the longest
-                    // edge may shrink by 8g. Bound (|d| + 10g)^2 above.
-                    if (square(d) + 20 * gap * magnitude(d) + 100 * gap * gap < limit) {
-                        near = true;
-                        break;
-                    }
+                    const auto d = minus(target, location(id));
+                    if (dot(d, d) + 20 * gap * magnitude(d) + margin2 < limit)
+                        return;
                 }
-                if (!near)
+                // Distance can change by 2g, four times the longest edge
+                // by 8g. Compare |sqrt(q) - sqrt(limit)| > 10g exactly.
+                const Q q = distance_squared(target, location(a), location(b), location(c), work);
+                const Q delta = abs(q - limit) - margin2;
+                if (delta <= 0 || delta * delta <= 4 * margin2 * std::min(q, limit))
                     throw Failure(Code::PrecisionUnresolved, "mapping.far");
-            }
+            };
+            for (std::size_t i = p + 1; i < (in.trailing_only ? n : count + p); ++i)
+                certify(location(i));
+            // Far endpoints do not certify a far midpoint.
+            if (!in.trailing_only)
+                for (const auto& [left, right] : in.edges) {
+                    Vector midpoint{};
+                    for (std::size_t k = 0; k < 3; ++k)
+                        midpoint[k] = (location(left)[k] + location(right)[k]) / 2;
+                    certify(midpoint);
+                }
         }
     }
     if (bound != 2 * p)
         throw Code::InvalidInput;
-    for (std::size_t j = 0; j < in.edges.size(); ++j) {
-        const auto [a, b] = in.edges[j];
-        for (const auto& [c, d] : in.edges.first(j)) {
-            work.charge();
-            if ((a == c && b == d) || (a == d && b == c))
-                throw Code::InvalidInput;
-        }
-        work.charge();
-        if (a >= n || b >= n || a == b)
-            throw Code::InvalidInput;
-    }
 }
 Radii evaluate(const Input& in, Work& work) {
     work.charge();
