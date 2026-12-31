@@ -1908,6 +1908,132 @@ FlutterExtraction::Owner native_point(const std::string& label,
         FAIL(result.error().operation.data() << " code " << static_cast<int>(result.error().code));
     return std::move(*result);
 }
+// Timing only. Every equilibrium up to the target is visited by the native
+// continuation. Skipped spectral checks do not constitute accepted spectra.
+TEST_CASE("Time one loaded target after continuous equilibrium correction",
+          "[.wide-target][CS-02][J1-D07][N4-07]") {
+    namespace app = uvlas::app;
+    namespace num = uvlas::numeric;
+    using Clock = std::chrono::steady_clock;
+    struct Target final : app::FlutterVisitor {
+        Clock::time_point start = Clock::now(), last = start;
+        unsigned target{}, next{6};
+        std::size_t checked{}, passed{};
+        bool complete{};
+        void lap(const char* phase, std::uint64_t used = 0) {
+            const auto now = Clock::now();
+            std::cout << std::setprecision(17) << "phase=" << phase
+                      << " seconds=" << std::chrono::duration<double>(now - last).count()
+                      << " elapsed=" << std::chrono::duration<double>(now - start).count()
+                      << " forward=" << used << std::endl;
+            last = now;
+        }
+        num::Result<void> visit(const FlutterSearch&, const FlutterBranch& branch,
+                                const FlutterInterval&, const FlutterTrial& trial,
+                                CaseHistory::Owner h, const std::stop_token& stop) noexcept override
+            try {
+            if (trial.speed != next || trial.attempt != next - 5 || trial.parent != next - 6 ||
+                (next > 6 && (!trial.from || *trial.from != next - 1)))
+                return std::unexpected(
+                    num::Failure(Code::StaleGeneration, "diagnostic.continuation"));
+            auto spent = h->execution(stop);
+            if (!spent)
+                return std::unexpected(spent.error());
+            std::cout << "speed=" << trial.speed << " attempt=" << trial.attempt
+                      << " parent=" << trial.parent << " iterations=" << spent->spent.iterations
+                      << " spent_ns=" << spent->spent.nanoseconds
+                      << " limit_ns=" << spent->limit.nanoseconds << " target=" << target
+                      << std::endl;
+            lap("equilibrium");
+            if (next++ != target) {
+                std::cout << "skip=spectrum diagnostic_only=true" << std::endl;
+                return {};
+            }
+            const auto k = h->endpoint_key();
+            const Rational gap(1, boost::multiprecision::cpp_int(1) << 80);
+            const ExtractionWork work{
+                {k.model, k.trial, k.generation, 1, 1, 1, 1, 1}, trace, gap, gap, gap, 1e-12};
+            auto owner = FlutterExtraction::prepare(std::move(h), admission, work, stop);
+            if (!owner)
+                return std::unexpected(owner.error());
+            auto& point = **owner;
+            lap("prepare");
+            const auto batch = point.extract(stop);
+            lap("extract", point.forward().used);
+            if (!batch)
+                return std::unexpected(batch.error().cause);
+            std::cout << "ncv=" << batch->effective_ncv << " tolerance=" << batch->tolerance
+                      << " candidates=" << batch->candidates.size()
+                      << " iterations=" << batch->diagnostics.backend_iterations.value_or(0)
+                      << " actions=" << batch->diagnostics.actions << std::endl;
+            const auto& policy_limits = point.policy().limits;
+            if (batch->diagnostics.bytes > policy_limits.bytes)
+                return std::unexpected(num::Failure(Code::ResourceExceeded, "flutter.rank"));
+            auto proof = point.history().verify_regularity(
+                run_limits().solver,
+                {policy_limits.order, policy_limits.bytes - batch->diagnostics.bytes, 100000000,
+                 trace.integer_bits},
+                stop);
+            lap("regularity", point.forward().used);
+            if (!proof)
+                return std::unexpected(proof.error());
+            std::cout << "regular=" << (proof->rank.kind == num::BranchKind::Regular)
+                      << " order=" << proof->rank.state.lower
+                      << " comparison_actions=" << proof->comparison_actions
+                      << " comparison_bytes=" << proof->comparison_bytes << std::endl;
+            for (std::size_t i = 0; i < batch->candidates.size(); ++i) {
+                std::optional<num::ResidualCheck> diagnostic;
+                std::cout << "start_candidate=" << i << " value=" << batch->candidates[i].value
+                          << std::endl;
+                const auto pair = point.check_right(*batch, i, branch.id, stop, &diagnostic);
+                lap("physical", point.forward().used);
+                std::cout << "candidate=" << i << " accepted=" << pair.has_value();
+                if (!pair)
+                    std::cout << " error=" << pair.error().operation.data()
+                              << " code=" << static_cast<int>(pair.error().code);
+                if (diagnostic) {
+                    const auto& r = *diagnostic;
+                    std::cout << " row=" << r.row << " center=" << r.center
+                              << " radius=" << r.radius << " envelope=" << r.envelope
+                              << " budget=" << r.budget;
+                }
+                std::cout << std::endl;
+                if (!diagnostic ||
+                    (pair.has_value() != (diagnostic->envelope <= diagnostic->budget)) ||
+                    (!pair && pair.error().code != Code::PrecisionUnresolved))
+                    return std::unexpected(
+                        num::Failure(Code::PrecisionUnresolved, "diagnostic.inconsistent"));
+                ++checked;
+                if (pair)
+                    ++passed;
+            }
+            complete = true;
+            std::cout << "checked=" << checked << " passed=" << passed << " diagnostic_only=true"
+                      << std::endl;
+            return std::unexpected(num::Failure(Code::Cancelled, "diagnostic.target"));
+        } catch (...) {
+            return std::unexpected(num::Failure(Code::InvalidInput, "diagnostic.exception"));
+        }
+    } run;
+    SECTION("7") {
+        run.target = 7;
+    }
+    SECTION("8") {
+        run.target = 8;
+    }
+    if (!run.target)
+        return;
+    const auto dir = std::filesystem::current_path();
+    const auto input = app::load_case(dir / "solve-flutter-wide-search.json");
+    REQUIRE(input);
+    const auto result = app::visit_flutter(*input, dir / "solve-flutter-wide-search.si", run);
+    run.lap("finish");
+    REQUIRE_FALSE(result);
+    if (!run.complete)
+        FAIL(result.error().operation.data() << " code " << static_cast<int>(result.error().code));
+    REQUIRE(result.error().code == Code::Cancelled);
+    REQUIRE(run.checked > 0);
+}
 TEST_CASE("Native six metre per second physical residual audit",
           "[.ritz-audit][CS-02][J1-D07][N4-07]") {
     std::string label;
