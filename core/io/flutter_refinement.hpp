@@ -1,6 +1,6 @@
 #pragma once
 #include "io/flutter_fingerprints.hpp"
-#include "io/flutter_track.hpp"
+#include "io/flutter_loads.hpp"
 
 namespace uvlas::io {
 // Borrow the accepted point from FlutterTrack::points() and the corresponding
@@ -38,6 +38,16 @@ struct RelativePhase {
 struct StepComparison {
     RefinementMatch displacement;
     std::vector<RelativePhase> pairs;
+    struct Source {
+        FlutterTrial trial;
+        numeric::EigenStamp stamp;
+    };
+    Source coarse_source, fine_source;
+    // Reuse the accepted point records only while evaluating this one
+    // alternative. No load matrix or borrowed storage survives this call.
+    [[nodiscard]] numeric::Result<LoadComparison>
+    loads(const TrackedSpectrum& coarse, const TrackedSpectrum& fine, std::size_t pair_index,
+          structure::PgTraceLimits, const std::stop_token& = {}) const noexcept;
 };
 [[nodiscard]] numeric::Result<StepComparison>
 compare_steps(RefinementPoint coarse, RefinementPoint fine, structure::PgTraceLimits,
