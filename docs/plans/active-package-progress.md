@@ -27,7 +27,7 @@
 
 残りは「CI未合格」「実装・検証中」「未着手」の合計。GitHubの `ci` は手動で無効になっている。CI未合格には未実行・実行待ち・実行中・時間切れも含む。Linuxの局所試験は継続する。先行行がCI未合格でも、依存する機能の局所試験が通れば後続を着手できる。各行は独立参照、負対照、対象CIと証拠へのリンクが揃ってから完了にする。試験条件と許容差は[採用仕様](../engineering/uvlas-review-profile.md)と[受入精度](../requirements/acceptance-criteria.md)に従う。半日で最初の判定が出ない行は、その時点で入力・観測・不足情報を記録し、次の判定単位へ分ける。調査行は成果が出た日に後続を具体化する。親子は二重計上せず、件数の増減と理由をこのページに残す。
 
-**次の判定**　G4は刻み0.25秒と0.125秒で同じモードを追えるかを調べる。保持時間0.5秒を固定し、[6 m/sの静的な正則性](https://github.com/YUKIKEDA/UVLAS/blob/7bb18f0e341242f684c0b5bac4efc72f03a25cb7/docs/verification/G4/history-rank.md)は平衡と履歴の準備を含め、4行（0.125秒刻み）で304秒、8行（0.0625秒刻み）で706秒かけて確認した。各条件で1回測定した。8行の[全履歴1,028成分のうち1方向](https://github.com/YUKIKEDA/UVLAS/blob/807f6ba1ff7f51dd6c7102d4484d62022ed3fe3f/docs/verification/G4/mapping-radii.md)で元の方程式506行を確認した。次は固有対の抽出と物理残差の検査を行う。G5は全機98,937自由度の指定変位に対する内力差を縦材の積分区間ごとに調べ、平衡を解く前に計算費用を見積もる。
+**次の判定**　G4は刻み0.25秒と0.125秒で同じモードを追えるかを調べる。保持時間0.5秒を固定し、[6 m/sの静的な正則性](https://github.com/YUKIKEDA/UVLAS/blob/7bb18f0e341242f684c0b5bac4efc72f03a25cb7/docs/verification/G4/history-rank.md)は平衡と履歴の準備を含め、4行（0.125秒刻み）で304秒、8行（0.0625秒刻み）で706秒かけて確認した。各条件で1回測定した。8行の[全履歴1,028成分のうち1方向](https://github.com/YUKIKEDA/UVLAS/blob/807f6ba1ff7f51dd6c7102d4484d62022ed3fe3f/docs/verification/G4/mapping-radii.md)で元の方程式506行を確認した。次は固有対の抽出と物理残差の検査を行う。G5は全機98,937自由度の指定変位で、後桁ウェブでは境界と内部の交差項、リブでは内部同士の積に差が残った。リブとウェブが接する部分で、深さ方向の境界の順序が変わる位置を調べる。
 
 **見通しを更新する条件**　現時点で製品完了日の根拠は不足している。1.11の両入口の比較試験は112.61秒。5.2の構造準備、5.3の全履歴での再計測、6.2aの再試験時間が揃ったら、残りの実装日数と計算待ちを別々に見積もる。各行は半日以内に最初の結果を記録し、予定を超えたら未解決点と次に判定できる作業へ分ける。完了率を残り日数へ比例換算しない。
 
@@ -185,7 +185,7 @@ G2では梁の独立検証を終えた。G4では既知の全根と照合し、[
 | 5.2d | 5.2b、5.2c | 作業中 | [実下面を起点とする切断](https://github.com/YUKIKEDA/UVLAS/pull/896)で前後の桁を連続させリブを切り欠く。[外板92枚のCaseと偏心前桁](https://github.com/YUKIKEDA/UVLAS/pull/904)で合計1.087608045300396 kg。重心・慣性を含む22成分が独立積分とSI絶対差10⁻¹⁶未満で一致。[前桁16区間](https://github.com/YUKIKEDA/UVLAS/pull/908)の質量行列と接続候補144点を照合。[単一の構造Case](https://github.com/YUKIKEDA/UVLAS/pull/910)で外板92枚・736層を読み取り、総質量・重心・慣性テンソルが分割入力と厳密に一致。[前桁16要素と溶接15か所](https://github.com/YUKIKEDA/UVLAS/pull/914)を同じCaseから読み取った。[前桁の接着面](https://github.com/YUKIKEDA/UVLAS/pull/916)で偏心と反力を照合。[材料の照合](https://github.com/YUKIKEDA/UVLAS/pull/919)でウェブとリブ4部材の質量が独立積分と一致。曲線境界の入力が残る |
 | 5.2f | 5.2b、5.2c | 作業中 | [前桁接着の補正案](#前桁接着の補正案)は実寸75 mmで4項目とも5%以内。主翼全体で境界の468本を先に選ぶ変換と、前桁自体を加えた指定運動の照合に合格。接合部を含む平衡・過渡の検査まで製品採否は保留 |
 | 5.2e | 5.2d、5.2f、2.4 | 作業中 | [リブ12面と翼根の両端面](https://github.com/YUKIKEDA/UVLAS/pull/975)で位置、運動と反力の対応を検査。全厚の接合面で独立な拘束を組み、組立後の剛体運動、仮想仕事と反力を照合する |
-| 5.2 | 1.6、2.4、5.2b、5.2e | 待ち | [16×5の試作](https://github.com/YUKIKEDA/UVLAS/pull/1021)は全機98,937自由度、質量1.087608 kg。面内8点での質量と接線の試作は求積不足のため認定に使わない。尾翼の3方向は16点と18点で合格。[主翼80区画の局所24列](https://github.com/YUKIKEDA/UVLAS/blob/344772f342993772f3adca7edd29cdd8342966d9/docs/verification/G5/aircraft-five-jets-rd/README.md)と[前桁の96列](https://github.com/YUKIKEDA/UVLAS/blob/344772f342993772f3adca7edd29cdd8342966d9/docs/verification/G5/aircraft-five-jet-spar-rd/README.md)を照合。[後桁前面で4領域を分割](https://github.com/YUKIKEDA/UVLAS/blob/344772f342993772f3adca7edd29cdd8342966d9/docs/verification/G5/aircraft-five-jet-bond-rd/README.md)し、[ウェブとリブを含む主翼84,051成分](https://github.com/YUKIKEDA/UVLAS/blob/344772f342993772f3adca7edd29cdd8342966d9/docs/verification/G5/aircraft-five-jet-web-rd/README.md)で指定変位1組の内力差は相対1.23×10⁻¹⁶。縦材は同じ求積点で比較。[尾翼を加えた全機の指定変位1組](https://github.com/YUKIKEDA/UVLAS/blob/a5c80c6035672f4e19e568eb20849d406cdd2c83/docs/verification/G5/aircraft-five-jet-tail-rd/README.md)では求積点数を変えたときの内力の相対差は2.50%、ひずみエネルギーの相対差は0.232%だった。[外板のセル境界で積分領域を分割](https://github.com/YUKIKEDA/UVLAS/blob/bc5f5a64858081eae97ec6f20c8f339152cafd66/docs/verification/G5/aircraft-five-jet-partition-rd/README.md)すると全機の内力の相対差は2.95%に拡大し、リブ単独では6.60%だった。[分割後の5項目の経過時間の合計](https://github.com/YUKIKEDA/UVLAS/blob/bc5f5a64858081eae97ec6f20c8f339152cafd66/docs/verification/G5/aircraft-five-jet-partition-rd/cost.md)の約74%をウェブとリブが占めた。両者の共有境界で積分を分け、深さ方向の反復計算を減らす。全機の分割選定、平衡の数値分解と実測が残る |
+| 5.2 | 1.6、2.4、5.2b、5.2e | 待ち | [16×5の試作](https://github.com/YUKIKEDA/UVLAS/pull/1021)は全機98,937自由度。指定変位1組での内力差は相対2.27×10⁻⁷。基準10⁻¹²に未達。[積分の比較](#全機の指定変位での比較)を経て分割を選定し、平衡の数値分解と時間・メモリを測る |
 | 5.3a | 3.3a、5.1 | 作業中 | [5,000面の定常空力](https://github.com/YUKIKEDA/UVLAS/pull/875)は157.40秒、最大常駐量423,824 KiB。後流2区間で非貫通点を再計測し、53.24秒のうち遠方の後流567面が43.44秒。[遠方求積の再利用](https://github.com/YUKIKEDA/UVLAS/pull/923)で1点の最短照会は58.143秒から47.169秒、出力7,163,570バイトは一致。別計測で準備込みは115.683秒から115.938秒となり総時間の短縮は未確認 |
 | 5.3b | 3.3a、5.1 | 作業中 | [3軸の評価を共用](https://github.com/YUKIKEDA/UVLAS/pull/881)し、単軸3回の出力と7,163,570バイトすべてが一致。単発測定で246.23秒から80.11秒、最大常駐量は52,568 KiBから70,996 KiB。別CPUで一部同時に実行したため時間は参考値。CI未合格 |
 | 5.3 | 3.3、5.3a、5.3b | 待ち | A5-05で認定した保持時間の全後流で、全点の速度更新、線形化、反復と再試行を測定し、時間とメモリの支配項を判定 |
@@ -235,6 +235,18 @@ G2では梁の独立検証を終えた。G4では既知の全根と照合し、[
 | 三部材の接続と全体の釣り合い | 未認定 | [固定後の外板64区画](https://github.com/YUKIKEDA/UVLAS/pull/992)で処理順を変えて変換を検査。[前桁16要素を加えた試作](https://github.com/YUKIKEDA/UVLAS/pull/996)は合計0.917380 kg。指定運動で質量、仕事と接線が基準内。外板の再計算で1,392領域中19領域にビット差が残る。[ウェブ・リブを含む主翼](https://github.com/YUKIKEDA/UVLAS/pull/1007)で指定運動の質量、仕事と接線を照合。平衡解と過渡解を確認してから採否を決める |
 
 局所作用の成分数を実務モデルの自由度とみなさない。
+
+### 全機の指定変位での比較
+
+5.2の分割候補は主翼16×5、全機質量1.087608 kg。面内8点での質量と接線は求積不足のため認定に使わない。
+尾翼の3方向は16点と18点で合格。[主翼80区画の局所24列](https://github.com/YUKIKEDA/UVLAS/blob/344772f342993772f3adca7edd29cdd8342966d9/docs/verification/G5/aircraft-five-jets-rd/README.md)と[前桁の96列](https://github.com/YUKIKEDA/UVLAS/blob/344772f342993772f3adca7edd29cdd8342966d9/docs/verification/G5/aircraft-five-jet-spar-rd/README.md)を照合し、[後桁前面で4領域を分割](https://github.com/YUKIKEDA/UVLAS/blob/344772f342993772f3adca7edd29cdd8342966d9/docs/verification/G5/aircraft-five-jet-bond-rd/README.md)した。
+[ウェブとリブを含む主翼84,051成分](https://github.com/YUKIKEDA/UVLAS/blob/344772f342993772f3adca7edd29cdd8342966d9/docs/verification/G5/aircraft-five-jet-web-rd/README.md)での内力の相対差は1.23×10⁻¹⁶だったが、縦材には同じ求積点を使った。
+
+| 全機で求積点数を変えた試験 | 内力の相対差 | ひずみエネルギーの相対差 | 判定と費用 |
+|---|---:|---:|---|
+| [尾翼を加えた全機の指定変位1組](https://github.com/YUKIKEDA/UVLAS/blob/a5c80c6035672f4e19e568eb20849d406cdd2c83/docs/verification/G5/aircraft-five-jet-tail-rd/README.md) | 2.50% | 0.232% | 基準は両方とも10⁻¹² |
+| [外板のセル境界で積分領域を分割](https://github.com/YUKIKEDA/UVLAS/blob/bc5f5a64858081eae97ec6f20c8f339152cafd66/docs/verification/G5/aircraft-five-jet-partition-rd/README.md) | 2.95% | 0.291% | リブ単独の内力差は6.60%。[分割後の5項目の経過時間の合計](https://github.com/YUKIKEDA/UVLAS/blob/bc5f5a64858081eae97ec6f20c8f339152cafd66/docs/verification/G5/aircraft-five-jet-partition-rd/cost.md)の約74%をウェブとリブが占めた |
+| [縦材44区画の積分を分離し、区分を見直した](https://github.com/YUKIKEDA/UVLAS/blob/2e16a093f03b5fd4c88f7105f20a4fd2694f10e6/docs/verification/G5/aircraft-five-jet-moment-rd/README.md) | 2.27×10⁻⁷ | 4.75×10⁻⁹ | 両方とも未達。縦材の各過程の経過時間の合計は前回1,899秒（勾配の照合を含む）、今回599秒。全機の平衡計算は未測定 |
 
 ## G6　配布と受入
 
