@@ -1,4 +1,5 @@
 #include "aero/scatter.hpp"
+#include "aero/scatter_replay.hpp"
 
 #include <boost/math/constants/constants.hpp>
 #include <boost/math/quadrature/gauss.hpp>
@@ -6,8 +7,10 @@
 #include <boost/multiprecision/cpp_dec_float.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <bit>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace {
 using namespace uvlas::aero;
@@ -211,6 +214,87 @@ TEST_CASE("W-P1 shared induction agrees with an independently differentiated sur
             }
     }
 }
+TEST_CASE("Fixed vertex terms retain local P1 results and replay each new direction",
+          "[AE-03][UI-D04][UI-D05][J1-D05]") {
+    Patch patch;
+    auto input = patch.input();
+    input.source = SourceVertex{{2}};
+    const auto cost = plan_scatter_induction(input);
+    REQUIRE(cost);
+    const auto reserved = plan_p1(0, 3, 2);
+    REQUIRE(reserved);
+    VertexTerms table;
+    table.prepare(*reserved, 3, 1);
+    auto record = [&] { return VertexTerms::Cursor(table).scatter(input, accuracy, {}); };
+    auto replay = [&](ScatterAccuracy a = accuracy, std::stop_token stop = {}) {
+        return VertexTerms::Cursor(std::as_const(table)).scatter(input, a, stop);
+    };
+    const auto first = record();
+    REQUIRE(first);
+    REQUIRE(first->usage.steps > 0);
+    patch.strengths[0].direction = z(2, -3);
+    patch.motions[4].direction = xyz(1, -1, .125);
+    auto same = [](const P1Enclosure& a, const P1Enclosure& b) {
+        auto bits = [](double x) { return std::bit_cast<std::uint64_t>(x); };
+        REQUIRE(bits(a.center.hi) == bits(b.center.hi));
+        REQUIRE(bits(a.center.lo) == bits(b.center.lo));
+        REQUIRE(bits(a.radius) == bits(b.radius));
+        REQUIRE(a.exponent == b.exponent);
+    };
+    auto compare = [&](ScatterAccuracy a) {
+        const auto fresh = scatter_p1(input, a);
+        REQUIRE(fresh);
+        const auto actual = replay(a);
+        REQUIRE(actual);
+        REQUIRE(actual->usage.reservation == fresh->usage.reservation);
+        for (std::size_t k = 0; k < 3; ++k) {
+            same(actual->velocity[k].real, fresh->velocity[k].real);
+            same(actual->velocity[k].imag, fresh->velocity[k].imag);
+            same(actual->jvp[k].real, fresh->jvp[k].real);
+            same(actual->jvp[k].imag, fresh->jvp[k].imag);
+        }
+        transpose(input, *actual);
+        return actual->usage.steps;
+    };
+    REQUIRE(compare(accuracy) == 0);
+    const auto reused = replay();
+    REQUIRE(reused);
+    REQUIRE(number(first->jvp[2]) != number(reused->jvp[2]));
+    auto limits = accuracy;
+    limits.local.budget = P1Limits{*cost, Admission::Estimate};
+    REQUIRE(compare(limits) == 0);
+    --limits.local.budget->capacity.result_bytes;
+    auto denied = replay(limits);
+    REQUIRE_FALSE(denied);
+    REQUIRE(denied.error().code == Code::ResourceExceeded);
+    std::stop_source stop;
+    stop.request_stop();
+    REQUIRE_FALSE(replay(accuracy, stop.get_token()));
+    auto changed = accuracy;
+    changed.local.basis_width *= 2;
+    REQUIRE(compare(changed) > 0);
+    input.radius.lo = 0x1p-64;
+    REQUIRE(compare(accuracy) > 0);
+    input.radius.lo = 0;
+    input.source = SourceVertex{{3}};
+    REQUIRE(compare(accuracy) > 0);
+    input.source = SourceVertex{{2}};
+    std::get<Triple>(patch.faces[1].columns)[0] = separate;
+    const auto partial = compare(accuracy);
+    REQUIRE(partial > 0);
+    const auto complete = scatter_p1(input, accuracy);
+    REQUIRE(complete);
+    REQUIRE(partial < complete->usage.steps);
+    // A separate owner may contain identical coordinates.
+    const Patch replacement;
+    input.snapshot = replacement.owner;
+    REQUIRE(compare(accuracy) == complete->usage.steps);
+    // An incomplete table must not be retained on the smaller allowance.
+    table.prepare(*cost, 3, 1);
+    REQUIRE(record());
+    REQUIRE(compare(accuracy) > 0);
+}
+
 TEST_CASE("Mixed analytic and Gauss neighbors retain the explicit boundary line",
           "[AE-03][UI-D05][UI-D06]") {
     Patch patch;

@@ -3,8 +3,10 @@
 #include "aero/p1_interval.hpp"
 #include "aero/p1_meter.hpp"
 #include "aero/query.hpp"
+#include "aero/scatter_replay.hpp"
 
 #include <cmath>
+#include <limits>
 #include <map>
 #include <new>
 #include <stdexcept>
@@ -322,6 +324,45 @@ numeric::Result<P1Cost> plan_scatter_induction(const ScatterInput& input,
 }
 numeric::Result<ScatterResult> scatter_p1(const ScatterInput& input, ScatterAccuracy accuracy,
                                           std::stop_token stop) noexcept {
+    return VertexTerms::Cursor{}.scatter(input, accuracy, stop);
+}
+void VertexTerms::prepare(P1Cost cost, std::size_t facets, std::size_t vertices) noexcept {
+    rows_.reset();
+    size_ = used_ = 0;
+    if (!facets || !vertices || cost.result_bytes <= sizeof(P1Result))
+        return;
+    const auto capacity =
+        std::min<std::uint64_t>({cost.result_bytes - sizeof(P1Result), cost.workspace_bytes,
+                                 std::numeric_limits<std::size_t>::max()});
+    if (vertices > capacity / sizeof(Entry) / facets)
+        return;
+    try {
+        rows_ = std::make_unique<Entry[]>(vertices * facets);
+        size_ = vertices * facets;
+    } catch (const std::bad_alloc&) {
+        // Retention is optional; use the original sequential kernel.
+    }
+}
+const P1Result* VertexTerms::Cursor::find(const P1Query& q, const P1Accuracy& a,
+                                          std::array<bool, 3> mask, bool constant) {
+    if (!read_ || index_ >= read_->used_)
+        return nullptr;
+    const auto& row = read_->rows_[index_++];
+    const auto& r = row.result;
+    const auto& src = r.source;
+    const auto& old = r.request;
+    if (row.constant != constant || row.mask != mask || src.snapshot != q.snapshot ||
+        src.id != q.id || src.target != q.target ||
+        std::get<SourceVertex>(src.source).id != std::get<SourceVertex>(q.source).id ||
+        src.radius.hi != q.radius.hi || src.radius.lo != q.radius.lo ||
+        old.precision != a.precision || old.basis_width != a.basis_width ||
+        old.derivative_width != a.derivative_width)
+        return nullptr;
+    return &r;
+}
+numeric::Result<ScatterResult> VertexTerms::Cursor::scatter(const ScatterInput& input,
+                                                            ScatterAccuracy accuracy,
+                                                            std::stop_token stop) noexcept {
     try {
         check(stop);
         const auto reservation = plan_scatter_induction(input, stop);
@@ -362,21 +403,38 @@ numeric::Result<ScatterResult> scatter_p1(const ScatterInput& input, ScatterAccu
             for (std::size_t j = 0; j < 3; ++j)
                 mask[j] = mask[j] || piece.midpoint[j] ||
                           (piece.constant && piece.edge_columns[j].empty());
-            auto local =
-                evaluate_terms(query(input, id), accuracy.local, mask, piece.constant, stop,
-                               nullptr, (piece.constant && qualified) ? &*qualified : nullptr);
+            const auto q = query(input, id);
+            const bool vertex = std::holds_alternative<SourceVertex>(q.source) && !input.station &&
+                                !input.load_midpoint;
+            auto apply = [&](const P1Result& local) {
+                for (std::size_t j = 0; j < 3; ++j) {
+                    if (piece.constant) {
+                        for (auto c : piece.edge_columns[j])
+                            accumulate(state, facets[i], c, j, local);
+                    } else
+                        accumulate(state, facets[i], piece.trace[j], j, local);
+                }
+                result.facets.push_back(
+                    {id, local.branch, piece.exclude, piece.midpoint, local.difference});
+            };
+            if (vertex) {
+                if (const auto* saved = find(q, accuracy.local, mask, piece.constant)) {
+                    apply(*saved);
+                    continue;
+                }
+            }
+            auto local = evaluate_terms(q, accuracy.local, mask, piece.constant, stop, nullptr,
+                                        (piece.constant && qualified) ? &*qualified : nullptr);
             if (!local)
                 return std::unexpected(local.error());
             combine(result.usage, local->usage);
-            for (std::size_t j = 0; j < 3; ++j) {
-                if (piece.constant) {
-                    for (auto c : piece.edge_columns[j])
-                        accumulate(state, facets[i], c, j, *local);
-                } else
-                    accumulate(state, facets[i], piece.trace[j], j, *local);
+            apply(*local);
+            if (vertex && write_ && write_->used_ < write_->size_) {
+                auto& target = write_->rows_[write_->used_++];
+                target.result = std::move(*local);
+                target.mask = mask;
+                target.constant = piece.constant;
             }
-            result.facets.push_back(
-                {id, local->branch, piece.exclude, piece.midpoint, local->difference});
         }
         connect_query(state, map, true);
         project(result, state, accuracy, input.free_direction.has_value());

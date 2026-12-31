@@ -2,6 +2,7 @@
 
 #include "aero/p1_meter.hpp"
 #include "aero/p1_motion.hpp"
+#include "aero/scatter_replay.hpp"
 #include "aero/unsteady_factor.hpp"
 
 #include <algorithm>
@@ -83,6 +84,7 @@ struct Action {
     const UnsteadySolution& linearization;
     P1Usage& usage;
     Block parent, now;
+    VertexTerms::Cursor terms;
     const V wind, dwind, origin, dorigin;
     const Interval h, rho, drho;
     Coefficients old, prior;
@@ -254,7 +256,7 @@ struct Action {
         ScatterInput query{w.geometry(),  {0},           source, w.model().radius, w.traces(),
                            block.columns, block.motions, dx,     d.radius,         {},
                            edge,          station};
-        auto result = scatter_p1(query, limits.growth.scatter, stop);
+        auto result = terms.scatter(query, limits.growth.scatter, stop);
         if (!result)
             throw result.error();
         p1::combine(usage, result->usage);
@@ -543,6 +545,7 @@ struct FixedTangentPoint::State {
     std::vector<MaterialPosition> positions;
     UnsteadySolution value;
     endpoint::Factor factor;
+    VertexTerms vertices;
     bool matches(const UnsteadyInput& x, const UnsteadyLimits& cap, const GeometryKey& key,
                  std::stop_token stop) const {
         const auto& w = *value.parent;
@@ -623,6 +626,22 @@ linearize_unsteady(const UnsteadyInput& input, const UnsteadyDirection& d, Unste
     action.history();
     action.geometry();
     action.equations(cached ? cached->factor : lu, implicit, residual_scale);
+    if (pending && input.parent->model().transport == Transport::Free) {
+        const auto& wake = *result.value.candidate;
+        const auto facets = wake.geometry()->topology().facets().size();
+        if (facets == input.parent->geometry()->topology().facets().size()) {
+            auto n = p1::checked_add(wake.rows().size(), wake.front().size());
+            for (const auto& row : wake.rows()) {
+                p1::check(stop);
+                if (row.stencil == Stencil::Birth || row.stencil == Stencil::Trapezoid)
+                    n = p1::checked_add(n, 1);
+            }
+            pending->vertices.prepare(result.value.usage.reservation, facets, n);
+            action.terms = VertexTerms::Cursor(pending->vertices);
+        }
+    } else if (cached) {
+        action.terms = VertexTerms::Cursor(cached->vertices);
+    }
     action.transport();
     action.loads();
     action.transfer();

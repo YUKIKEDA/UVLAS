@@ -414,7 +414,13 @@ TEST_CASE("An implicit fixed window reuses only its own checked circulation fact
     REQUIRE(next->value.candidate == value.candidate);
     REQUIRE(next->value.mapping == x.mapping);
     REQUIRE(next->value.usage.reservation == fresh->value.usage.reservation);
-    REQUIRE(next->value.usage.steps > 0);
+    // A fixed free window reuses exactly the vertex kernels. Every
+    // station evaluation and every physical edge still calls P1.
+    const auto& used = next->value.usage;
+    const auto facets = next->value.candidate->geometry()->topology().facets().size();
+    const auto other_queries = 2 * next->rows.size() + next->edges.size();
+    REQUIRE(used.steps > 0);
+    REQUIRE(used.contour_calls + used.analytic_calls + used.gauss_calls == facets * other_queries);
     REQUIRE(next->value.usage.steps < fresh->value.usage.steps);
     REQUIRE(Samples(*next).data == Samples(*fresh).data);
     REQUIRE(Samples(next->value, 0).data == Samples(fresh->value, 0).data);
@@ -498,7 +504,13 @@ TEST_CASE("Explicit fixed-window columns share only a matching primal reservatio
     REQUIRE(next->value.candidate == first->value.candidate);
     REQUIRE(next->value.usage.reservation == fresh->value.usage.reservation);
     REQUIRE(next->value.usage.steps < fresh->value.usage.steps);
-    REQUIRE(next->value.usage.steps > 0);
+    // A fixed free window reuses exactly the vertex kernels. Every
+    // station evaluation and every physical edge still calls P1.
+    const auto& used = next->value.usage;
+    const auto facets = next->value.candidate->geometry()->topology().facets().size();
+    const auto other_queries = 1 * next->rows.size() + next->edges.size();
+    REQUIRE(used.steps > 0);
+    REQUIRE(used.contour_calls + used.analytic_calls + used.gauss_calls == facets * other_queries);
     REQUIRE(Samples(*next).data != Samples(*first).data);
     REQUIRE(Samples(*next).data == Samples(*fresh).data);
     REQUIRE(Samples(next->value, 0).data == Samples(fresh->value, 0).data);
