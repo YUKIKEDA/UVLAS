@@ -3,6 +3,7 @@
 #include "structure/pg_plate_detail.hpp"
 #include "structure/pg_stiffness.hpp"
 
+#include <array>
 #include <utility>
 
 namespace uvlas::structure::shell {
@@ -327,8 +328,43 @@ Internal evaluate_internal(const DynamicPlate& p, PgChartInput position, PgChart
     };
     for (auto j : layout.free_columns)
         project(j, free_common);
-    for (const auto& pivot : layout.pivots)
-        project(pivot.column, common);
+    // Pivot triples may come from constraints with nearly disjoint
+    // denominator factors. Seed the first subtotal with the first LCM
+    // extension. Put triples with more new than shared factors in the
+    // other subtotal. Both denominators divide the checked common LCM.
+    std::array<PlateInteger, 2> groups{free_common, free_common};
+    PlateInteger second{};
+    const auto count = layout.pivots.size();
+    bool split = common != free_common && count > 1 && count <= work.cap.integer_bits &&
+                 std::in_range<unsigned>(count);
+    if (split) {
+        for (unsigned i = 0; i < count; ++i) {
+            work.charge(0);
+            PlateInteger den = 1;
+            for (const auto& q : out.direction[layout.pivots[i].column]) {
+                const auto d = denominator(q);
+                const PlateInteger factor = d / boost::multiprecision::gcd(den, d);
+                den *= factor;
+            }
+            const PlateInteger shared = boost::multiprecision::gcd(groups[0], den);
+            const PlateInteger extra = den / shared;
+            if (groups[0] != free_common && extra > shared) {
+                const PlateInteger factor = den / boost::multiprecision::gcd(groups[1], den);
+                groups[1] *= factor;
+                boost::multiprecision::bit_set(second, i);
+            } else
+                groups[0] *= extra;
+        }
+        split = second != 0;
+    }
+    const auto group = [&](std::size_t i) {
+        return split && boost::multiprecision::bit_test(second, static_cast<unsigned>(i));
+    };
+    for (std::size_t j = 0; j < count; ++j)
+        project(layout.pivots[j].column, split ? groups[group(j)] : common);
+    if (split)
+        for (auto& den : groups)
+            den = common / den;
     const PlateInteger extend = common / free_common;
     const Q scale = matrix.scale / common;
     for (std::size_t i = 0; i < scaled.size(); ++i) {
@@ -337,20 +373,27 @@ Internal evaluate_internal(const DynamicPlate& p, PgChartInput position, PgChart
             out.force.at(i / 3)[i % 3] = matrix.force.at(i) * matrix.scale;
         PlateInteger sum = 0;
         if (magnitude != 0) {
-            const auto add_column = [&](std::size_t column) {
+            const auto add_column = [&](PlateInteger& subtotal, std::size_t column) {
                 for (std::size_t j = 3 * column; j < 3 * column + 3; ++j) {
                     const auto hi = std::max(i, j), lo = std::min(i, j);
-                    sum += matrix.tangent.at(hi * (hi + 1) / 2 + lo) * scaled[j];
+                    subtotal += matrix.tangent.at(hi * (hi + 1) / 2 + lo) * scaled[j];
                 }
             };
             for (auto j : layout.free_columns)
-                add_column(j);
+                add_column(sum, j);
             // Bring the completed free subtotal to the original scale
             // once per row. Keep the complete pivot action and reactions.
             if (extend != 1)
                 sum *= extend;
-            for (const auto& pivot : layout.pivots)
-                add_column(pivot.column);
+            if (split) {
+                std::array<PlateInteger, 2> subtotals{};
+                for (std::size_t j = 0; j < count; ++j)
+                    add_column(subtotals[group(j)], layout.pivots[j].column);
+                for (std::size_t j = 0; j < groups.size(); ++j)
+                    sum += subtotals[j] * groups[j];
+            } else
+                for (const auto& pivot : layout.pivots)
+                    add_column(sum, pivot.column);
         }
         out.variation.at(i / 3)[i % 3] = sum * scale;
         work.check(out.variation.at(i / 3)[i % 3]);
