@@ -14,6 +14,7 @@
 #include "io/flutter_arnoldi.hpp"
 #include "io/flutter_directory.hpp"
 #include "io/flutter_extraction.hpp"
+#include "io/flutter_loads.hpp"
 #include "io/flutter_mode.hpp"
 #include "io/flutter_mode_chunk.hpp"
 #include "io/flutter_queue_chunk.hpp"
@@ -1798,6 +1799,11 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
     REQUIRE(last.angles == std::vector<num::AngleDecision>{num::AngleDecision::Within});
     REQUIRE(last.roots.front().rates.at_static_boundary);
     REQUIRE(last.roots.front().endpoint_loads.real.mapping[1] == 1.);
+    const auto loads = compare_endpoint_loads(track.points().front(), 0, last, 1, trace);
+    REQUIRE(loads);
+    REQUIRE_FALSE(loads->force.mac);
+    REQUIRE_FALSE(loads->moment.mac);
+    REQUIRE_FALSE(compare_endpoint_loads(track.points().front(), 0, last, 2, trace));
     REQUIRE(last.roots.front().endpoint_loads.imag.solve[4] == 2.);
     REQUIRE(last.roots.front().pair.vector.back().imag.hi == 1.);
     constexpr FlutterQueueLimits qlim{65536, 4, 2};
