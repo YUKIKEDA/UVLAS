@@ -28,6 +28,24 @@ struct BandVariation {
     ReleaseEpoch epoch;
     numeric::WordPair mu;
 };
+// One physical direction at the stored epoch, with fixed wind and core radius.
+struct NormalDirection {
+    std::span<const Motion> bound;
+    std::span<const MaterialPosition> material;
+    std::span<const BandVariation> released; // exclude the attached row, dmu = T dGamma
+    std::span<const CirculationVariation> circulation;
+    std::span<const Station> stations;
+};
+struct NormalTangent {
+    std::vector<WingRowVariation> rows; // input station order, local widths only
+    P1Usage usage;
+};
+// Evaluate the original normal-velocity equations without solving for dGamma.
+// The caller propagates PG mapping uncertainty separately.
+[[nodiscard]] numeric::Result<NormalTangent> normal_tangent(const WakeGrowth::Owner&, Position wind,
+                                                            std::span<const Station>,
+                                                            const NormalDirection&, UnsteadyLimits,
+                                                            std::stop_token = {}) noexcept;
 struct FixedHistory {};
 struct HistoryVariation {
     std::span<const Motion> bound;
