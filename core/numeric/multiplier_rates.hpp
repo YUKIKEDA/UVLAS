@@ -23,6 +23,16 @@ struct MultiplierRates {
 [[nodiscard]] Result<MultiplierRates>
 multiplier_rates(Multiplier, const boost::multiprecision::cpp_rational& step,
                  const std::stop_token& = {}) noexcept;
+// Relative to the fine principal branch only. Neither mode correspondence
+// nor the absence of still higher aliases follows from two multipliers.
+struct StepPhase {
+    int coarse_turns;
+    RateInterval angular_difference; // fine minus lifted coarse, rad/s
+    RateInterval coarse_hz, fine_hz; // unsigned cycle frequencies on these branches
+};
+[[nodiscard]] Result<StepPhase> compare_half_step(Multiplier coarse, Multiplier fine,
+                                                  const boost::multiprecision::cpp_rational& step,
+                                                  const std::stop_token& = {}) noexcept;
 // Only the restored physical multiplier may be used with the Case step.
 struct CheckedRates {
     PairCheck pair;
