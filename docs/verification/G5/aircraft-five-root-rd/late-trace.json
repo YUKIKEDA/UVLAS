@@ -1,0 +1,14 @@
+[
+  {
+    "pass": true,
+    "dimensionless": 1.855286757557195e-15,
+    "without_auxiliary": 0.00279006168275226,
+    "reduced_columns": 1169
+  },
+  {
+    "pass": true,
+    "dimensionless": 2.0595504468534642e-15,
+    "without_auxiliary": 0.00467975293982126,
+    "reduced_columns": 1169
+  }
+]
