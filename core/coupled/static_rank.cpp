@@ -39,7 +39,7 @@ struct Point {
     const MappingLimits map;
     const std::stop_token& stop;
     const PlateGrid plan;
-    const std::size_t p, v, m, n;
+    const std::size_t p, v, wake, m, n;
     const Q& speed;
     const Q& projection;
     const ComparisonLimits& cap;
@@ -106,7 +106,7 @@ struct Point {
                     real(points[i].current) == measured.points[i].value);
             motion.push_back({b.point, b.location, {}});
         }
-        for (std::size_t i = 0; i < v; ++i) {
+        for (std::size_t i = 0; i < wake; ++i) {
             const auto& w = eq.wake[i];
             require(w.id.value == v + i && points[v + i].id == w.id &&
                     real(points[v + i].current) == real(w.current));
@@ -211,12 +211,14 @@ struct Point {
             const auto [y, r] = grid::read(response.rows[i].residual);
             rows[m + i] = {y, r + width.normal_speed.at(i)};
         }
-        for (std::size_t i = 0; i < v; ++i) {
+        for (std::size_t i = 0; i < wake; ++i) {
             Q gap = width.material_speed.at(i);
             if (i <= p)
                 gap = (gap + width.trailing_speed.at(i)) / 2 +
                       measured.points[p + 1 + i].direction_gap / a.step;
-            else
+            else if (i < v)
+                // Only age 2 still sees the trailing edge in its BDF2 stencil.
+                // All three positions from age 3 on are material coordinates.
                 gap += measured.points[i].direction_gap / (2 * a.step);
             for (unsigned k = 0; k < 3; ++k)
                 rows[m + p + 3 * i + k] = {age.residual.at(i)[k],
@@ -235,13 +237,12 @@ Result<StaticRank> static_rank(const shell::PlateTrial& trial, const FreeEquilib
     const auto& wing = b.solution.wing;
     const auto& limits = cfg.tangent.value;
     require(speed > 0 && a.step > 0, Code::InvalidInput);
-    require(a.chordwise == 1 && a.intervals == 2 && a.spanwise && a.spanwise <= 2,
-            Code::Unsupported);
-    const std::size_t p = a.spanwise, v = 2 * (p + 1);
+    require(supports_static_rank(a.chordwise, a.spanwise, a.intervals), Code::Unsupported);
+    const std::size_t p = a.spanwise, v = 2 * (p + 1), wake = a.intervals * (p + 1);
     require(b.free.size() <= cap.order / 3 &&
                 b.free.size() <= std::numeric_limits<std::size_t>::max() / 6,
             Code::ResourceExceeded);
-    const auto m = 3 * b.free.size(), n = m + p + 3 * v;
+    const auto m = 3 * b.free.size(), n = m + p + 3 * wake;
     require(m > 0 && n <= cap.order && n <= limits.bytes / sizeof(ComparisonEntry),
             Code::ResourceExceeded);
     const Point x{
@@ -254,6 +255,7 @@ Result<StaticRank> static_rank(const shell::PlateTrial& trial, const FreeEquilib
         {a.key, 1, a.spanwise},
         p,
         v,
+        wake,
         m,
         n,
         speed,
@@ -264,8 +266,8 @@ Result<StaticRank> static_rank(const shell::PlateTrial& trial, const FreeEquilib
     require(b.chart == trial.chart.data().id && b.solution.key == a.key &&
             b.material.young == trial.material.young &&
             b.material.poisson == trial.material.poisson && wing.geometry && wing.mapping &&
-            wing.geometry->topology().input().points.size() == 2 * v && wing.rows.size() == p &&
-            eq.wake.size() == v && real(wing.wind) == real(a.wind) &&
+            wing.geometry->topology().input().points.size() == v + wake && wing.rows.size() == p &&
+            eq.wake.size() == wake && real(wing.wind) == real(a.wind) &&
             exact(wing.radius) == exact(a.core_radius) && wing.density == a.density);
     const auto check_bits = [&](const Q& y) {
         require(boost::multiprecision::msb(denominator(y)) < cap.input_bits &&

@@ -1,6 +1,7 @@
 #include "io/flutter_mode_chunk.hpp"
 
 #include "aero/p1_exponent.hpp"
+#include "coupled/static_rank.hpp"
 #include "io/flutter_accuracy_detail.hpp"
 #include "numeric/eigenpair_detail.hpp"
 #include "structure/pg_history_detail.hpp"
@@ -400,11 +401,13 @@ numeric::Result<std::size_t> regular_spectrum_order(const StaticInput& input) no
     return run([&] {
         const auto& data = input.plate().input().data();
         // Scope of coupled::j1::static_rank: free positions, bound circulation,
-        // and the Cartesian vertices of two released rows.
-        require(data.window && data.free_transport && data.chordwise == 1 &&
-                    data.window->intervals == 2 && data.spanwise >= 1 && data.spanwise <= 2,
+        // and the Cartesian vertices of all released rows.
+        require(data.window && data.free_transport &&
+                    coupled::j1::supports_static_rank(data.chordwise, data.spanwise,
+                                                      data.window->intervals),
                 Code::Unsupported);
-        const std::size_t span = data.spanwise, extra = span + 6 * (span + 1);
+        const std::size_t span = data.spanwise,
+                          extra = span + 3 * data.window->intervals * (span + 1);
         const auto columns = input.plate().trial().chart.data().free_columns.size();
         require(columns > 0, Code::InvalidInput);
         require(columns <= (std::numeric_limits<std::size_t>::max() - extra) / 3, limit);

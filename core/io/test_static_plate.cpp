@@ -4,6 +4,7 @@
 #include "app/static_output.hpp"
 #include "coupled/advance_j1.hpp"
 #include "coupled/history_comparison.hpp"
+#include "coupled/static_rank.hpp"
 #include "coupled/test_original_columns.hpp"
 #include "io/branch_corrector.hpp"
 #include "io/branch_plane.hpp"
@@ -1194,6 +1195,48 @@ TEST_CASE("Native flutter certifies local static regularity at a loaded requeste
     std::cout << "q=" << proof->rank.contraction->convert_to<double>()
               << " bytes=" << proof->comparison_bytes << " actions=" << proof->comparison_actions
               << '\n';
+}
+TEST_CASE("Four age rows retain all twelve stationary wake vertices in the local rank",
+          "[.history-rank-four][CS-02][J1-D04][J1-D08]") {
+    namespace num = uvlas::numeric;
+    STATIC_REQUIRE(j1::supports_static_rank(1, 2, 4));
+    STATIC_REQUIRE_FALSE(j1::supports_static_rank(1, 2, 3));
+    STATIC_REQUIRE_FALSE(j1::supports_static_rank(2, 2, 4));
+    STATIC_REQUIRE_FALSE(j1::supports_static_rank(1, 3, 4));
+    auto cfg = run_limits();
+    cfg.wake_intervals = 4;
+    auto input = flutter_point("solve-flutter-refined-wide-search", 1, 6);
+    REQUIRE(input);
+    REQUIRE(regular_spectrum_order(*input) == 254);
+    auto controls = history_controls(cfg);
+    const auto tolerance = material_transport(input->numerics(), Rational(1, 8));
+    REQUIRE(tolerance);
+    controls.endpoint.flow.growth.transport = *tolerance;
+    const uvlas::coupled::transfer::Key key{3, 4, 1, 5, 6};
+    auto point = CaseHistory::prepare_flutter(std::move(*input), key, cfg, controls);
+    if (!point)
+        FAIL(point.error().operation.data() << " code " << static_cast<int>(point.error().code));
+    const auto& h = **point;
+    REQUIRE(h.order() == 948);
+    REQUIRE(h.anchor()->equilibrium().wake.size() == 12);
+    const num::ComparisonLimits budget{254, 64ULL << 20, 100000000, 32768};
+    auto small = budget;
+    --small.order;
+    const auto rejected = h.verify_regularity(cfg.solver, small);
+    REQUIRE_FALSE(rejected);
+    REQUIRE(rejected.error().code == Code::ResourceExceeded);
+    std::cout << "prepared, checking all 254 state columns and speed" << std::endl;
+    auto proof = h.verify_regularity(cfg.solver, budget);
+    if (!proof)
+        FAIL(proof.error().operation.data() << " code " << static_cast<int>(proof.error().code));
+    REQUIRE(proof->rank.kind == num::BranchKind::Regular);
+    REQUIRE(proof->rank.state.lower == 254);
+    REQUIRE(proof->rank.augmented.lower == 254);
+    REQUIRE(proof->rank.contraction);
+    REQUIRE(*proof->rank.contraction < 1);
+    std::cout << "q=" << std::setprecision(17) << proof->rank.contraction->convert_to<double>()
+              << " bytes=" << proof->comparison_bytes << " actions=" << proof->comparison_actions
+              << std::endl;
 }
 TEST_CASE("Loaded flutter continuation retains each requested speed after arclength correction",
           "[CS-02][J1-D04][J1-D08][N4-05]") {

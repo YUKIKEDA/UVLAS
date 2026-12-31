@@ -429,8 +429,10 @@ def make(output, label):
             }
         if label in ("solve-flutter-limited", "solve-flutter-archive-free-zero"):
             eigen["limits"]["maximum_forward"] = 1
-        if label in ("solve-flutter-extract", "solve-flutter-wide-search"):
-            refined = label == "solve-flutter-wide-search"
+        if label == "solve-flutter-refined-wide-search":
+            analysis["step"] = 0.125
+        if label == "solve-flutter-extract" or label.endswith("-wide-search"):
+            refined = label.endswith("-wide-search")
             eigen.update(ncv=16 if refined else 8, backend_tolerance=1e-14 if refined else 1e-10)
             eigen["limits"]["maximum_backend_iterations"] = 8
         if label.startswith("solve-flutter-metric"):
@@ -576,6 +578,7 @@ for name in [
     "solve-flutter-si-free-plus",
     "solve-flutter-extract",
     "solve-flutter-wide-search",
+    "solve-flutter-refined-wide-search",
     "solve-flutter-limited",
     "solve-flutter-visit-free-zero",
     "solve-flutter-visit-global-free-zero",
