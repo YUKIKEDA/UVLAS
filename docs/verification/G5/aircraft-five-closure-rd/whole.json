@@ -1,0 +1,23 @@
+{
+  "dense": {
+    "direct": 9.8502905037458e-07,
+    "upper": 1.4063434695434508e-06
+  },
+  "orthogonality": 4.762305454709536e-15,
+  "16": {
+    "symmetric_adjustment": 2.8535591001623554e-13,
+    "selected": 2.921361060646537e-13,
+    "cross": 4.399980587837831e-15,
+    "complement_change": 1.2587002280148643e-14,
+    "upper": 9.980016986982868e-09,
+    "passed": true
+  },
+  "18": {
+    "symmetric_adjustment": 2.964796191912019e-13,
+    "selected": 4.3119570200393385e-13,
+    "cross": 1.0695531711994602e-11,
+    "complement_change": 1.258701428999381e-14,
+    "upper": 9.990708118726287e-09,
+    "passed": true
+  }
+}
