@@ -1,0 +1,16 @@
+{
+  "private": 4494,
+  "shared": 468,
+  "raw_min": 2.157370630750868e-18,
+  "shared_relative": 5.727906261738124e-10,
+  "ranks": [
+    467,
+    468,
+    468
+  ],
+  "local_solve": 4.584035124312874e-13,
+  "local_bytes": 39906720,
+  "extra_bytes": 1752192,
+  "shared_solve": 8.968186813812515e-10,
+  "shared_residual": 3.098721276602408e-16
+}
