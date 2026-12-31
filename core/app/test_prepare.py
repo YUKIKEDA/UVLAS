@@ -98,6 +98,20 @@ class Prepare(unittest.TestCase):
                 self.assertEqual(self.model.read_bytes(), (inputs / f"{label}.json").read_bytes())
                 self.assertEqual(self.si.read_bytes(), (inputs / f"{label}.si").read_bytes())
 
+    def test_flutter_closed_window_prepares_endpoints_without_solving(self):
+        for label, code in (
+            ("wide-search", 0),
+            ("archive-free-zero", 0),
+            ("visit-global-free-zero", 5),
+            ("visit-local-free-zero", 5),
+            ("short", 5),
+            ("half", 2),
+        ):
+            with self.subTest(label=label):
+                self.install("solve-flutter-" + label)
+                self.verify(code)
+                self.assertEqual(set(self.model.parent.iterdir()), {self.model, self.si})
+
     def test_flutter_search_has_no_execution_claim(self):
         template = (inputs.parent / "schema-inputs" / "coupled_flutter.json").read_bytes()
         for keys, value, issue in (

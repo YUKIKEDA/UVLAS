@@ -109,8 +109,8 @@ int run(int argc, Char** argv, std::basic_string_view<Char> command,
                    "requirements.json | uvlas run case.json --si-requirements requirements.json "
                    "[--wake-age-step-seconds S [--wake-age-intervals N]] | uvlas resume checkpoint "
                    "--case case.json "
-                   "--si-requirements requirements.json --wake-age-step-seconds S "
-                   "[--wake-age-intervals N]\n",
+                   "--si-requirements requirements.json [--wake-age-step-seconds S "
+                   "[--wake-age-intervals N]]\n",
                    stderr);
         return 2;
     }
