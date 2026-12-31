@@ -168,3 +168,18 @@ cmp restored-2.json pairs-2.json
 python3 -B "$scripts/check_refinement.py" coarse-2.json fine-2.json pairs-2.json
 python3 -B "$scripts/check_speeds.py" fine-2.json
 ~~~
+
+## 2組の試験に共通する4行の結果を照合する
+
+2行と4行の試験で細かい側に使ったCLI（`512bd295`）と、4行と8行の試験で粗い側に使ったPython（`5f61d9e3`）を比べた。
+[比較処理](../compare_four_rows.py)は両方のCaseとSI条件のSHA-256を固定し、Caseの差が固有値計算の次数上限
+1,000と1,028だけであることを調べる。7指紋のうち異なるのは算法だけで、相互の再開には使わない。
+
+6 m/sではともに5反復。平衡、固有対、キュー、臨界区間の4ファイルがバイト単位で一致した。
+消費時間はそれぞれ1,768.103秒と1,523.363秒で、実行時の並行負荷が違うため高速化の判定には使わない。
+複製した4ファイルを一つずつ1ビットだけ変え、マニフェストのハッシュも更新した4例と、
+モデル指紋だけを変えた1例は全て拒否した。
+
+~~~sh
+python3 -B "$scripts/../compare_four_rows.py" "$two_four/fine" "$four_eight/coarse" --through 1
+~~~
