@@ -356,7 +356,8 @@ numeric::Result<RestoredSweep>
 restore_sweep(const io::CheckedCase& checked, const std::filesystem::path& si,
               const io::CheckpointChunk& schedule, std::span<const io::CheckpointChunk> spectra,
               std::span<const io::CheckpointChunk> parents, const numeric::ExecutionBudget& budget,
-              std::uint64_t bytes, const std::stop_token& stop) noexcept try {
+              std::uint64_t bytes, const std::stop_token& stop,
+              io::CaseHistory::AnchorSlot slot) noexcept try {
     using numeric::Code;
     auto take = []<class T>(numeric::Result<T>&& result) -> T {
         if (!result)
@@ -365,8 +366,11 @@ restore_sweep(const io::CheckedCase& checked, const std::filesystem::path& si,
     };
     (void)take(budget.inspect(stop));
     auto search = take(io::prepare_flutter_search(checked, si, files, stop));
+    const bool all = slot == io::CaseHistory::AnchorSlot::Trial;
+    if (!all && slot != io::CaseHistory::AnchorSlot::Branch)
+        throw Code::InvalidInput;
     if (spectra.size() > search.maximum_points || spectra.size() > trace.rows ||
-        parents.size() > search.covered_branches.size())
+        parents.size() > (all ? trace.rows : search.covered_branches.size()))
         throw Code::ResourceExceeded;
     struct Item {
         io::SpectrumIndex index;
@@ -389,7 +393,7 @@ restore_sweep(const io::CheckedCase& checked, const std::filesystem::path& si,
     }
     (void)take(
         io::resume_flutter_queue(search, sweep_limits, out.trials, schedule, trace, bytes, stop));
-    if (last.size() != parents.size())
+    if ((all ? spectra.size() : last.size()) != parents.size())
         throw Code::CheckpointCorrupt;
     std::map<std::string_view, const io::CheckpointChunk*> by_name;
     for (const auto& chunk : parents)
@@ -421,17 +425,23 @@ restore_sweep(const io::CheckedCase& checked, const std::filesystem::path& si,
                                        stop, std::move(packet.proof));
         if (!added)
             throw added.error();
-        if (last.at(t.branch) != t.attempt)
+        const bool latest = last.at(t.branch) == t.attempt;
+        if (!all && !latest)
             continue;
-        const auto it = by_name.find("flutter_anchor_v1_" + std::to_string(t.branch));
+        const auto it = by_name.find(all ? "flutter_point_v1_" + std::to_string(t.attempt)
+                                         : "flutter_anchor_v1_" + std::to_string(t.branch));
         const auto pos = std::ranges::find(search.covered_branches, t.branch);
         if (it == by_name.end() || pos == search.covered_branches.end())
             throw Code::CheckpointCorrupt;
         auto controls =
             take(material_controls(&input.numerics(), search.step, data.window->intervals));
-        out.parents[static_cast<std::size_t>(pos - search.covered_branches.begin())] =
-            take(io::CaseHistory::restore_anchor(input, key, controls.cfg, *it->second, trace,
-                                                 bytes, stop));
+        auto saved = take(io::CaseHistory::restore_anchor(input, key, controls.cfg, *it->second,
+                                                          trace, bytes, stop, slot));
+        if (bool(saved->tangent()) != t.from.has_value() || saved->speed() != t.speed)
+            throw Code::CheckpointCorrupt;
+        if (latest)
+            out.parents[static_cast<std::size_t>(pos - search.covered_branches.begin())] =
+                std::move(saved);
     }
     (void)take(budget.inspect(stop));
     return out;

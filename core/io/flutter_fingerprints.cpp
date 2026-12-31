@@ -222,8 +222,9 @@ numeric::Result<Fingerprints> flutter_fingerprints(const StaticInput& input,
         ids[6] = group(work, Group::Version, "flutter-fixed-version-v1", [](Fields& f) {
             for (auto key :
                  {container_schema.value, Text("flutter_anchor_v1_"), Text("flutter_queue_v1"),
-                  Text("flutter_regular_v1_"), Text("resume-budget-v1"),
-                  Text("execution_binding_v1"), Text("execution_environment_v1")})
+                  Text("flutter_regular_v1_"), Text("flutter_point_v1_"), Text("flutter_scan_v1_"),
+                  Text("resume-budget-v1"), Text("execution_binding_v1"),
+                  Text("execution_environment_v1")})
                 f.frame(key);
         });
         return ids;
