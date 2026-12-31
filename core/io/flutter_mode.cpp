@@ -1,5 +1,6 @@
 #include "io/flutter_mode.hpp"
 
+#include "io/flutter_normal.hpp"
 #include "structure/pg_chart_detail.hpp"
 #include "structure/pg_dynamics.hpp"
 
@@ -31,6 +32,75 @@ numeric::Result<T> checked(F&& f) noexcept try {
     return std::unexpected(Failure(Code::PrecisionUnresolved, "flutter.mode"));
 }
 } // namespace
+numeric::Result<void> check_modal_normals(const StaticNumerics& policy, numeric::Multiplier z,
+                                          std::size_t faces,
+                                          std::span<const coupled::j1::ModalNormal> rows,
+                                          structure::PgTraceLimits cap,
+                                          const std::stop_token& stop) noexcept {
+    return checked<void>([&]() -> numeric::Result<void> {
+        structure::chart_detail::Work work{cap, stop};
+        work.charge();
+        if (!policy.scales.aero || policy.scales.aero->aero_residual <= 0 || !faces ||
+            rows.size() != faces)
+            throw Code::InvalidInput;
+        if (faces > cap.rows)
+            throw Code::ResourceExceeded;
+        auto square = [&](const Rational& value) -> Rational {
+            work.check(value);
+            Rational y = value * value;
+            work.check(y);
+            return y;
+        };
+        auto part = [&](numeric::WordPair value) {
+            if (!std::isfinite(value.hi) || !std::isfinite(value.lo))
+                throw Code::Nonfinite;
+            return square(Rational(value.hi) + Rational(value.lo));
+        };
+        const Rational norm2 = part(z.real) + part(z.imag);
+        work.check(norm2);
+        if (!norm2)
+            throw Code::InvalidInput;
+        const Rational bound = square(policy.scales.aero->aero_residual / 100000000000LL);
+        const Rational prior = norm2 * bound;
+        work.check(prior);
+        for (std::size_t i = 0; i < faces; ++i) {
+            work.charge();
+            const auto& row = rows[i];
+            if (row.face.value != i)
+                throw Code::StaleGeneration;
+            auto check = [&](const auto& frame, const Rational& limit, bool earlier) {
+                Rational lower{}, upper{};
+                for (const auto& x : frame) {
+                    if (x.local < 0 || x.mapping < 0)
+                        throw Code::InvalidInput;
+                    work.check(x.center);
+                    work.check(x.local);
+                    work.check(x.mapping);
+                    const Rational width = x.local + x.mapping;
+                    const Rational mag = abs(x.center);
+                    if (mag > width)
+                        lower += square(mag - width);
+                    upper += square(mag + width);
+                }
+                work.check(lower);
+                work.check(upper);
+                if (upper > limit) {
+                    const auto reason =
+                        lower > limit ? Code::EigenCoverageUnresolved : Code::PrecisionUnresolved;
+                    auto f = earlier ? Failure(reason, "flutter.normal.previous")
+                                     : Failure(reason, "flutter.normal.current");
+                    f.id = numeric::PhysicalId{row.face.value};
+                    throw f;
+                }
+            };
+            check(row.current, bound, false);
+            // A complex rotation preserves the norm. Avoid dividing a
+            // component enclosure by a nearly zero complex multiplier.
+            check(row.scaled_previous, prior, true);
+        }
+        return {};
+    });
+}
 FlutterMode::FlutterMode(const PlateFields& data, structure::PgTraceId id,
                          numeric::EigenStamp stamp)
     : source_(data.source.digest),

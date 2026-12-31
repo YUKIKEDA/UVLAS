@@ -9,7 +9,9 @@
 #include "io/flutter_directory.hpp"
 #include "io/flutter_extraction.hpp"
 #include "io/flutter_fingerprints.hpp"
+#include "io/flutter_mode.hpp"
 #include "io/flutter_mode_chunk.hpp"
+#include "io/flutter_normal.hpp"
 #include "io/flutter_queue.hpp"
 #include "io/flutter_queue_chunk.hpp"
 #include "io/flutter_scan_chunk.hpp"
@@ -1010,6 +1012,20 @@ track_flutter(const io::CheckedCase& checked, const std::filesystem::path& si,
                                                       report ? &residual : nullptr);
                     if (!pair && report && residual)
                         report->residual = FlutterStatus::Rejection{i, *residual};
+                    // A zero multiplier has no preceding eigenframe. Keep
+                    // it in the spectrum without a physical growth rate.
+                    if (pair && pair->rates.principal) {
+                        const auto& h = (*point)->history();
+                        const auto rows =
+                            io::FlutterMode::normal_rows(h, pair->pair, stamp, trace, token);
+                        if (!rows)
+                            return decltype(pair)(std::unexpected(rows.error()));
+                        const auto valid = io::check_modal_normals(
+                            h.input().numerics(), pair->pair.eigenvalue,
+                            h.endpoint().parent->wake()->circulation().size(), *rows, trace, token);
+                        if (!valid)
+                            return decltype(pair)(std::unexpected(valid.error()));
+                    }
                     return pair;
                 },
                 token, std::move(*proof));
