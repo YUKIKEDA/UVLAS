@@ -2159,6 +2159,9 @@ TEST_CASE("Time one loaded target after continuous equilibrium correction",
             return std::unexpected(num::Failure(Code::InvalidInput, "diagnostic.exception"));
         }
     } run;
+    SECTION("6") {
+        run.target = 6;
+    }
     SECTION("7") {
         run.target = 7;
     }
