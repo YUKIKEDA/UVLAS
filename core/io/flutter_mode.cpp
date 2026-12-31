@@ -40,6 +40,43 @@ FlutterMode::FlutterMode(const PlateFields& data, structure::PgTraceId id,
       speed_(data.speed),
       step_(data.window->step),
       branch_(data.branch) {}
+numeric::Result<std::vector<coupled::j1::ModalNormal>>
+FlutterMode::normal_rows(const CaseHistory& point, const numeric::PairCheck& pair,
+                         numeric::EigenStamp expected, structure::PgTraceLimits cap,
+                         const std::stop_token& stop) noexcept {
+    return checked<std::vector<coupled::j1::ModalNormal>>([&] {
+        (void)take(point.execution_budget().inspect(stop));
+        const auto key = point.endpoint_key();
+        if (pair.stamp != expected || expected.model != key.model ||
+            expected.generation != key.generation || expected.trial != key.trial)
+            throw Code::StaleGeneration;
+        if (pair.side != numeric::PairSide::Right || pair.vector.size() != point.order())
+            throw Code::InvalidInput;
+        using namespace structure::chart_detail;
+        Work work{cap, stop};
+        storage<numeric::WordPair>(work, point.order());
+        const auto n = point.endpoint().parent->wake()->circulation().size();
+        for (int i = 0; i < 6; ++i) {
+            storage<aero::detail::WingRowVariation>(work, n);
+            storage<Rational>(work, n, 1);
+        }
+        std::vector<numeric::WordPair> input(point.order());
+        auto evaluate = [&](auto member) {
+            (void)take(point.execution_budget().inspect(stop));
+            for (std::size_t i = 0; i < input.size(); ++i) {
+                work.charge();
+                input[i] = pair.vector[i].*member;
+            }
+            return take(coupled::j1::history_normals(point.model(), point.endpoint().parent, input,
+                                                     point.limits(), stop));
+        };
+        const auto real = evaluate(&numeric::Multiplier::real);
+        const auto imaginary = evaluate(&numeric::Multiplier::imag);
+        auto rows = take(coupled::j1::combine_normals(real, imaginary, pair.eigenvalue, cap, stop));
+        (void)take(point.execution_budget().inspect(stop));
+        return rows;
+    });
+}
 numeric::Result<FlutterMode> FlutterMode::prepare(const CaseHistory& point,
                                                   const numeric::PairCheck& pair,
                                                   numeric::EigenStamp expected,

@@ -1,4 +1,5 @@
 #pragma once
+#include "coupled/history_vector.hpp"
 #include "io/case_history.hpp"
 #include "io/flutter_search.hpp"
 #include "numeric/subspace_angle.hpp"
@@ -44,6 +45,11 @@ public:
     [[nodiscard]] static numeric::Result<FlutterMode>
     prepare(const CaseHistory&, const numeric::PairCheck&, numeric::EigenStamp expected,
             structure::PgTraceLimits, const std::stop_token& = {}) noexcept;
+    // Local and PG mapping widths for the supplied physical candidate.
+    // This does not classify a root or certify spectral coverage.
+    [[nodiscard]] static numeric::Result<std::vector<coupled::j1::ModalNormal>>
+    normal_rows(const CaseHistory&, const numeric::PairCheck&, numeric::EigenStamp expected,
+                structure::PgTraceLimits, const std::stop_token& = {}) noexcept;
     [[nodiscard]] numeric::MassField field() const& noexcept {
         return {real_, imag_, mass_real_, mass_imag_};
     }

@@ -3,6 +3,16 @@
 #include "coupled/transient_newton.hpp"
 
 namespace uvlas::coupled::j1::mapping {
+struct NormalRadii {
+    std::vector<Scalar> normal_speed; // PG additions only, in m/s
+    std::uint64_t actions;
+};
+// Use the same measured wing, station order and direction as normal_tangent.
+// Bound, material, released and circulation inputs use the parent's ID order.
+[[nodiscard]] numeric::Result<NormalRadii>
+normal_radii(const TransientModel&, const TransientParent::Owner&, const MeasuredWing&,
+             const aero::detail::NormalDirection&, Limits, const std::stop_token& = {},
+             const numeric::ExecutionBudget* = nullptr) noexcept;
 struct EndpointRadii {
     // Absolute additions to local evaluation widths, one per vertex,
     // face and material point. Transport is in m/s for BDF2, m for birth.

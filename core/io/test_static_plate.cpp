@@ -1805,6 +1805,18 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
             if (!mode)
                 FAIL(mode.error().operation.data()
                      << " code " << static_cast<int>(mode.error().code));
+            if (i == 0) {
+                const auto rows = FlutterMode::normal_rows(**point, pair, stamp, trace);
+                if (!rows)
+                    FAIL(rows.error().operation.data()
+                         << " code " << static_cast<int>(rows.error().code));
+                REQUIRE(rows->size() == (*point)->endpoint().parent->wake()->circulation().size());
+                REQUIRE_FALSE(rows->empty());
+                REQUIRE(rows->front().current[1].center != 0);
+                auto zero = pair;
+                zero.eigenvalue = {};
+                REQUIRE_FALSE(FlutterMode::normal_rows(**point, zero, stamp, trace));
+            }
             const auto view = mode->field();
             const auto displacement = speed == 6 ? view.real : view.imag;
             REQUIRE(displacement.size() == eq.columns);
@@ -2192,7 +2204,7 @@ TEST_CASE("Time one loaded target after continuous equilibrium correction",
     REQUIRE(run.checked > 0);
 }
 TEST_CASE("Native six metre per second physical residual audit",
-          "[.ritz-audit][CS-02][J1-D07][N4-07]") {
+          "[.ritz-audit][J1-D05][CS-02][J1-D07][N4-07]") {
     std::string label;
     SECTION("baseline") {
         label = "solve-flutter-extract";
@@ -2202,7 +2214,8 @@ TEST_CASE("Native six metre per second physical residual audit",
     }
     if (label.empty())
         return;
-    auto point = native_point(label, nullptr, 6);
+    uvlas::numeric::EigenStamp stamp{};
+    auto point = native_point(label, &stamp, 6);
     const auto batch = point->extract();
     if (!batch)
         FAIL(batch.error().cause.operation.data()
@@ -2233,6 +2246,29 @@ TEST_CASE("Native six metre per second physical residual audit",
             REQUIRE(r.envelope <= r.budget);
             REQUIRE(r.envelope == candidate->pair.residual_upper);
             REQUIRE(candidate->rates.principal);
+            const auto rows = uvlas::io::FlutterMode::normal_rows(point->history(), candidate->pair,
+                                                                  stamp, trace);
+            if (!rows)
+                FAIL(rows.error().operation.data()
+                     << " code " << static_cast<int>(rows.error().code));
+            REQUIRE(rows->size() ==
+                    point->history().endpoint().parent->wake()->circulation().size());
+            for (const auto& row : *rows) {
+                for (const auto* frame : {&row.current, &row.scaled_previous}) {
+                    for (const auto& component : *frame) {
+                        REQUIRE(component.mapping >= 0);
+                        REQUIRE(component.local >= 0);
+                        std::cout << std::setprecision(17) << "candidate=" << i
+                                  << " face=" << row.face.value << " frame="
+                                  << (frame == &row.current ? "current" : "scaled_previous")
+                                  << " part=" << (&component == &frame->front() ? "real" : "imag")
+                                  << " center=" << component.center.convert_to<double>()
+                                  << " local=" << component.local.convert_to<double>()
+                                  << " mapping=" << component.mapping.convert_to<double>()
+                                  << std::endl;
+                    }
+                }
+            }
         } else {
             REQUIRE(candidate.error().code == Code::PrecisionUnresolved);
             REQUIRE(candidate.error().component == static_cast<uvlas::numeric::Index>(r.row));

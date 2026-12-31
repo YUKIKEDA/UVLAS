@@ -1069,6 +1069,57 @@ TEST_CASE("A loaded free age equilibrium holds its closed material window for on
         REQUIRE(result.action.candidate->wake()->rows().size() == 4);
     });
 }
+TEST_CASE("Stored normal rows separate surviving and retired circulation", "[J1-D05][UW-D04]") {
+    const auto transport = GENERATE(flow::Transport::Prescribed, flow::Transport::Free);
+    TestStep s(transport);
+    const auto p = s.advance(s.advance(s.initial()));
+    auto& t = s.t;
+    auto e = s.controls.solve.endpoint;
+    e.flow.growth.material_points = 4;
+    const auto plate = 12 * t.r.size();
+    const auto n = plate + 2 + 24 + 2;
+    auto evaluate = [&](const auto& x) { return take(j1::history_normals(t.model, p, x, e)); };
+    auto row = [&](const j1::NormalContribution& part) {
+        REQUIRE(part.tangent.rows.size() == 1);
+        const auto& r = part.tangent.rows.front();
+        REQUIRE(r.face == p->wake()->circulation().front().face);
+        return j1::grid::read(r.residual);
+    };
+    std::vector<W> mode(n), previous(n), oldest(n);
+    mode[plate] = {2., 0x1p-68};
+    mode[plate + 1] = previous[plate] = {-1., 0x1p-76};
+    mode[n - 2] = oldest[n - 2] = previous[n - 1] = {.375, -0x1p-80};
+    mode[n - 1].hi = .625;
+    auto a = evaluate(mode);
+    REQUIRE(row(a.surviving) == row(evaluate(previous).current));
+    REQUIRE(row(a.retired) == row(evaluate(oldest).current));
+    REQUIRE(row(a.retired).first != 0);
+    REQUIRE(row(a.current).first != row(a.surviving).first);
+    mode[n - 1].hi += 1;
+    const auto b = evaluate(mode);
+    REQUIRE(row(a.current).first != row(b.current).first);
+    REQUIRE(row(a.surviving) == row(b.surviving));
+    REQUIRE(row(a.retired) == row(b.retired));
+    const auto imaginary = evaluate(previous);
+    const auto modes = take(j1::combine_normals(a, imaginary, {{2, 0x1p-66}, {-3, 0}}, cap));
+    const auto& earlier = modes.at(0).scaled_previous;
+    const auto re = row(a.surviving), im = row(imaginary.surviving);
+    const Q zr = 2 + Q(0x1p-66);
+    REQUIRE(earlier[0].center == zr * re.first + 3 * im.first + row(a.retired).first);
+    REQUIRE(earlier[1].center == zr * im.first - 3 * re.first + row(imaginary.retired).first);
+    REQUIRE(earlier[1].local == zr * im.second + 3 * re.second + row(imaginary.retired).second);
+    REQUIRE(earlier[0].mapping == zr * a.surviving.mapping.at(0) +
+                                      3 * imaginary.surviving.mapping.at(0) +
+                                      a.retired.mapping.at(0));
+    REQUIRE_FALSE(j1::combine_normals(a, imaginary, {{1, -1}, {}}, cap));
+    a.retired.mapping.clear();
+    REQUIRE_FALSE(j1::combine_normals(a, imaginary, {{1, 0}, {}}, cap));
+    mode.back().lo = std::numeric_limits<double>::infinity();
+    REQUIRE_FALSE(j1::history_normals(t.model, p, mode, e));
+    mode.pop_back();
+    REQUIRE_FALSE(j1::history_normals(t.model, p, mode, e));
+}
+
 TEST_CASE("Fixed age retires a complete strip and shifts material history by birth ID",
           "[J1-D04][J1-D05][UW-D04]") {
     const auto transport = GENERATE(flow::Transport::Prescribed, flow::Transport::Free);
@@ -1292,5 +1343,99 @@ TEST_CASE("Fixed age retires a complete strip and shifts material history by bir
     REQUIRE_FALSE(drift);
     REQUIRE(drift.error().code == Code::NonlinearUnconverged);
     REQUIRE_FALSE(p->wake()->shifted_window());
+}
+TEST_CASE("Stored normal radii propagate the measured map on the parent wake",
+          "[.normal-radii][J1-D05][N4-07]") {
+    loaded_window([](const Trial& t, const auto& model, const auto& parent, const auto&,
+                     const auto&, const auto&, const auto& e) {
+        const auto& trial = model.plate.trial;
+        const auto& state = parent->current();
+        const auto& wake = *parent->wake();
+        const auto grid = parent->grid();
+        const auto q = take(trial.chart.position({state.id, state.position}, e.plate.chart));
+        auto u = t.u;
+        for (auto& triple : u)
+            triple[2] = Q(1, 17);
+        const auto dq = take(trial.chart.tangent({state.id, u}, e.plate.chart));
+        auto m =
+            take(j1::mapping::measured_wing(trial.patch, grid, {grid.key, q, state.velocity, {1}},
+                                            {grid.key, dq, dq, {1}}, e.mapping));
+        std::vector<flow::Motion> bound;
+        for (const auto& b : m.motion.bound)
+            bound.push_back({b.point, b.location});
+        auto stations = m.motion.stations;
+        std::vector<flow::MaterialPosition> material;
+        for (const auto& r : wake.rows())
+            material.push_back({r.id, xyz(.25, 0, 0)});
+        std::vector<flow::BandVariation> released;
+        for (const auto& b : wake.bands())
+            if (b.epoch != wake.material_epoch())
+                released.push_back({b.trailing, b.epoch, {.25, 0}});
+        std::vector<flow::CirculationVariation> gamma;
+        for (const auto& g : wake.circulation())
+            gamma.push_back({g.face, {.5, 0}});
+        const flow::NormalDirection d{bound, material, released, gamma, stations};
+        const auto local = take(
+            flow::normal_tangent(parent->wake(), wake.wind(), m.motion.value.stations, d, e.flow));
+        REQUIRE(local.rows.size() == 1);
+        const auto radii = [&](std::uint64_t actions = 1000000, std::stop_token stop = {}) {
+            return j1::mapping::normal_radii(model, parent, m, d, {1, 131072, actions}, stop);
+        };
+        const auto baseline = take(radii());
+        REQUIRE(baseline.normal_speed.size() == 1);
+        REQUIRE(baseline.normal_speed[0] > 0);
+        REQUIRE(take(radii(baseline.actions)).normal_speed == baseline.normal_speed);
+        auto reject = [](const auto& r, Code code = Code::StaleGeneration) {
+            REQUIRE_FALSE(r);
+            REQUIRE(r.error().code == code);
+        };
+        reject(radii(baseline.actions - 1), Code::ResourceExceeded);
+        std::stop_source source;
+        source.request_stop();
+        reject(radii(baseline.actions, source.get_token()), Code::Cancelled);
+        // Increasing the velocity gap adds at least the same amount:
+        // the unit normal contributes one. Its packing error contributes
+        // at most 2*(2+2)*2^-70 extra per unit under the checks below.
+        const Q delta(1, 65536);
+        auto& s = m.stations.front();
+        for (const auto* a : {&s.chord, &s.span}) {
+            REQUIRE(a->gap < Q(0x1p-70));
+            REQUIRE(abs(a->value[0]) + abs(a->value[1]) + abs(a->value[2]) < Q(3, 2));
+        }
+        s.velocity.direction_gap += delta;
+        const Q increase = take(radii()).normal_speed[0] - baseline.normal_speed[0];
+        REQUIRE(increase >= delta);
+        REQUIRE(increase <= delta * (1 + Q(0x1p-67)));
+        s.velocity.direction_gap -= delta;
+        for (auto* field : {&s.chord, &s.span, &s.position, &m.points.front()}) {
+            field->direction_gap += delta;
+            REQUIRE(take(radii()).normal_speed[0] > baseline.normal_speed[0]);
+            field->direction_gap -= delta;
+        }
+        released.front().mu.hi = 1024;
+        REQUIRE(take(radii()).normal_speed[0] > baseline.normal_speed[0]);
+        released.front().mu.hi = .25;
+        ++released.front().epoch.value;
+        reject(radii());
+        --released.front().epoch.value;
+        ++material.front().id.epoch.value;
+        reject(radii());
+        --material.front().id.epoch.value;
+        ++gamma.front().face.value;
+        reject(radii());
+        --gamma.front().face.value;
+        const auto old = bound.front().direction;
+        bound.front().direction[0].lo += 0x1p-100;
+        reject(radii());
+        bound.front().direction = old;
+        stations.front().span_tangent[2].lo += 0x1p-100;
+        reject(radii());
+        stations.front() = m.motion.stations.front();
+        ++s.chord.direction;
+        reject(radii());
+        --s.chord.direction;
+        ++m.motion.value.key.trial;
+        reject(radii());
+    });
 }
 } // namespace

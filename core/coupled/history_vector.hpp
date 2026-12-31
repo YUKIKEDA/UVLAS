@@ -45,6 +45,34 @@ history_residuals(const TransientModel&, const StepLinearization&, structure::Pg
                   const std::stop_token& = {}) noexcept;
 [[nodiscard]] numeric::Result<std::size_t>
 history_dimension(const TransientModel&, const TransientParent::Owner&) noexcept;
+// For a nonzero fixed-age mode, the preceding normal residual times
+// the multiplier is z * surviving + retired. The latter is the oldest
+// age slot, not the preceding position of the youngest material point.
+// The local widths exclude the effects of PG input mapping errors.
+struct NormalContribution {
+    aero::detail::NormalTangent tangent;
+    std::vector<structure::Rational> mapping;
+};
+struct HistoryNormals {
+    NormalContribution current, surviving, retired;
+};
+[[nodiscard]] numeric::Result<HistoryNormals> history_normals(const TransientModel&,
+                                                              const TransientParent::Owner&,
+                                                              std::span<const numeric::WordPair>,
+                                                              const TransientLimits&,
+                                                              const std::stop_token& = {}) noexcept;
+struct NormalInterval {
+    structure::Rational center, local, mapping;
+};
+struct ModalNormal {
+    aero::FaceId face;
+    // Real then imaginary part. Keep the previous row multiplied by z
+    // to avoid division by a potentially small multiplier.
+    std::array<NormalInterval, 2> current, scaled_previous;
+};
+[[nodiscard]] numeric::Result<std::vector<ModalNormal>>
+combine_normals(const HistoryNormals&, const HistoryNormals&, numeric::Multiplier,
+                structure::PgTraceLimits, const std::stop_token& = {}) noexcept;
 class HistoryComparison;
 struct HistoryVerification {
     HistoryComparison& comparison;
