@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <limits>
 #include <utility>
 
 namespace uvlas::io {
@@ -189,10 +190,14 @@ numeric::MultiplierRates validate(const CheckedMode& root, const ModeBinding& b,
             error);
     for (const auto* load : {&root.endpoint_loads.real, &root.endpoint_loads.imag}) {
         require(load->key == b.key && std::ranges::equal(load->origin, b.origin, same), error);
-        for (std::size_t i = 0; i < load->local.size(); ++i)
-            require(aero::detail::p1::packed_exponent(load->local[i].exponent) &&
-                        load->local[i].radius >= 0 && load->mapping[i] >= 0 && load->solve[i] >= 0,
+        for (std::size_t i = 0; i < load->local.size(); ++i) {
+            const auto& x = load->local[i];
+            require(aero::detail::p1::packed_exponent(x.exponent) && std::isfinite(x.center.hi) &&
+                        std::isfinite(x.center.lo) && std::isfinite(x.radius) && x.radius >= 0 &&
+                        std::isfinite(load->mapping[i]) && load->mapping[i] >= 0 &&
+                        std::isfinite(load->solve[i]) && load->solve[i] >= 0,
                     error);
+        }
     }
     work.charge(p.vector.size());
     try {
@@ -214,6 +219,16 @@ numeric::MultiplierRates validate(const CheckedMode& root, const ModeBinding& b,
         work.check(v->angular_frequency.upper);
     }
     return std::move(*rates);
+}
+void verify(const CheckedMode& root, const ModeBinding& b, const PairAccuracy& a, Work& work) {
+    auto rates = validate(root, b, a, work, Code::InvalidInput);
+    const auto& v = root.rates;
+    require(v.kind == rates.kind && v.at_static_boundary == rates.at_static_boundary &&
+                bool(v.principal) == bool(rates.principal) &&
+                (!v.principal ||
+                 (v.principal->growth == rates.principal->growth &&
+                  v.principal->angular_frequency == rates.principal->angular_frequency)),
+            Code::InvalidInput);
 }
 template <class F>
 auto run(const F& f) noexcept -> numeric::Result<decltype(f())> {
@@ -268,14 +283,7 @@ numeric::Result<CheckpointChunk> encode_modes(const Proof* proof, std::size_t or
         if (proof)
             write_proof(size, *proof);
         for (const auto& root : roots) {
-            auto rates = validate(root, b, a, work, Code::InvalidInput);
-            const auto& v = root.rates;
-            require(v.kind == rates.kind && v.at_static_boundary == rates.at_static_boundary &&
-                        bool(v.principal) == bool(rates.principal) &&
-                        (!v.principal ||
-                         (v.principal->growth == rates.principal->growth &&
-                          v.principal->angular_frequency == rates.principal->angular_frequency)),
-                    Code::InvalidInput);
+            verify(root, b, a, work);
             payload(size, root);
         }
         const U used = budget - size.writer.remaining, padding = (8 - used % 8) % 8;
@@ -354,6 +362,33 @@ numeric::Result<std::vector<CheckedMode>> decode_modes(Proof* proof, std::size_t
     });
 }
 } // namespace
+numeric::Result<std::size_t> regular_spectrum_order(const StaticInput& input) noexcept {
+    return run([&] {
+        const auto& data = input.plate().input().data();
+        // Scope of coupled::j1::static_rank: free positions, bound circulation,
+        // and the Cartesian vertices of two released rows.
+        require(data.window && data.free_transport && data.chordwise == 1 &&
+                    data.window->intervals == 2 && data.spanwise >= 1 && data.spanwise <= 2,
+                Code::Unsupported);
+        const std::size_t span = data.spanwise, extra = span + 6 * (span + 1);
+        const auto columns = input.plate().trial().chart.data().free_columns.size();
+        require(columns > 0, Code::InvalidInput);
+        require(columns <= (std::numeric_limits<std::size_t>::max() - extra) / 3, limit);
+        return 3 * columns + extra;
+    });
+}
+void flutter_detail::verify_regularity(const StaticInput& input, const Proof& proof) {
+    const auto order = regular_spectrum_order(input);
+    if (!order)
+        throw order.error();
+    validate_proof(proof, *order, corrupt);
+}
+void flutter_detail::verify_modes(const ModeBinding& b, std::span<const CheckedMode> roots,
+                                  Work& work) {
+    const auto a = admit(b, roots.size(), work);
+    for (const auto& root : roots)
+        verify(root, b, a, work);
+}
 numeric::Result<CheckpointChunk> mode_chunk(const ModeBinding& b,
                                             std::span<const CheckedMode> roots,
                                             structure::PgTraceLimits cap, U bytes,

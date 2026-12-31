@@ -1,9 +1,17 @@
 #pragma once
+#include "io/case_history.hpp"
 #include "io/flutter_arnoldi.hpp"
+#include "structure/pg_trace_detail.hpp"
 
 #include <cmath>
 
-namespace uvlas::io::flutter_detail {
+namespace uvlas::io {
+struct ModeBinding;
+struct CheckedMode;
+namespace flutter_detail {
+void verify_regularity(const StaticInput&, const CaseHistory::Regularity&);
+void verify_modes(const ModeBinding&, std::span<const CheckedMode>, structure::trace_detail::Work&);
+
 inline numeric::PairAccuracy accuracy_for(const FlutterRequirements& req, std::uint64_t scope) {
     const auto convert = [scope](const FlutterTolerance& t) {
         // Round towards zero so the binary budget never exceeds the exact Case budget.
@@ -19,4 +27,5 @@ inline numeric::PairAccuracy accuracy_for(const FlutterRequirements& req, std::u
         accuracy.backward = convert(*req.backward);
     return accuracy;
 }
-} // namespace uvlas::io::flutter_detail
+} // namespace flutter_detail
+} // namespace uvlas::io

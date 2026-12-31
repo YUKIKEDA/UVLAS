@@ -25,6 +25,7 @@ restore_mode_chunk(const CheckpointChunk&, const ModeBinding&, std::size_t count
                    const std::stop_token& = {}) noexcept;
 // Only the fixed-window J1 comparison proof is admitted here. The owner
 // derives the order of the original static equations from the current Case.
+[[nodiscard]] numeric::Result<std::size_t> regular_spectrum_order(const StaticInput&) noexcept;
 struct RegularSpectrum {
     std::vector<CheckedMode> roots;
     CaseHistory::Regularity proof;
