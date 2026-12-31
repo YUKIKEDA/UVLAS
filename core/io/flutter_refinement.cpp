@@ -172,13 +172,24 @@ numeric::Result<StepComparison> compare_steps(RefinementPoint coarse, Refinement
             for (auto i : g.reference)
                 for (auto j : g.observed) {
                     work.charge();
+                    auto growth = numeric::half_step_growth(
+                        coarse.point.roots.at(i).pair.eigenvalue,
+                        fine.point.roots.at(j).pair.eigenvalue, coarse.point.trial.step, stop);
+                    if (!growth && growth.error().code != Code::EigenCoverageUnresolved)
+                        throw growth.error();
+                    std::optional<numeric::RateInterval> delta;
+                    if (growth) {
+                        check(growth->lower);
+                        check(growth->upper);
+                        delta.emplace(std::move(*growth));
+                    }
                     auto phase = numeric::compare_half_step(
                         coarse.point.roots.at(i).pair.eigenvalue,
                         fine.point.roots.at(j).pair.eigenvalue, coarse.point.trial.step, stop);
                     if (!phase) {
                         if (phase.error().code != Code::EigenCoverageUnresolved)
                             throw phase.error();
-                        out.pairs.push_back({k, i, j, std::nullopt});
+                        out.pairs.push_back({k, i, j, std::nullopt, std::move(delta)});
                         continue;
                     }
                     for (const auto* interval :
@@ -186,7 +197,7 @@ numeric::Result<StepComparison> compare_steps(RefinementPoint coarse, Refinement
                         check(interval->lower);
                         check(interval->upper);
                     }
-                    out.pairs.push_back({k, i, j, std::move(*phase)});
+                    out.pairs.push_back({k, i, j, std::move(*phase), std::move(delta)});
                 }
         }
         return out;

@@ -34,6 +34,7 @@ compare_displacements(RefinementPoint coarse, RefinementPoint fine, structure::P
 struct RelativePhase {
     std::size_t group, coarse, fine;
     std::optional<numeric::StepPhase> phase;
+    std::optional<numeric::RateInterval> growth_difference; // absent only at zero
 };
 struct StepComparison {
     RefinementMatch displacement;

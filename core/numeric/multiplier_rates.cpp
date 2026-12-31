@@ -113,6 +113,29 @@ Result<MultiplierRates> multiplier_rates(Multiplier z, const Q& step,
 } catch (...) {
     return std::unexpected(Failure(Code::PrecisionUnresolved, "j1.multiplier_rates"));
 }
+Result<RateInterval> half_step_growth(Multiplier coarse, Multiplier fine, const Q& step,
+                                      const std::stop_token& stop) noexcept try {
+    if (stop.stop_requested())
+        throw Code::Cancelled;
+    if (step <= 0)
+        throw Code::InvalidInput;
+    const Q a = exact(coarse.real), b = exact(coarse.imag);
+    const Q x = exact(fine.real), y = exact(fine.imag);
+    const Q c = a * a + b * b, f = x * x + y * y;
+    if (c == 0 || f == 0)
+        throw Code::EigenCoverageUnresolved;
+    // Take the ratio exactly before the logarithm. Individual logs may
+    // have overlapping enclosures even when the difference is nonzero.
+    return scale(half_log(f * f / c, stop), 1 / step);
+} catch (Code code) {
+    return std::unexpected(Failure(code, "j1.half_step_growth"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "j1.half_step_growth"));
+} catch (const std::length_error&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "j1.half_step_growth"));
+} catch (...) {
+    return std::unexpected(Failure(Code::PrecisionUnresolved, "j1.half_step_growth"));
+}
 Result<StepPhase> compare_half_step(Multiplier coarse, Multiplier fine, const Q& step,
                                     const std::stop_token& stop) noexcept try {
     if (stop.stop_requested())

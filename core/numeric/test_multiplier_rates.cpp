@@ -188,4 +188,38 @@ TEST_CASE("Half-step comparison rejects absent and equally close aliases", "[J1-
     REQUIRE_FALSE(cancelled);
     REQUIRE(cancelled.error().code == Code::Cancelled);
 }
+TEST_CASE("Half-step growth is resolved independently of the phase cut", "[J1-D07][N4-06]") {
+    const Multiplier one{{1, 0}, {}}, axis{{}, {1, 0}}, two{{2, 0}, {}};
+    const Q step(1, 4);
+    const auto tie = half_step_growth(one, axis, step);
+    REQUIRE(tie);
+    REQUIRE(*tie == RateInterval{});
+    const auto z = half_step_growth({{3, 0}, {4, 0}}, {{1, 0}, {2, 0}}, step);
+    REQUIRE(z);
+    REQUIRE(*z == RateInterval{});
+    for (double sign : {-1., 1.}) {
+        const auto tiny = half_step_growth({{4, sign * 0x1p-260}, {}}, two, step);
+        REQUIRE(tiny);
+        encloses(*tiny, -4 * log1p(Ref(sign) * ldexp(Ref(1), -262)));
+    }
+    const auto mixed = half_step_growth({{1, 0}, {2, 0}}, {{1, 0}, {-3, 0}}, step);
+    REQUIRE(mixed);
+    encloses(*mixed, 2 * log(Ref(20)));
+    for (auto result : {half_step_growth({}, one, step), half_step_growth(one, {}, step)}) {
+        REQUIRE_FALSE(result);
+        REQUIRE(result.error().code == Code::EigenCoverageUnresolved);
+    }
+    const auto bad = half_step_growth(one, one, 0);
+    REQUIRE_FALSE(bad);
+    REQUIRE(bad.error().code == Code::InvalidInput);
+    const auto inf =
+        half_step_growth(one, {{}, {0, std::numeric_limits<double>::infinity()}}, step);
+    REQUIRE_FALSE(inf);
+    REQUIRE(inf.error().code == Code::Nonfinite);
+    std::stop_source cancel;
+    cancel.request_stop();
+    const auto stopped = half_step_growth(one, one, step, cancel.get_token());
+    REQUIRE_FALSE(stopped);
+    REQUIRE(stopped.error().code == Code::Cancelled);
+}
 } // namespace

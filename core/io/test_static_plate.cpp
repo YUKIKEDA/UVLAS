@@ -2508,6 +2508,10 @@ TEST_CASE("Half-step comparison retains the common physical displacement space",
         REQUIRE(link.group == 0);
         REQUIRE(link.coarse == k / 2);
         REQUIRE(link.fine == k % 2);
+        REQUIRE(link.growth_difference);
+        REQUIRE(link.growth_difference->lower > 0);
+        REQUIRE(link.growth_difference->upper <
+                Rational(1, boost::multiprecision::cpp_int(1) << 67));
         REQUIRE(link.phase);
         const auto load = phases->loads(a.point, b.point, k, trace);
         REQUIRE(load);

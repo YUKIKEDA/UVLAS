@@ -23,6 +23,11 @@ struct MultiplierRates {
 [[nodiscard]] Result<MultiplierRates>
 multiplier_rates(Multiplier, const boost::multiprecision::cpp_rational& step,
                  const std::stop_token& = {}) noexcept;
+// Fine minus coarse growth in 1/s. Independent of alias selection.
+// A zero multiplier has no finite logarithm.
+[[nodiscard]] Result<RateInterval> half_step_growth(Multiplier coarse, Multiplier fine,
+                                                    const boost::multiprecision::cpp_rational& step,
+                                                    const std::stop_token& = {}) noexcept;
 // Relative to the fine principal branch only. Neither mode correspondence
 // nor the absence of still higher aliases follows from two multipliers.
 struct StepPhase {
