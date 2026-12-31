@@ -223,11 +223,11 @@ TEST_CASE("Fixed vertex terms retain local P1 results and replay each new direct
     REQUIRE(cost);
     const auto reserved = plan_p1(0, 3, 2);
     REQUIRE(reserved);
-    VertexTerms table;
+    FixedScatterTerms table;
     table.prepare(*reserved, 3, 1);
-    auto record = [&] { return VertexTerms::Cursor(table).scatter(input, accuracy, {}); };
+    auto record = [&] { return FixedScatterTerms::Cursor(table).scatter(input, accuracy, {}); };
     auto replay = [&](ScatterAccuracy a = accuracy, std::stop_token stop = {}) {
-        return VertexTerms::Cursor(std::as_const(table)).scatter(input, a, stop);
+        return FixedScatterTerms::Cursor(std::as_const(table)).scatter(input, a, stop);
     };
     const auto first = record();
     REQUIRE(first);

@@ -1,7 +1,9 @@
+#include "aero/scatter_replay.hpp"
 #include "aero/test_wake_support.hpp"
 #include "aero/unsteady_tangent.hpp"
 
 #include <bit>
+#include <utility>
 
 namespace {
 using namespace uvlas::aero::wake_test;
@@ -385,6 +387,91 @@ TEST_CASE("Independent circulation column and retry use the same endpoint",
     REQUIRE(Samples(*retry).data == Samples(*result).data);
     REQUIRE(p.parent->rows().empty());
 }
+TEST_CASE("Fixed load midpoints preserve exclusion and reject invalid edge queries on replay",
+          "[aero][UI-D04][UI-D05][UW-D08][J1-D05]") {
+    const Plate plate(flat());
+    const auto& shape = std::get<Quad>(plate.top->input().faces.front().shape);
+    const auto edge = shape.boundary[0].id;
+    const std::array traces{FaceTrace{face, BoundColumn{{{0}, 1}}}};
+    std::array strengths{Strength{{0}, {{1, 0}, {}}, {{.125, 0}, {}}}};
+    std::array<Motion, 4> motions{};
+    for (std::size_t i = 0; i < motions.size(); ++i)
+        motions[i].point = {i};
+    ScatterInput input{plate.bound, {1},    SourceEdge{edge, {.5, 0}},
+                       {.75, 0},    traces, strengths,
+                       motions,     {},     FixedRadius{},
+                       {},          edge};
+    const auto cost = plan_p1(2, 0, 3);
+    REQUIRE(cost);
+    FixedScatterTerms table;
+    table.prepare(*cost, 2, 0, 1);
+    const auto write = [&]() {
+        return FixedScatterTerms::Cursor(table).scatter(input, budget.scatter, {});
+    };
+    const auto read = [&]() {
+        return FixedScatterTerms::Cursor(std::as_const(table)).scatter(input, budget.scatter, {});
+    };
+    const auto initial = write();
+    REQUIRE(initial);
+    REQUIRE(initial->usage.steps > 0);
+    strengths[0].direction.real = {-.5, 0x1p-60};
+    motions[2].direction = xyz(0, .25, .5);
+    const auto replay = read();
+    const auto fresh = scatter_p1(input, budget.scatter);
+    REQUIRE(replay);
+    REQUIRE(fresh);
+    REQUIRE(replay->usage.steps == 0);
+    REQUIRE(replay->usage.reservation == fresh->usage.reservation);
+    REQUIRE(replay->facets.size() == 2);
+    for (std::size_t i = 0; i < 2; ++i)
+        REQUIRE(replay->facets[i].midpoint_excluded == fresh->facets[i].midpoint_excluded);
+    for (std::size_t k = 0; k < 3; ++k) {
+        auto a = replay->jvp[k].real, b = fresh->jvp[k].real;
+        REQUIRE(a.center.hi == b.center.hi);
+        REQUIRE(a.center.lo == b.center.lo);
+        REQUIRE(a.radius == b.radius);
+        REQUIRE(a.exponent == b.exponent);
+    }
+    input.source = SourceEdge{edge, {.5, 0x1p-60}};
+    REQUIRE_FALSE(read());
+    const auto change = [&](EdgeId id) {
+        input.source = SourceEdge{id, {.5, 0}};
+        input.load_midpoint = id;
+    };
+    change(plate.te);
+    REQUIRE_FALSE(read());
+    change(shape.diagonal.id);
+    REQUIRE_FALSE(read());
+    change(shape.boundary[1].id);
+    const auto moved = read();
+    REQUIRE(moved);
+    REQUIRE(moved->usage.steps > 0);
+    change(edge);
+    input.load_midpoint.reset();
+    const auto ordinary = read();
+    REQUIRE(ordinary);
+    REQUIRE(ordinary->usage.steps > 0);
+    // Exactly one query can be retained. The transport entry wins.
+    const auto tight = plan_p1(2, 0, 2);
+    REQUIRE(tight);
+    table.prepare(*tight, 2, 1, 1);
+    input.source = SourceVertex{{1}};
+    auto store = FixedScatterTerms::Cursor(table);
+    REQUIRE(store.scatter(input, budget.scatter, {}));
+    change(edge);
+    REQUIRE(store.scatter(input, budget.scatter, {}));
+    auto visit = FixedScatterTerms::Cursor(std::as_const(table));
+    input.source = SourceVertex{{1}};
+    input.load_midpoint.reset();
+    const auto vertex = visit.scatter(input, budget.scatter, {});
+    REQUIRE(vertex);
+    REQUIRE(vertex->usage.steps == 0);
+    change(edge);
+    const auto uncached = visit.scatter(input, budget.scatter, {});
+    REQUIRE(uncached);
+    REQUIRE(uncached->usage.steps > 0);
+}
+
 TEST_CASE("An implicit fixed window reuses only its own checked circulation factor",
           "[aero][UW-D08][J1-D04][J1-D05]") {
     Problem p(0., 2, Transport::Free, true);
@@ -414,11 +501,10 @@ TEST_CASE("An implicit fixed window reuses only its own checked circulation fact
     REQUIRE(next->value.candidate == value.candidate);
     REQUIRE(next->value.mapping == x.mapping);
     REQUIRE(next->value.usage.reservation == fresh->value.usage.reservation);
-    // A fixed free window reuses exactly the vertex kernels. Every
-    // station evaluation and every physical edge still calls P1.
+    // The station evaluations are the only uncached P1 queries.
     const auto& used = next->value.usage;
     const auto facets = next->value.candidate->geometry()->topology().facets().size();
-    const auto other_queries = 2 * next->rows.size() + next->edges.size();
+    const auto other_queries = 2 * next->rows.size();
     REQUIRE(used.steps > 0);
     REQUIRE(used.contour_calls + used.analytic_calls + used.gauss_calls == facets * other_queries);
     REQUIRE(next->value.usage.steps < fresh->value.usage.steps);
@@ -504,11 +590,10 @@ TEST_CASE("Explicit fixed-window columns share only a matching primal reservatio
     REQUIRE(next->value.candidate == first->value.candidate);
     REQUIRE(next->value.usage.reservation == fresh->value.usage.reservation);
     REQUIRE(next->value.usage.steps < fresh->value.usage.steps);
-    // A fixed free window reuses exactly the vertex kernels. Every
-    // station evaluation and every physical edge still calls P1.
+    // The station evaluations are the only uncached P1 queries.
     const auto& used = next->value.usage;
     const auto facets = next->value.candidate->geometry()->topology().facets().size();
-    const auto other_queries = 1 * next->rows.size() + next->edges.size();
+    const auto other_queries = next->rows.size();
     REQUIRE(used.steps > 0);
     REQUIRE(used.contour_calls + used.analytic_calls + used.gauss_calls == facets * other_queries);
     REQUIRE(Samples(*next).data != Samples(*first).data);

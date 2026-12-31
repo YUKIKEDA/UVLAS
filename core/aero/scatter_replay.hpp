@@ -4,9 +4,9 @@
 #include <memory>
 
 namespace uvlas::aero::detail {
-// Only fixed material vertices are eligible. The owner publishes the
+// Use only fixed material vertices and physical edge midpoints. The owner publishes the
 // completed table with the primal state after the tangent succeeds.
-class VertexTerms {
+class FixedScatterTerms {
     struct Entry {
         P1Result result;
         std::array<bool, 3> mask;
@@ -16,23 +16,24 @@ class VertexTerms {
     std::size_t size_{}, used_{};
 
 public:
-    VertexTerms() = default;
-    VertexTerms(const VertexTerms&) = delete;
-    VertexTerms& operator=(const VertexTerms&) = delete;
-    // Keep one complete transport pass or none. The optional storage
+    FixedScatterTerms() = default;
+    FixedScatterTerms(const FixedScatterTerms&) = delete;
+    FixedScatterTerms& operator=(const FixedScatterTerms&) = delete;
+    // Give the complete transport pass priority over edge loads. The optional storage
     // fits within the existing result allowance even with the current
     // local result live, and never grows beyond one kernel workspace.
-    void prepare(P1Cost, std::size_t facets, std::size_t vertices) noexcept;
+    void prepare(P1Cost, std::size_t facets, std::size_t vertices,
+                 std::size_t midpoints = 0) noexcept;
     class Cursor {
-        const VertexTerms* read_{};
-        VertexTerms* write_{};
+        const FixedScatterTerms* read_{};
+        FixedScatterTerms* write_{};
         std::size_t index_{};
         const P1Result* find(const P1Query&, const P1Accuracy&, std::array<bool, 3>, bool);
 
     public:
         Cursor() = default;
-        explicit Cursor(const VertexTerms& saved) : read_(&saved) {}
-        explicit Cursor(VertexTerms& pending) : write_(&pending) {}
+        explicit Cursor(const FixedScatterTerms& saved) : read_(&saved) {}
+        explicit Cursor(FixedScatterTerms& pending) : write_(&pending) {}
         [[nodiscard]] numeric::Result<ScatterResult> scatter(const ScatterInput&, ScatterAccuracy,
                                                              std::stop_token) noexcept;
     };

@@ -324,27 +324,32 @@ numeric::Result<P1Cost> plan_scatter_induction(const ScatterInput& input,
 }
 numeric::Result<ScatterResult> scatter_p1(const ScatterInput& input, ScatterAccuracy accuracy,
                                           std::stop_token stop) noexcept {
-    return VertexTerms::Cursor{}.scatter(input, accuracy, stop);
+    return FixedScatterTerms::Cursor{}.scatter(input, accuracy, stop);
 }
-void VertexTerms::prepare(P1Cost cost, std::size_t facets, std::size_t vertices) noexcept {
+void FixedScatterTerms::prepare(P1Cost cost, std::size_t facets, std::size_t vertices,
+                                std::size_t midpoints) noexcept {
     rows_.reset();
     size_ = used_ = 0;
-    if (!facets || !vertices || cost.result_bytes <= sizeof(P1Result))
+    if (!facets || cost.result_bytes <= sizeof(P1Result))
         return;
     const auto capacity =
         std::min<std::uint64_t>({cost.result_bytes - sizeof(P1Result), cost.workspace_bytes,
                                  std::numeric_limits<std::size_t>::max()});
-    if (vertices > capacity / sizeof(Entry) / facets)
+    const auto queries = capacity / sizeof(Entry) / facets;
+    if (vertices > queries)
+        return;
+    const auto kept = vertices + (midpoints <= queries - vertices ? midpoints : 0);
+    if (!kept)
         return;
     try {
-        rows_ = std::make_unique<Entry[]>(vertices * facets);
-        size_ = vertices * facets;
+        rows_ = std::make_unique<Entry[]>(kept * facets);
+        size_ = kept * facets;
     } catch (const std::bad_alloc&) {
         // Retention is optional; use the original sequential kernel.
     }
 }
-const P1Result* VertexTerms::Cursor::find(const P1Query& q, const P1Accuracy& a,
-                                          std::array<bool, 3> mask, bool constant) {
+const P1Result* FixedScatterTerms::Cursor::find(const P1Query& q, const P1Accuracy& a,
+                                                std::array<bool, 3> mask, bool constant) {
     if (!read_ || index_ >= read_->used_)
         return nullptr;
     const auto& row = read_->rows_[index_++];
@@ -352,17 +357,27 @@ const P1Result* VertexTerms::Cursor::find(const P1Query& q, const P1Accuracy& a,
     const auto& src = r.source;
     const auto& old = r.request;
     if (row.constant != constant || row.mask != mask || src.snapshot != q.snapshot ||
-        src.id != q.id || src.target != q.target ||
-        std::get<SourceVertex>(src.source).id != std::get<SourceVertex>(q.source).id ||
+        src.id != q.id || src.target != q.target || src.source.index() != q.source.index() ||
         src.radius.hi != q.radius.hi || src.radius.lo != q.radius.lo ||
         old.precision != a.precision || old.basis_width != a.basis_width ||
         old.derivative_width != a.derivative_width)
         return nullptr;
+    if (const auto* v = std::get_if<SourceVertex>(&q.source)) {
+        if (std::get<SourceVertex>(src.source).id != v->id)
+            return nullptr;
+    } else {
+        // plan() has already verified the midpoint, physical load edge,
+        // orientation and exclusion at this query.
+        const auto& a0 = std::get<SourceEdge>(src.source);
+        const auto& b0 = std::get<SourceEdge>(q.source);
+        if (a0.id != b0.id || a0.t.hi != b0.t.hi || a0.t.lo != b0.t.lo)
+            return nullptr;
+    }
     return &r;
 }
-numeric::Result<ScatterResult> VertexTerms::Cursor::scatter(const ScatterInput& input,
-                                                            ScatterAccuracy accuracy,
-                                                            std::stop_token stop) noexcept {
+numeric::Result<ScatterResult> FixedScatterTerms::Cursor::scatter(const ScatterInput& input,
+                                                                  ScatterAccuracy accuracy,
+                                                                  std::stop_token stop) noexcept {
     try {
         check(stop);
         const auto reservation = plan_scatter_induction(input, stop);
@@ -404,8 +419,9 @@ numeric::Result<ScatterResult> VertexTerms::Cursor::scatter(const ScatterInput& 
                 mask[j] = mask[j] || piece.midpoint[j] ||
                           (piece.constant && piece.edge_columns[j].empty());
             const auto q = query(input, id);
-            const bool vertex = std::holds_alternative<SourceVertex>(q.source) && !input.station &&
-                                !input.load_midpoint;
+            const bool eligible =
+                !input.station &&
+                (std::holds_alternative<SourceVertex>(q.source) || input.load_midpoint.has_value());
             auto apply = [&](const P1Result& local) {
                 for (std::size_t j = 0; j < 3; ++j) {
                     if (piece.constant) {
@@ -417,7 +433,7 @@ numeric::Result<ScatterResult> VertexTerms::Cursor::scatter(const ScatterInput& 
                 result.facets.push_back(
                     {id, local.branch, piece.exclude, piece.midpoint, local.difference});
             };
-            if (vertex) {
+            if (eligible) {
                 if (const auto* saved = find(q, accuracy.local, mask, piece.constant)) {
                     apply(*saved);
                     continue;
@@ -429,7 +445,7 @@ numeric::Result<ScatterResult> VertexTerms::Cursor::scatter(const ScatterInput& 
                 return std::unexpected(local.error());
             combine(result.usage, local->usage);
             apply(*local);
-            if (vertex && write_ && write_->used_ < write_->size_) {
+            if (eligible && write_ && write_->used_ < write_->size_) {
                 auto& target = write_->rows_[write_->used_++];
                 target.result = std::move(*local);
                 target.mask = mask;

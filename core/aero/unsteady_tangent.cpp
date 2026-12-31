@@ -84,7 +84,7 @@ struct Action {
     const UnsteadySolution& linearization;
     P1Usage& usage;
     Block parent, now;
-    VertexTerms::Cursor terms;
+    FixedScatterTerms::Cursor terms;
     const V wind, dwind, origin, dorigin;
     const Interval h, rho, drho;
     Coefficients old, prior;
@@ -545,7 +545,7 @@ struct FixedTangentPoint::State {
     std::vector<MaterialPosition> positions;
     UnsteadySolution value;
     endpoint::Factor factor;
-    VertexTerms vertices;
+    FixedScatterTerms transport_and_loads;
     bool matches(const UnsteadyInput& x, const UnsteadyLimits& cap, const GeometryKey& key,
                  std::stop_token stop) const {
         const auto& w = *value.parent;
@@ -636,11 +636,12 @@ linearize_unsteady(const UnsteadyInput& input, const UnsteadyDirection& d, Unste
                 if (row.stencil == Stencil::Birth || row.stencil == Stencil::Trapezoid)
                     n = p1::checked_add(n, 1);
             }
-            pending->vertices.prepare(result.value.usage.reservation, facets, n);
-            action.terms = VertexTerms::Cursor(pending->vertices);
+            pending->transport_and_loads.prepare(result.value.usage.reservation, facets, n,
+                                                 result.value.edges.size());
+            action.terms = FixedScatterTerms::Cursor(pending->transport_and_loads);
         }
     } else if (cached) {
-        action.terms = VertexTerms::Cursor(cached->vertices);
+        action.terms = FixedScatterTerms::Cursor(cached->transport_and_loads);
     }
     action.transport();
     action.loads();
