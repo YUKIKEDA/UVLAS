@@ -253,7 +253,10 @@ numeric::Result<Scan> FlutterTrack::scan_chain(std::uint64_t seed, FlutterQueueL
             throw Code::ResourceExceeded;
         rows -= point.roots.size();
         storage<GrowthPoint>(work, 1, 4);
-        chain.push_back(growth_detail::observe(point, parent, qualify, confirm, work));
+        if constexpr (std::is_same_v<Scan, GroupCriticalScan>)
+            chain.push_back(growth_detail::observe(point, parent, qualify, {}, confirm, work));
+        else
+            chain.push_back(growth_detail::observe(point, parent, qualify, confirm, {}, work));
         parent = &point;
     }
     if (!parent)

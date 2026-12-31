@@ -89,21 +89,38 @@ def verify_mode(root, sign, offset_case):
                     raise AssertionError((part, key, axis, value))
 
 
-def verify(model, offset_case):
+def verify(model, offset_case, terminal):
+    pending = None if terminal else {"branch": 1, "attempt": 3, "parent": 2, "speed_m_s": "8"}
     raw = (model.parent / "results" / "status.json").read_bytes()
     status = json.loads(raw)
     if (
         status["ok"]
-        or status["operation"] != "arnoldi.actions"
+        or status["operation"] != ("flutter.coverage_unresolved" if terminal else "arnoldi.actions")
         or status["accepted_trial"] != {"branch": 1, "attempt": 2, "parent": 1, "speed_m_s": "7"}
-        or status["pending_trial"] != {"branch": 1, "attempt": 3, "parent": 2, "speed_m_s": "8"}
+        or status["pending_trial"] != pending
         or (model.parent / "history").exists()
     ):
         raise AssertionError(status)
     if status["unresolved_ranges"] != [
-        {"branch": 1, "lower_m_s": "6", "upper_m_s": "8", "last_accepted_m_s": "7"}
+        {
+            "branch": 1,
+            "lower_m_s": "6",
+            "upper_m_s": "7" if terminal else "8",
+            "last_accepted_m_s": "7",
+            "continuation": "reached_upper" if terminal else "pending",
+        }
     ]:
         raise AssertionError("mechanical continuation cannot narrow spectral coverage")
+    gaps = [
+        "spectral_range",
+        "physical_eligibility",
+        "growth_uncertainty",
+        "mode_correspondence",
+    ]
+    if not terminal:
+        gaps.append("continuation")
+    if status["coverage_gaps"] != gaps:
+        raise AssertionError("incomplete sweep or unqualified modes were not reported")
     spectra = status["accepted_spectra"]
     if status["coverage"] != "unresolved" or len(spectra) != 2:
         raise AssertionError("incorrect accepted prefix")
@@ -127,7 +144,9 @@ def verify(model, offset_case):
             # log(1+x) lies between x-x²/2 and x. The principal angle is ±pi/2.
             x = Fraction(1, 2**70)
             if (
-                root["growth_sign"] != "unresolved"
+                root["multiplier_kind"] != "oscillatory"
+                or root["at_static_boundary"] is not False
+                or root["growth_sign"] != "unresolved"
                 or root["real"] != [0, 0]
                 or root["imag"] != [sign, sign * 2.0**-70]
                 or not 0 < growth[0] <= growth[1]
@@ -148,6 +167,8 @@ def verify(model, offset_case):
 
 
 def check(base, label, selector, offset_case):
+    terminal = selector == "[.public-flutter-terminal]"
+    operation = "flutter.coverage_unresolved" if terminal else "arnoldi.actions"
     saved = base / "seed"
     install(saved, label)
     subprocess.run([fixture, selector], cwd=saved, check=True)
@@ -160,19 +181,19 @@ def check(base, label, selector, offset_case):
     args = [cli, "resume", checkpoint, "--case", case, "--si-requirements", si]
     result = subprocess.run(args, cwd=base, capture_output=True, check=False)
     if (
-        result.returncode != 5
+        result.returncode != (4 if terminal else 5)
         or result.stdout
-        or result.stderr.strip() != b"resume: arnoldi.actions"
+        or result.stderr.strip() != f"resume: {operation}".encode()
     ):
         raise AssertionError((result.returncode, result.stdout, result.stderr))
-    expected = verify(case, offset_case)
+    expected = verify(case, offset_case, terminal)
     if binding:
         case, si = install(base / "python", label)
         answer = uvlas.resume(checkpoint, case=case, si_requirements=si)
         if (
             answer.ok
-            or answer.failure.operation != "arnoldi.actions"
-            or verify(case, offset_case) != expected
+            or answer.failure.operation != operation
+            or verify(case, offset_case, terminal) != expected
         ):
             raise AssertionError("Python restart disagrees with CLI")
     if snapshot(parent) != before:
@@ -196,6 +217,7 @@ def check(base, label, selector, offset_case):
 
 
 for name, tag, offset in (
+    ("solve-flutter-archive-terminal-free-zero", "[.public-flutter-terminal]", False),
     ("solve-flutter-archive-free-zero", "[.public-flutter-save]", False),
     ("solve-flutter-archive-offset-free-zero", "[.public-flutter-offset]", True),
 ):

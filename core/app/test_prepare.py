@@ -283,11 +283,13 @@ class Prepare(unittest.TestCase):
                             "branch": branch,
                             "lower_m_s": "6",
                             "upper_m_s": upper,
+                            "continuation": "pending",
                             "last_accepted_m_s": None,
                         }
                         for branch in branches
                     ],
                 )
+                self.assertNotIn("coverage_gaps", record)
                 self.assertEqual(record["operation"], expected)
                 self.assertEqual(record["code"], 12)
                 if label == "limited":

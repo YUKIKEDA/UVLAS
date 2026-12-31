@@ -416,6 +416,9 @@ add_dependencies(uvlas_cli schema_fixtures)
 add_dependencies(endpoint_history uvlas_cli)
 add_test(NAME flutter_process COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/io/flutter_process.py" $<TARGET_FILE:critical_intervals>)
+add_test(NAME flutter_group_process COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/io/flutter_group_process.py" $<TARGET_FILE:static_plate>
+    "${static_plate_inputs}")
 add_test(NAME endpoint_process COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/coupled/endpoint_process.py" $<TARGET_FILE:endpoint_history>
     $<TARGET_FILE:uvlas_cli> "${schema_inputs}/coupled_transient.json")

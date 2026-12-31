@@ -411,9 +411,11 @@ def make(output, label):
         eigen["limits"]["maximum_order"] = 1000
         archive_case = label in (
             "solve-flutter-archive-free-zero",
+            "solve-flutter-visit-group-free-zero",
             "solve-flutter-archive-fine-free-zero",
             "solve-flutter-archive-long-free-zero",
             "solve-flutter-archive-offset-free-zero",
+            "solve-flutter-archive-terminal-free-zero",
         )
         if archive_case or label in (
             "solve-flutter-scales-free-zero",
@@ -431,6 +433,8 @@ def make(output, label):
                 "budget": 1e-13,
                 "observation": "1",
             }
+        if label == "solve-flutter-archive-terminal-free-zero":
+            analysis["intervals"][0]["upper"] = 7
         if archive_case:
             case["resources"]["checkpoint_temporary_bytes"] = 16 << 20
             case["output"]["checkpoint"] = {
@@ -439,7 +443,13 @@ def make(output, label):
                 "directory": "history",
                 "retain": 3,
             }
-        if archive_case or label == "solve-flutter-limited":
+        if label == "solve-flutter-visit-group-free-zero":
+            analysis["intervals"] = [{"lower": 6, "upper": 7}]
+            analysis["branches"][1]["continuation"] = copy.deepcopy(
+                analysis["branches"][0]["continuation"]
+            )
+            case["output"]["checkpoint"].update(every_steps=1, retain=4)
+        elif archive_case or label == "solve-flutter-limited":
             eigen["limits"]["maximum_forward"] = 1
         if label in ("solve-flutter-refined-wide-search", "solve-flutter-archive-fine-free-zero"):
             analysis["step"] = 0.125
@@ -618,6 +628,7 @@ for name in [
     "solve-flutter-quarter-wide-search",
     "solve-flutter-limited",
     "solve-flutter-visit-free-zero",
+    "solve-flutter-visit-group-free-zero",
     "solve-flutter-visit-global-free-zero",
     "solve-flutter-visit-local-free-zero",
     "solve-flutter-all",
@@ -632,6 +643,7 @@ for name in [
     "solve-flutter-archive-fine-free-zero",
     "solve-flutter-archive-long-free-zero",
     "solve-flutter-archive-offset-free-zero",
+    "solve-flutter-archive-terminal-free-zero",
     "solve-flutter-restricted-free-zero",
     "solve-flutter-zero-seed",
     "solve-flutter-complex",

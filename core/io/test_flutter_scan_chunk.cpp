@@ -44,6 +44,8 @@ TEST_CASE("No flutter observations means no scan chunks", "[IO4-06][J1-D08]") {
 struct Probe final : app::FlutterVisitor {
     FlutterTrack track{cap, {2, 100000}};
     std::size_t count = 2;
+    const FlutterScanEvidence* snapshot{};
+    std::vector<std::vector<CheckpointChunk>> prefixes;
     num::Result<void> visit(const FlutterSearch& search, const FlutterBranch& branch,
                             const FlutterInterval&, const FlutterTrial& t, CaseHistory::Owner h,
                             const std::stop_token& stop) noexcept override try {
@@ -73,10 +75,21 @@ struct Probe final : app::FlutterVisitor {
         return std::unexpected(Failure(Code::InvalidInput, "test.visit"));
     }
     num::Result<void> accepted(const FlutterQueue&, std::span<const CaseHistory::Parent>,
-                               const FlutterProgress&, const std::stop_token&) noexcept override {
+                               const FlutterProgress&,
+                               const std::stop_token& stop) noexcept override try {
+        if (snapshot) {
+            auto saved = flutter_scan_chunks(track, limits, cap, bytes, stop, *snapshot);
+            if (!saved)
+                return std::unexpected(saved.error());
+            prefixes.push_back(std::move(*saved));
+        }
         if (track.points().size() == 4)
             return std::unexpected(Failure(Code::Cancelled, "test.four"));
         return {};
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(Failure(Code::ResourceExceeded, "test.snapshot"));
+    } catch (...) {
+        return std::unexpected(Failure(Code::InvalidInput, "test.snapshot"));
     }
 };
 TEST_CASE("Flutter scan rechecks unresolved signs, modes and angles across interrupted branches",
@@ -322,6 +335,112 @@ TEST_CASE("Flutter scan replays individual evidence independently on interleaved
     auto replay = load(missing);
     REQUIRE_FALSE(replay);
     REQUIRE(std::string_view(replay.error().operation.data()) == "test.link");
+}
+TEST_CASE("Group scans verify every stored branch before visiting the remaining points",
+          "[CS-02][J1-D07][J1-D08][IO4-06]") {
+    const auto dir = std::filesystem::path(UVLAS_PLATE_INPUTS);
+    const auto checked = app::load_case(dir / "solve-flutter-visit-free-zero.json");
+    REQUIRE(checked);
+    // Independent test evidence for one two-dimensional subspace per branch.
+    // A wrong correspondence at one cut must stop before inspecting its suffix.
+    std::uint64_t seen = 0, changed = 0;
+    const FlutterScanEvidence evidence{
+        [&](const TrackedSpectrum& p, std::size_t j) -> num::Result<ModeQualification> {
+            seen = std::max(seen, p.trial.attempt);
+            return ModeQualification{Rational(j + (p.trial.attempt == changed ? 2 : 1), 16), true};
+        },
+        [](const auto&, std::size_t, const auto&, std::size_t) -> num::Result<bool> {
+            return std::unexpected(Failure(Code::InvalidInput, "test.individual"));
+        },
+        [](const TrackedSpectrum& a, const TrackedSpectrum& b,
+           const num::RootGroup& group) -> num::Result<bool> {
+            return a.trial.branch == b.trial.branch && a.trial.attempt == b.trial.parent &&
+                   group.reference.size() == 2 && group.observed.size() == 2;
+        }};
+    Probe probe;
+    probe.snapshot = &evidence;
+    const auto visit =
+        app::visit_flutter(*checked, dir / "solve-flutter-visit-free-zero.si", probe);
+    REQUIRE_FALSE(visit);
+    REQUIRE(std::string_view(visit.error().operation.data()) == "test.four");
+    REQUIRE(probe.prefixes.size() == 4);
+    const auto& track = probe.track;
+    std::vector<GroupCriticalScan> expected;
+    for (unsigned seed : {1U, 2U}) {
+        auto direct = track.scan_groups(seed, limits, evidence.qualify, evidence.confirm_group);
+        REQUIRE(direct);
+        REQUIRE_FALSE(direct->interrupted);
+        REQUIRE(direct->intervals.size() == 1);
+        const auto& hit = direct->intervals.front();
+        REQUIRE(hit.lower.attempt == seed);
+        REQUIRE(hit.upper.attempt == seed + 2);
+        REQUIRE(hit.lower.members == std::vector<std::size_t>{0, 1});
+        REQUIRE(hit.upper.members == hit.lower.members);
+        REQUIRE(hit.lower.growth.upper < 0);
+        REQUIRE(hit.upper.growth.lower > 0);
+        expected.push_back(std::move(*direct));
+    }
+    const auto replay = [&](std::size_t count, const auto& blocks,
+                            const FlutterScanEvidence& proof) {
+        return resume_flutter_group_scans(blocks, count, track, limits, cap, bytes, proof);
+    };
+    for (std::size_t cut = 1; cut <= 4; ++cut) {
+        CAPTURE(cut);
+        auto& blocks = probe.prefixes.at(cut - 1);
+        std::ranges::reverse(blocks);
+        const auto resumed = replay(cut, blocks, evidence);
+        REQUIRE(resumed);
+        REQUIRE(*resumed == expected);
+        REQUIRE_FALSE(replay(cut - 1, blocks, evidence));
+        REQUIRE_FALSE(replay(cut + 1, blocks, evidence));
+        for (changed = 1; changed <= cut; ++changed) {
+            seen = 0;
+            const auto stale = replay(cut, blocks, evidence);
+            REQUIRE_FALSE(stale);
+            REQUIRE(stale.error().code == Code::CheckpointCorrupt);
+            REQUIRE(seen == cut);
+        }
+        changed = 0;
+    }
+    const auto& three = probe.prefixes.at(2);
+    auto unconfirmed = evidence;
+    unconfirmed.confirm_group = {};
+    seen = 0;
+    REQUIRE_FALSE(replay(3, three, unconfirmed));
+    REQUIRE(seen == 3);
+    auto missing = three;
+    missing.pop_back();
+    REQUIRE_FALSE(replay(3, missing, evidence));
+    const auto& full = probe.prefixes.back();
+    const auto individual =
+        restore_flutter_scan_chunks(full, track, limits, cap, bytes, {}, evidence);
+    REQUIRE(individual);
+    REQUIRE(individual->size() == 2);
+    for (const auto& scan : *individual) {
+        REQUIRE(scan.interrupted);
+        REQUIRE(scan.intervals.empty());
+    }
+    const auto old = flutter_scan_chunks(track, limits, cap, bytes);
+    REQUIRE(old);
+    const auto unresolved = replay(4, *old, {});
+    REQUIRE(unresolved);
+    REQUIRE(unresolved->size() == 2);
+    for (const auto& scan : *unresolved) {
+        REQUIRE(scan.interrupted);
+        REQUIRE(scan.intervals.empty());
+    }
+    REQUIRE_FALSE(replay(4, *old, evidence));
+    REQUIRE_FALSE(replay(4, full, {}));
+    std::stop_source stop;
+    stop.request_stop();
+    auto cancelled =
+        resume_flutter_group_scans(full, 4, track, limits, cap, bytes, evidence, stop.get_token());
+    REQUIRE_FALSE(cancelled);
+    REQUIRE(cancelled.error().code == Code::Cancelled);
+    const auto tiny =
+        resume_flutter_group_scans(three, 3, track, {32768, 7, 4}, cap, bytes, evidence);
+    REQUIRE_FALSE(tiny);
+    REQUIRE(tiny.error().code == Code::ResourceExceeded);
 }
 #endif
 } // namespace

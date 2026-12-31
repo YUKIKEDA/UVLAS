@@ -102,8 +102,8 @@ python3 -B "$scripts/check_speeds.py" cli-2.json
 ./export "$python" checkpoint-3 >python-3.json
 cmp cli-3.json python-3.json
 python3 -B "$scripts/check_speeds.py" cli-3.json
-python3 -B "$scripts/check_terminal.py" cli-3.json "$cli/results/status.json"
-python3 -B "$scripts/test_terminal.py" cli-3.json "$cli/results/status.json"
+python3 -B "$scripts/check_terminal.py" cli-3.json "$cli/results/status.json" --legacy
+python3 -B "$scripts/test_terminal.py" cli-3.json "$cli/results/status.json" --legacy
 ~~~
 
 ## 4行から8行への比較条件
@@ -186,6 +186,18 @@ python3 -B "$scripts/../compare_four_rows.py" "$two_four/fine" "$four_eight/coar
 
 7 m/sまで（`--through 2`）でも、通算9反復で6ファイルが一致した。CLIの累計は3,362.957秒、Pythonは3,393.959秒だった。
 
+8 m/sまで（`--through 3`）で通算13反復、8ファイルが一致した。累計はCLIが5,566.661秒、Pythonが5,621.831秒だった。
+両版の `status.json` は[共通の項目を全て照合](check_extensions.py)した。Python側の版で加わった6個の右固有対について、
+次数948、残差の上界と保存値の一致、正規化誤差の上界が許容値以内であることを確かめた。
+次の時刻の力とモーメントは実部と虚部の計72成分を原点とともに保存値と照合した。
+6個の次数・残差・正規化誤差と72成分の求解誤差を一つずつ変えた90例を拒否した。
+数値と真偽値を入れ替えた3例も拒否した。探索域の認定は未了である。
+
+~~~sh
+./export "$two_four/fine" checkpoint-3 >half-3.json
+python3 -B "$scripts/check_extensions.py" half-3.json "$two_four/fine/results/status.json" "$four_eight/coarse/results/status.json"
+~~~
+
 ## 8 m/sまで刻みを半分にした結果
 
 上の7 m/sの手順で第3世代を比較した。2行と4行の記録から製品の復元処理を経て比較した結果と、
@@ -258,3 +270,12 @@ Linux、GCC 14、Release。CLIと各保存記録の取り出しには `2e729da4`
 
 [合成候補の試験](../../../../core/io/test_static_plate.cpp)で刻み半減と保持時間変更の各8経路を調べる。
 上記の実測は各組を個別に取り出して照合した結果である。別ビルドの保存記録を新しい比較処理で直接復元した結果は含まない。
+
+### 未解決理由を含む最終出力の照合
+
+[未解決理由を追加した版](../flutter-directory.md#平衡枝の到達点と安定性を判定できない理由)では
+`check_terminal.py` と `test_terminal.py` に `--legacy` を付けずに実行する。
+3点を受理したときは、平衡枝が上端に達し、モードの探索範囲・適格性・総不確かさ・対応が未確認のまま残る。
+6個の乗数を二語から復元して種類と静的な境界の判定も照合する。
+旧版の実出力にこの試験用の欄を加えたデータでは64例の変更を検出した。
+旧版そのものの47例と区別する。この試験用データは新しい版での3風速の実行結果には数えない。

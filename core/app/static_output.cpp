@@ -81,6 +81,44 @@ std::string trial_json(const std::optional<FlutterTrial>& t) {
            ",\"parent\":" + std::to_string(t->parent) + ",\"speed_m_s\":\"" + t->speed.str() +
            "\"}";
 }
+std::string_view continuation_name(FlutterState state) {
+    using enum FlutterState;
+    switch (state) {
+    case Pending:
+        return "pending";
+    case ReachedUpper:
+        return "reached_upper";
+    case NoIncrement:
+        return "no_increment";
+    case PointLimit:
+        return "point_limit";
+    case RetryLimit:
+        return "retry_limit";
+    case NeedsArclength:
+        return "needs_arclength";
+    case LimitPoint:
+        return "limit_point";
+    case AmbiguousBranch:
+        return "ambiguous_branch";
+    case Rejected:
+        return "rejected";
+    }
+    throw Code::InvalidInput;
+}
+std::string_view multiplier_name(numeric::RootKind kind) {
+    using enum numeric::RootKind;
+    switch (kind) {
+    case Zero:
+        return "zero";
+    case PositiveReal:
+        return "positive_real";
+    case NegativeReal:
+        return "negative_real";
+    case Oscillatory:
+        return "oscillatory";
+    }
+    throw Code::InvalidInput;
+}
 std::string_view angle_name(numeric::AngleDecision angle) {
     using enum numeric::AngleDecision;
     switch (angle) {
@@ -157,7 +195,10 @@ void spectra_json(std::ostream& out, const FlutterStatus& status) {
     out << std::setprecision(std::numeric_limits<double>::max_digits10)
         << R"(,"coverage":"unresolved","accepted_spectra":[)";
     bool first = true;
+    bool finite_growth = false;
+    bool linked = false;
     for (const auto& p : status.spectra->points()) {
+        linked |= p.trial.parent != 0;
         out << (first ? "" : ",") << R"({"trial":)" << trial_json(p.trial) << R"(,"step_s":")"
             << p.trial.step.str() << R"(","roots":[)";
         first = false;
@@ -165,9 +206,12 @@ void spectra_json(std::ostream& out, const FlutterStatus& status) {
             const auto& root = p.roots[i];
             const auto& z = root.pair.eigenvalue;
             out << (i ? "," : "") << R"({"real":[)" << z.real.hi << ',' << z.real.lo
-                << R"(],"imag":[)" << z.imag.hi << ',' << z.imag.lo
-                << R"(],"growth_sign":"unresolved","principal":)";
+                << R"(],"imag":[)" << z.imag.hi << ',' << z.imag.lo << R"(],"multiplier_kind":")"
+                << multiplier_name(root.rates.kind) << R"(","at_static_boundary":)"
+                << (root.rates.at_static_boundary ? "true" : "false")
+                << R"(,"growth_sign":"unresolved","principal":)";
             if (const auto& rates = root.rates.principal) {
+                finite_growth = true;
                 out << R"({"growth_per_s":)";
                 bounds(out, rates->growth);
                 out << R"(,"angular_frequency_rad_s":)";
@@ -190,6 +234,17 @@ void spectra_json(std::ostream& out, const FlutterStatus& status) {
         }
         out << "]}";
         if (p.trial == *status.accepted) {
+            // Only this prefix was accepted. Neither MAC groups nor the
+            // arithmetic widths in principal rates are physical evidence.
+            out << R"(],"coverage_gaps":["spectral_range","physical_eligibility")";
+            if (finite_growth)
+                out << R"(,"growth_uncertainty")";
+            if (linked)
+                out << R"(,"mode_correspondence")";
+            if (std::ranges::any_of(status.unresolved, [](const auto& range) {
+                    return range.state != FlutterState::ReachedUpper;
+                }))
+                out << R"(,"continuation")";
             out << ']';
             return;
         }
@@ -205,6 +260,7 @@ void flutter_json(std::ostream& out, const FlutterStatus& status) {
         for (const auto& range : status.unresolved) {
             out << (first ? "" : ",") << R"({"branch":)" << range.branch << R"(,"lower_m_s":")"
                 << range.interval.lower.str() << R"(","upper_m_s":")" << range.interval.upper.str()
+                << R"(","continuation":")" << continuation_name(range.state)
                 << R"(","last_accepted_m_s":)";
             if (range.accepted)
                 out << '"' << range.accepted->str() << '"';

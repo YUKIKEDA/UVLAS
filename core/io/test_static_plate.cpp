@@ -21,6 +21,7 @@
 #include "io/flutter_mode_chunk.hpp"
 #include "io/flutter_queue_chunk.hpp"
 #include "io/flutter_refinement.hpp"
+#include "io/flutter_scan_chunk.hpp"
 #include "io/flutter_search.hpp"
 #include "io/flutter_track.hpp"
 #include "io/prepare_static_plate.hpp"
@@ -799,6 +800,16 @@ TEST_CASE("Flutter failure publishes exact trial speeds and the limiting residua
     state.requirements = SourceDigest{};
     state.accepted = FlutterTrial{{}, {}, Rational(1, 4), 1, 3, 0, {}, 6};
     state.pending = FlutterTrial{{}, {}, Rational(1, 4), 1, 5, 3, 6, Rational(19, 3)};
+    const std::array states{
+        FlutterState::Pending,    FlutterState::ReachedUpper,    FlutterState::NoIncrement,
+        FlutterState::PointLimit, FlutterState::RetryLimit,      FlutterState::NeedsArclength,
+        FlutterState::LimitPoint, FlutterState::AmbiguousBranch, FlutterState::Rejected};
+    for (const auto value : states)
+        state.unresolved.push_back({state.unresolved.size() + 1,
+                                    {6, 8},
+                                    3,
+                                    value == FlutterState::ReachedUpper ? 8 : 6,
+                                    value});
     state.residual = app::FlutterStatus::Rejection{2, {902, 0.25, 0.125, 0.375, 0.0625}};
     auto publish = [&]() {
         return app::publish_static(
@@ -816,6 +827,14 @@ TEST_CASE("Flutter failure publishes exact trial speeds and the limiting residua
     };
     const auto raw = read();
     REQUIRE(raw.contains("\"last_accepted\":3,"));
+    std::size_t pos = 0;
+    for (const auto name :
+         {"pending", "reached_upper", "no_increment", "point_limit", "retry_limit",
+          "needs_arclength", "limit_point", "ambiguous_branch", "rejected"}) {
+        pos = raw.find(std::string(R"("continuation":")") + name + '"', pos);
+        REQUIRE(pos != std::string::npos);
+        ++pos;
+    }
     REQUIRE(
         raw.contains(R"("accepted_trial":{"branch":1,"attempt":3,"parent":0,"speed_m_s":"6"})"));
     REQUIRE(
@@ -3052,11 +3071,68 @@ TEST_CASE("Read checked modes without solving the previous equilibrium",
     REQUIRE(mode_disk::commit(root, 5, mode_ids(), std::span{&*encoded, 1}, mode_plan));
 }
 namespace {
+void capture_test_point(const std::string& label, const FlutterTrial& trial,
+                        FlutterProgress& progress, CaseHistory::Parent& parent, FlutterQueue& queue,
+                        FlutterTrack& track, uvlas::app::FlutterArchive& archive, bool crossing,
+                        std::vector<TrackedSpectrum>* synthetic) {
+    namespace num = uvlas::numeric;
+    auto input = flutter_point(label, trial.branch, trial.speed, progress);
+    REQUIRE(input);
+    if (!progress.window()) {
+        const auto clock = num::ExecutionBudget::start(progress.start, input->numerics().execution);
+        REQUIRE(clock);
+        progress = FlutterProgress(*clock);
+    }
+    auto cfg = run_limits();
+    cfg.wake_intervals = input->plate().input().data().window->intervals;
+    const auto controls = history_controls(cfg);
+    const uvlas::coupled::transfer::Key k{1, trial.attempt, input->plate().input().data().shell, 1,
+                                          1};
+    auto result = parent
+                      ? CaseHistory::continue_flutter(std::move(*input), k, cfg, controls, *parent)
+                      : CaseHistory::prepare_flutter(std::move(*input), k, cfg, controls);
+    REQUIRE(result);
+    auto& h = **result;
+    const auto used = h.execution();
+    REQUIRE(used);
+    progress.iterations += used->spent.iterations;
+    parent = h.anchor();
+    const auto key = h.endpoint_key();
+    auto d = h.history_diagonal(admission.each, trace.bytes);
+    REQUIRE(d);
+    const auto policy = read_flutter_arnoldi(h.input(), h.order(), admission);
+    REQUIRE(policy);
+    const ModeBinding binding{trial, *policy, {key.model, key.trial, key.generation, 1, 1, 1, 1, 1},
+                              *d,    key,     h.endpoint().origin};
+    // Synthetic regularity and right pairs are confined to these tests.
+    // Reverse the two conjugates on the growing side of a group crossing.
+    auto roots = manufactured_modes(binding, h.order(), crossing && !trial.parent);
+    if (crossing && trial.parent)
+        std::ranges::reverse(roots);
+    const auto n = regular_spectrum_order(h.input());
+    REQUIRE(n);
+    const CaseHistory::Regularity proof{
+        {num::BranchKind::Regular, {*n, *n}, {*n, *n}, Rational(17, 31)}, 4096, 321};
+    if (synthetic) {
+        TrackedSpectrum point{trial, roots, {}, {}, {}, proof};
+        for (const auto& root_mode : point.roots) {
+            auto field = FlutterMode::prepare(h, root_mode.pair, binding.stamp, trace);
+            REQUIRE(field);
+            point.modes.push_back(std::move(*field));
+        }
+        synthetic->push_back(std::move(point));
+    }
+    REQUIRE(track.append(
+        archive.search, trial, h, binding.stamp, roots.size(),
+        [&](std::size_t i) -> num::Result<CheckedMode> { return std::move(roots.at(i)); }, {},
+        proof));
+    REQUIRE(archive.capture(h, binding, track.points().back(), {}));
+    REQUIRE(queue.submit(trial, trial.from ? FlutterReport::Corrected : FlutterReport::Seed));
+}
 void save_two_point_session(const std::filesystem::path& root, const std::string& label,
                             std::vector<TrackedSpectrum>* synthetic = nullptr) {
     namespace app = uvlas::app;
     namespace fs = std::filesystem;
-    namespace num = uvlas::numeric;
     auto source = app::load_case(root / "case.json");
     REQUIRE(source);
     FlutterProgress progress;
@@ -3076,58 +3152,8 @@ void save_two_point_session(const std::filesystem::path& root, const std::string
         REQUIRE(*next);
         const auto& trial = **next;
         REQUIRE(trial.speed == speed);
-        auto input = flutter_point(label, 1, speed, progress);
-        REQUIRE(input);
-        if (!parent) {
-            const auto clock =
-                num::ExecutionBudget::start(progress.start, input->numerics().execution);
-            REQUIRE(clock);
-            progress = FlutterProgress(*clock);
-        }
-        auto cfg = run_limits();
-        cfg.wake_intervals = input->plate().input().data().window->intervals;
-        const auto controls = history_controls(cfg);
-        const uvlas::coupled::transfer::Key k{1, trial.attempt, input->plate().input().data().shell,
-                                              1, 1};
-        auto result =
-            parent ? CaseHistory::continue_flutter(std::move(*input), k, cfg, controls, *parent)
-                   : CaseHistory::prepare_flutter(std::move(*input), k, cfg, controls);
-        REQUIRE(result);
-        auto& h = **result;
-        const auto used = h.execution();
-        REQUIRE(used);
-        progress.iterations += used->spent.iterations;
-        parent = h.anchor();
-        const auto key = h.endpoint_key();
-        auto d = h.history_diagonal(admission.each, trace.bytes);
-        REQUIRE(d);
-        const auto policy = read_flutter_arnoldi(h.input(), h.order(), admission);
-        REQUIRE(policy);
-        const ModeBinding binding{
-            trial, *policy, {key.model, key.trial, key.generation, 1, 1, 1, 1, 1},
-            *d,    key,     h.endpoint().origin};
-        // Manufactured evidence is confined to the test process. The
-        // pending point uses the actual one-action Case limit.
-        auto roots = manufactured_modes(binding, h.order());
-        const auto n = regular_spectrum_order(h.input());
-        REQUIRE(n);
-        const CaseHistory::Regularity proof{
-            {num::BranchKind::Regular, {*n, *n}, {*n, *n}, Rational(17, 31)}, 4096, 321};
-        if (synthetic) {
-            TrackedSpectrum point{trial, manufactured_modes(binding, h.order()), {}, {}, {}, proof};
-            for (const auto& root_mode : point.roots) {
-                auto field = FlutterMode::prepare(h, root_mode.pair, binding.stamp, trace);
-                REQUIRE(field);
-                point.modes.push_back(std::move(*field));
-            }
-            synthetic->push_back(std::move(point));
-        }
-        REQUIRE(track.append(
-            archive.search, trial, h, binding.stamp, roots.size(),
-            [&](std::size_t i) -> num::Result<CheckedMode> { return std::move(roots.at(i)); }, {},
-            proof));
-        REQUIRE(archive.capture(h, binding, track.points().back(), {}));
-        REQUIRE(queue->submit(trial, trial.from ? FlutterReport::Corrected : FlutterReport::Seed));
+        capture_test_point(label, trial, progress, parent, *queue, track, archive, false,
+                           synthetic);
         auto saved = archive.publish(*queue, track, progress, {});
         if (!saved)
             FAIL(saved.error().operation.data()
@@ -3138,6 +3164,143 @@ void save_two_point_session(const std::filesystem::path& root, const std::string
     REQUIRE_FALSE(archive.publish(*queue, track, progress, {}));
 }
 } // namespace
+TEST_CASE("A fresh process rechecks both groups and visits only pending branch points",
+          "[.flutter-group-process][CS-02][J1-D07][J1-D08][IO4-06]") {
+    namespace app = uvlas::app;
+    namespace fs = std::filesystem;
+    namespace num = uvlas::numeric;
+    const auto root = fs::current_path();
+    const auto si = root / "source.si";
+    const auto checked = app::load_case(root / "case.json");
+    REQUIRE(checked);
+    const auto validated = num::ExecutionBudget::Clock::now();
+    auto session = app::prepare_flutter_session(*checked, si, nullptr, validated);
+    REQUIRE(session);
+    REQUIRE(session->archive);
+    auto& archive = *session->archive;
+    const auto capacity = archive.limits.manifest.chunk_bytes;
+    // Synthetic qualifications only. The public archive takes no such
+    // evidence, and must not consume this as a physically certified run.
+    const FlutterScanEvidence evidence{
+        [](const TrackedSpectrum& p, std::size_t j) -> num::Result<ModeQualification> {
+            return ModeQualification{Rational(0x1p-75),
+                                     p.roots.at(j).rates.kind == num::RootKind::Oscillatory};
+        },
+        {},
+        [](const TrackedSpectrum& a, const TrackedSpectrum& b,
+           const num::RootGroup& group) -> num::Result<bool> {
+            return a.trial.branch == b.trial.branch && a.trial.attempt == b.trial.parent &&
+                   group.reference.size() == 2 && group.observed.size() == 2;
+        }};
+    FlutterTrack track{trace, {2, 100000}};
+    auto queue = FlutterQueue::make(archive.search, archive.queue);
+    REQUIRE(queue);
+    std::vector<CaseHistory::Parent> parents(archive.search.covered_branches.size());
+    REQUIRE(parents.size() == 2);
+    FlutterProgress progress;
+    progress.start = validated;
+    const std::string label = "solve-flutter-visit-group-free-zero";
+    std::uint64_t cut{};
+    std::vector<CheckpointChunk> prefix;
+    if (fs::exists(root / "restart")) {
+        std::ifstream file_in(root / "restart");
+        REQUIRE(file_in >> cut);
+        REQUIRE(cut >= 1);
+        REQUIRE(cut <= 4);
+        const auto input = flutter_point(label, 1, 6, progress);
+        REQUIRE(input);
+        auto saved = acquire_flutter(root / ("checkpoint-" + std::to_string(cut)), archive.ids,
+                                     archive.limits, FlutterContents::AllPoints, validated,
+                                     input->numerics().execution);
+        REQUIRE(saved);
+        REQUIRE(saved->saved.number == cut);
+        auto resumed =
+            app::restore_sweep(*checked, si, saved->schedule, saved->spectra, saved->points,
+                               saved->budget, capacity, {}, CaseHistory::AnchorSlot::Trial);
+        if (!resumed)
+            FAIL(resumed.error().operation.data()
+                 << " code " << static_cast<int>(resumed.error().code));
+        REQUIRE(resumed->trials.size() == cut);
+        queue = resume_flutter_queue(archive.search, archive.queue, resumed->trials,
+                                     saved->schedule, trace, capacity);
+        REQUIRE(queue);
+        parents = std::move(resumed->parents);
+        track = std::move(resumed->track);
+        progress = FlutterProgress(saved->budget);
+        prefix = std::move(saved->critical);
+        REQUIRE_FALSE(restore_flutter_scan_chunks(prefix, track, archive.queue, trace, capacity));
+        REQUIRE(resume_flutter_group_scans(prefix, cut, track, archive.queue, trace, capacity,
+                                           evidence));
+        archive.points = std::move(saved->points);
+        archive.spectra = std::move(saved->spectra);
+        for (const auto* blocks : {&archive.points, &archive.spectra})
+            for (const auto& chunk : *blocks) {
+                REQUIRE(chunk.bytes.size() <= archive.remaining);
+                archive.remaining -= chunk.bytes.size();
+            }
+    }
+    std::ofstream visited(root / "visited");
+    for (;;) {
+        auto next = queue->next();
+        REQUIRE(next);
+        if (!*next)
+            break;
+        const auto& t = **next;
+        REQUIRE(t.attempt == track.points().size() + 1);
+        REQUIRE(t.attempt > cut);
+        visited << t.attempt << '\n';
+        const auto& branches = archive.search.covered_branches;
+        const auto index = std::ranges::find(branches, t.branch) - branches.begin();
+        auto& parent = parents.at(static_cast<std::size_t>(index));
+        REQUIRE(bool(parent) == t.from.has_value());
+        capture_test_point(label, t, progress, parent, *queue, track, archive, true, nullptr);
+        auto scans = flutter_scan_chunks(track, archive.queue, trace, capacity, {}, evidence);
+        REQUIRE(scans);
+        auto budget = progress.checkpoint_budget();
+        REQUIRE(budget);
+        auto published =
+            commit_flutter(root, t.attempt, archive.ids, archive.search, *queue, archive.points,
+                           archive.spectra, *scans, *budget, trace, archive.limits);
+        if (!published)
+            FAIL(published.error().operation.data()
+                 << " code " << static_cast<int>(published.error().code));
+    }
+    REQUIRE(track.points().size() == 4);
+    std::vector<GroupCriticalScan> groups;
+    if (cut) {
+        auto resumed = resume_flutter_group_scans(prefix, cut, track, archive.queue, trace,
+                                                  capacity, evidence);
+        REQUIRE(resumed);
+        groups = std::move(*resumed);
+    } else {
+        for (unsigned seed : {1U, 2U}) {
+            auto full =
+                track.scan_groups(seed, archive.queue, evidence.qualify, evidence.confirm_group);
+            REQUIRE(full);
+            groups.push_back(std::move(*full));
+        }
+    }
+    REQUIRE(groups.size() == 2);
+    std::ofstream out(root / "intervals");
+    for (const auto& g : groups) {
+        REQUIRE_FALSE(g.interrupted);
+        REQUIRE(g.intervals.size() == 1);
+        const auto& hit = g.intervals.front();
+        REQUIRE(hit.lower.speed == 6);
+        REQUIRE(hit.upper.speed == 7);
+        REQUIRE(hit.lower.growth.upper < 0);
+        REQUIRE(hit.upper.growth.lower > 0);
+        out << g.seed.branch << ' ' << g.seed.attempt << '\n';
+        for (const auto* end : {&hit.lower, &hit.upper}) {
+            REQUIRE(end->members == std::vector<std::size_t>{0, 1});
+            out << end->attempt << ' ' << end->speed << ' ' << end->growth.lower << ' '
+                << end->growth.upper << '\n';
+        }
+    }
+    REQUIRE(out.flush().good());
+    REQUIRE(visited.flush().good());
+}
+
 TEST_CASE("Prepare a two-point archive for the public flutter resume test",
           "[.public-flutter-save][CS-02][CS-03][IO4-06][J1-D08]") {
     save_two_point_session(std::filesystem::current_path(), "solve-flutter-archive-free-zero");
@@ -3146,6 +3309,11 @@ TEST_CASE("Prepare a two-point archive with an offset moment origin and backward
           "[.public-flutter-offset][CS-02][CS-03][IO4-06][J1-D08]") {
     save_two_point_session(std::filesystem::current_path(),
                            "solve-flutter-archive-offset-free-zero");
+}
+TEST_CASE("Prepare a completed continuation with no physical coverage proof",
+          "[.public-flutter-terminal][CS-02][CS-03][IO4-06][J1-D08]") {
+    save_two_point_session(std::filesystem::current_path(),
+                           "solve-flutter-archive-terminal-free-zero");
 }
 TEST_CASE("Restored sessions compare only the same accepted trial in both windows",
           "[CS-02][IO4-06][J1-D07][N4-08]") {

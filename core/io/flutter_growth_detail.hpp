@@ -2,16 +2,16 @@
 #include "io/flutter_track.hpp"
 #include "structure/pg_chart_detail.hpp"
 
-#include <type_traits>
 #include <utility>
 
 namespace uvlas::io::growth_detail {
 // The caller charges the chain and validates its trial budget. Build the
 // observations from the checked spectrum, never from a checkpoint's signs.
-template <class Link>
-GrowthPoint observe(const TrackedSpectrum& point, const TrackedSpectrum* parent,
-                    const FlutterTrack::Qualify& qualify, const Link& confirm,
-                    structure::trace_detail::Work& work) {
+inline GrowthPoint observe(const TrackedSpectrum& point, const TrackedSpectrum* parent,
+                           const FlutterTrack::Qualify& qualify,
+                           const FlutterTrack::Confirm& confirm,
+                           const FlutterTrack::ConfirmGroup& confirm_group,
+                           structure::trace_detail::Work& work) {
     using namespace structure::chart_detail;
     const auto n = point.roots.size();
     if (!n || point.modes.size() != n || point.angles.size() != point.from_parent.size())
@@ -53,18 +53,17 @@ GrowthPoint observe(const TrackedSpectrum& point, const TrackedSpectrum* parent,
         work.reserve<std::size_t>(group.reference.size());
         work.reserve<std::size_t>(group.observed.size());
         bool confirmed = false;
-        if (parent && confirm && angle == numeric::AngleDecision::Within &&
+        if (parent && angle == numeric::AngleDecision::Within &&
             group.reference.size() == group.observed.size()) {
-            if constexpr (std::is_same_v<Link, FlutterTrack::ConfirmGroup>) {
-                if (group.reference.size() > 1) {
-                    auto result = confirm(*parent, point, group);
-                    if (!result)
-                        throw result.error();
-                    confirmed = *result;
-                }
-            } else if (group.reference.size() == 1) {
+            const auto n_members = group.reference.size();
+            if (n_members == 1 && confirm) {
                 auto result =
                     confirm(*parent, group.reference.front(), point, group.observed.front());
+                if (!result)
+                    throw result.error();
+                confirmed = *result;
+            } else if (n_members > 1 && confirm_group) {
+                auto result = confirm_group(*parent, point, group);
                 if (!result)
                     throw result.error();
                 confirmed = *result;
