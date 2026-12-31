@@ -554,6 +554,16 @@ numeric::Result<void> visit_flutter(const io::CheckedCase& checked, const std::f
                      : io::FlutterQueue::make(*search, caps, stop);
     if (!queue)
         return std::unexpected(queue.error());
+    // Transfer the final ranges on every exit without copying the journal
+    // or allocating in a failure path.
+    struct ReportRanges {
+        FlutterStatus* output;
+        io::FlutterQueue& schedule;
+        ~ReportRanges() {
+            if (output)
+                output->unresolved = std::move(schedule).release_ranges();
+        }
+    } report_ranges{status, *queue};
     if (auto valid = check_ranges(*search, *queue); !valid)
         return std::unexpected(valid.error());
     std::vector<io::CaseHistory::Parent> anchors(search->covered_branches.size());

@@ -86,6 +86,9 @@ public:
         return ranges_;
     }
     std::span<const FlutterRange> ranges() const&& = delete;
+    [[nodiscard]] std::vector<FlutterRange> release_ranges() && noexcept {
+        return std::move(ranges_);
+    }
     [[nodiscard]] std::span<const FlutterAttempt> journal() const& noexcept {
         return journal_;
     }

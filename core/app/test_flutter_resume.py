@@ -42,6 +42,10 @@ def verify(model):
         or (model.parent / "history").exists()
     ):
         raise AssertionError(status)
+    if status["unresolved_ranges"] != [
+        {"branch": 1, "lower_m_s": "6", "upper_m_s": "8", "last_accepted_m_s": "7"}
+    ]:
+        raise AssertionError("mechanical continuation cannot narrow spectral coverage")
     spectra = status["accepted_spectra"]
     if status["coverage"] != "unresolved" or len(spectra) != 2:
         raise AssertionError("incorrect accepted prefix")

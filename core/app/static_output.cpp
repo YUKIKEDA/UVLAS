@@ -153,6 +153,22 @@ std::string flutter_json(const FlutterStatus& status) {
     out.imbue(std::locale::classic());
     out << ",\"accepted_trial\":" << trial_json(status.accepted)
         << ",\"pending_trial\":" << trial_json(status.pending);
+    if (!status.unresolved.empty()) {
+        out << R"(,"unresolved_ranges":[)";
+        bool first = true;
+        for (const auto& range : status.unresolved) {
+            out << (first ? "" : ",") << R"({"branch":)" << range.branch << R"(,"lower_m_s":")"
+                << range.interval.lower.str() << R"(","upper_m_s":")" << range.interval.upper.str()
+                << R"(","last_accepted_m_s":)";
+            if (range.accepted)
+                out << '"' << range.accepted->str() << '"';
+            else
+                out << "null";
+            out << '}';
+            first = false;
+        }
+        out << ']';
+    }
     spectra_json(out, status);
     if (status.residual) {
         const auto& r = status.residual->bound;

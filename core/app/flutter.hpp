@@ -17,6 +17,8 @@ struct FlutterStatus {
     // Extraction can finish before queue submission. Only the prefix
     // through accepted is visible in the diagnostic output.
     std::optional<io::FlutterTrack> spectra;
+    // Mechanical progress never certifies a speed interval.
+    std::vector<io::FlutterRange> unresolved;
 };
 // Internal resume inputs. The owner verifies the state binding and
 // supplies one physical parent slot per covered branch in Case order.

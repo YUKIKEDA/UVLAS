@@ -246,6 +246,19 @@ class Prepare(unittest.TestCase):
                 self.assertIs(record["ok"], False)
                 self.assertIsNone(record["last_accepted"])
                 self.assertIsNone(record["accepted_trial"])
+                branches, upper = ([1], "8") if label == "limited" else ([2, 1], "9")
+                self.assertEqual(
+                    record["unresolved_ranges"],
+                    [
+                        {
+                            "branch": branch,
+                            "lower_m_s": "6",
+                            "upper_m_s": upper,
+                            "last_accepted_m_s": None,
+                        }
+                        for branch in branches
+                    ],
+                )
                 self.assertEqual(record["operation"], expected)
                 self.assertEqual(record["code"], 12)
                 if label == "limited":

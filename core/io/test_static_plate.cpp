@@ -1018,12 +1018,19 @@ TEST_CASE("Flutter visits the upper endpoint only after two corrections on the s
     const auto directory = std::filesystem::path(UVLAS_PLATE_INPUTS);
     const auto checked = uvlas::app::load_case(directory / "solve-flutter-scales-free-zero.json");
     REQUIRE(checked);
+    uvlas::app::FlutterStatus status;
     auto ok = uvlas::app::visit_flutter(*checked, directory / "solve-flutter-scales-free-zero.si",
-                                        visitor);
+                                        visitor, {}, &status);
     if (!ok)
         FAIL(ok.error().operation.data()
              << " after " << visitor.seen << " visits, code " << static_cast<int>(ok.error().code));
     REQUIRE(visitor.seen == 3);
+    REQUIRE(status.unresolved.size() == 1);
+    const auto& range = status.unresolved.front();
+    REQUIRE(range.state == FlutterState::ReachedUpper);
+    REQUIRE(range.accepted == 8);
+    REQUIRE(range.interval.lower == 6);
+    REQUIRE(range.interval.upper == 8);
 }
 TEST_CASE("Flutter Arnoldi preserves exact requests and checks the prepared history order",
           "[CS-02][J1-D05][N4-07][N4-08]") {
