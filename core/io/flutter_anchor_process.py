@@ -13,7 +13,7 @@ def read_checkpoint(folder):
     files = {item.name: item.read_bytes() for item in folder.iterdir()}
     if set(files) != {
         "manifest.json",
-        "chunk-flutter_anchor_v1.bin",
+        "chunk-flutter_anchor_v1_1.bin",
         "chunk-flutter_queue_v1.bin",
         "chunk-resume-budget-v1.bin",
         "chunk-execution_binding_v1.bin",
@@ -22,7 +22,7 @@ def read_checkpoint(folder):
     if sum(map(len, files.values())) > 4 << 20:
         raise AssertionError("checkpoint larger than fixture capacity")
     budget = struct.unpack("<4Q", files["chunk-resume-budget-v1.bin"])
-    return budget, files["chunk-flutter_anchor_v1.bin"], files["chunk-flutter_queue_v1.bin"]
+    return budget, files["chunk-flutter_anchor_v1_1.bin"], files["chunk-flutter_queue_v1.bin"]
 
 
 fixtures = Path(sys.argv[2])

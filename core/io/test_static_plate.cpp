@@ -939,6 +939,12 @@ TEST_CASE("Flutter visits predicted and corrected points in speed and coverage o
         REQUIRE(visitor.schedule);
         REQUIRE(visitor.budget);
         REQUIRE(visitor.parents.size() == 2);
+        for (std::size_t i = 0; i < visitor.parents.size(); ++i) {
+            REQUIRE(visitor.parents[i]);
+            auto block = CaseHistory::save_anchor(*visitor.parents[i], trace, trace.bytes);
+            REQUIRE(block);
+            REQUIRE(block->name == "flutter_anchor_v1_" + std::to_string(2 - i));
+        }
         REQUIRE(journal.accepted);
         REQUIRE(journal.accepted->attempt == 3);
         REQUIRE_FALSE(journal.pending);

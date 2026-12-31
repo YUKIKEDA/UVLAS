@@ -84,8 +84,8 @@ inline void run(const CheckedCase& source, const std::filesystem::path& si,
         REQUIRE(input->numerics().execution.iterations == policy.iterations - 11);
         REQUIRE(input->numerics().execution.nanoseconds == clock->window().available_nanoseconds);
         REQUIRE(input->numerics().execution.nanoseconds < policy.nanoseconds);
-        auto restored = CaseHistory::restore_anchor(*input, key(7), cfg, block("flutter_anchor_v1"),
-                                                    trace, capacity);
+        auto restored = CaseHistory::restore_anchor(*input, key(7), cfg,
+                                                    block("flutter_anchor_v1_1"), trace, capacity);
         REQUIRE(restored);
         parent = std::move(*restored);
         REQUIRE(parent->speed() == 7);

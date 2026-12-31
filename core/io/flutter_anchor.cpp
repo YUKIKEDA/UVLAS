@@ -4,13 +4,16 @@
 #include <bit>
 #include <cmath>
 #include <limits>
+#include <string>
 
 namespace uvlas::io {
 namespace {
 using namespace structure::shell::history_detail;
 namespace j1 = coupled::j1;
 using U = std::uint64_t;
-constexpr std::string_view name = "flutter_anchor_v1";
+std::string anchor_name(U branch) {
+    return "flutter_anchor_v1_" + std::to_string(branch);
+}
 constexpr U version = 1;
 template <class T>
 T take(numeric::Result<T> x) {
@@ -202,6 +205,7 @@ numeric::Result<CheckpointChunk> CaseHistory::save_anchor(const Anchor& anchor,
                                                           const std::stop_token& stop) noexcept {
     return guarded([&] {
         Work work{cap, stop};
+        const auto name = anchor_name(anchor.branch_);
         work.reserve<char>(name.size() + 1);
         work.reserve<std::int64_t>(1);
         const U budget = std::min(chunk_bytes, cap.bytes - work.bytes);
@@ -212,8 +216,7 @@ numeric::Result<CheckpointChunk> CaseHistory::save_anchor(const Anchor& anchor,
         require(pad <= size.remaining, limit);
         const U n = used + pad;
         work.reserve<unsigned char>(n);
-        CheckpointChunk chunk{
-            std::string(name), ChunkType::U64, {static_cast<std::int64_t>(n / 8)}, {}, {}};
+        CheckpointChunk chunk{name, ChunkType::U64, {static_cast<std::int64_t>(n / 8)}, {}, {}};
         chunk.bytes.reserve(n);
         Writer out{work, used, &chunk.bytes};
         encode(out, anchor, anchor.branch_, anchor.remaining_);
@@ -243,8 +246,8 @@ CaseHistory::restore_anchor(const StaticInput& input, coupled::transfer::Key key
         (void)take(clock.inspect(stop));
         require(chunk.bytes.size() <= chunk_bytes, limit);
         work.reserve<unsigned char>(chunk.bytes.size());
-        require(chunk.name == name && chunk.dtype == ChunkType::U64 && chunk.shape.size() == 1 &&
-                chunk.bytes.size() % 8 == 0 &&
+        require(chunk.name == anchor_name(data.branch) && chunk.dtype == ChunkType::U64 &&
+                chunk.shape.size() == 1 && chunk.bytes.size() % 8 == 0 &&
                 chunk.shape[0] == static_cast<std::int64_t>(chunk.bytes.size() / 8));
         require(chunk.sha256 == checksum(chunk.bytes, work));
         const auto options = take(apply_static_policy(input.numerics(), limits.solver));
