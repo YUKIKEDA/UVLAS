@@ -12,6 +12,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -176,8 +177,11 @@ auto wing_tiles(bool tail) {
         }
     return out;
 }
+template <unsigned Columns = 4>
 auto with_wing_inputs(const std::string& stem, std::size_t count, const auto& inspect,
                       Text old_text = {}, Text new_text = {}) {
+    static_assert(Columns == 4 || Columns == 5);
+    constexpr unsigned quantities = Columns == 4 ? 50000 : 60000;
     DocumentBudget budget{500000000};
     auto large = [&](const std::string& raw, Envelope kind) {
         std::optional<InputDiagnostic> issue;
@@ -199,7 +203,7 @@ auto with_wing_inputs(const std::string& stem, std::size_t count, const auto& in
         raw.replace(pos, old_text.size(), new_text);
     }
     auto catalog = catalog_fields(large(raw, Envelope::Case),
-                                  {tokens, 128, 100000000, 10000, 10000, 50000, 2048, 4000000},
+                                  {tokens, 128, 100000000, 10000, 10000, quantities, 2048, 4000000},
                                   budget, {}, diagnostic);
     if (!catalog) {
         if (diagnostic)
@@ -223,14 +227,15 @@ auto with_wing_inputs(const std::string& stem, std::size_t count, const auto& in
     }
     auto si = large(request, Envelope::SiRequirements);
     auto cap_skin = patch_limits();
-    cap_skin.match = {tokens, 50000, 2048, 8000000, 100000000, 10000000, 50000000, 512};
-    std::array<std::uint64_t, 64> main_ids{};
-    std::array<std::uint64_t, 28> tail_ids{};
-    for (unsigned i = 0; i < 64; ++i)
+    cap_skin.match = {tokens, quantities, 2048, 8000000, 100000000, 10000000, 50000000, 512};
+    std::array<std::uint64_t, 16 * Columns> main_ids{};
+    std::array<std::uint64_t, 7 * Columns> tail_ids{};
+    for (unsigned i = 0; i < main_ids.size(); ++i)
         main_ids[i] = 1 + i;
-    for (unsigned i = 0; i < 28; ++i)
-        tail_ids[i] = 65 + i;
-    const std::array layout{PgSkinLayout{16, 4, main_ids}, PgSkinLayout{7, 4, tail_ids}};
+    for (unsigned i = 0; i < tail_ids.size(); ++i)
+        tail_ids[i] = 1 + main_ids.size() + i;
+    const std::array layout{PgSkinLayout{16, Columns, main_ids},
+                            PgSkinLayout{7, Columns, tail_ids}};
     std::optional<PgPatchIssue> issue;
     return inspect(catalog, si, layout, cap_skin, budget, issue, main_ids, tail_ids);
 }
@@ -926,8 +931,7 @@ void verify_root(const PgCaseWeb& box) {
     REQUIRE_FALSE(mesh.web_root(web, radius * 2, 0));
     REQUIRE_FALSE(mesh.web_root(web, 0, std::numeric_limits<S>::quiet_NaN()));
 }
-TEST_CASE("A5 box shares the spar material with trimmed web and ribs",
-          "[CN-D01][CN-D02][CN-D06][CS-02]") {
+auto box_reader() {
     auto prepare = [](const auto& catalog, const auto& si, const auto& layout, auto cap_skin,
                       auto& budget, auto& issue, const auto&, const auto&) {
         std::array<std::uint64_t, 16> beams{};
@@ -960,6 +964,73 @@ TEST_CASE("A5 box shares the spar material with trimmed web and ribs",
         }
         return result;
     };
+    return prepare;
+}
+auto second_box() {
+    auto result = with_wing_inputs<5>("five/box", 52449, box_reader());
+    if (!result)
+        FAIL(result.error().operation.data() << " " << static_cast<int>(result.error().code));
+    return std::move(*result);
+}
+TEST_CASE("A5 second Case trims the webs against 115 skin patches", "[.five-box][CN-D06][CS-02]") {
+    const auto box = second_box();
+    REQUIRE(box.spar.skins.skins.size() == 2);
+    REQUIRE(box.spar.skins.skins[0].tiles.size() == 80);
+    REQUIRE(box.spar.skins.skins[1].tiles.size() == 35);
+    REQUIRE(box.spar.beams.size() == 16);
+    REQUIRE(box.spar.welds.size() == 15);
+    verify_rib_faces(box);
+    verify_root(box);
+}
+void second_column(unsigned j) {
+    using namespace uvlas::structure;
+    const auto box = second_box();
+    const auto cap_pg = patch_limits();
+    for (const auto& group : box.spar.skins.skins) {
+        REQUIRE(group.columns == 5);
+        REQUIRE(group.tiles.size() == group.rows * 5);
+        REQUIRE(group.bindings.size() == group.tiles.size());
+        for (unsigned i = 0; i < group.rows; ++i) {
+            const unsigned slot = i * 5 + j;
+            const auto& tile = group.tiles[slot];
+            const auto& binding = group.bindings[slot];
+            CAPTURE(i, j, binding.shell);
+            REQUIRE(binding.layers.size() == 8);
+            const auto dict = PgDictionary::make(tile.graph, cap_pg.dictionary);
+            REQUIRE(dict);
+            const std::array<PgPoint, 4> domain{{{0, 0}, {1, 0}, {tile.tip_width, 1}, {0, 1}}};
+            const auto rank = PgRank::make(*dict, domain, cap_pg.rank);
+            if (!rank)
+                FAIL(rank.error().operation.data() << " " << static_cast<int>(rank.error().code));
+            const auto& data = rank->data();
+            REQUIRE(data.basis.size() == (j ? 325 : 295));
+            std::uint64_t entries = 0;
+            for (const auto& col : data.basis)
+                entries += col.size();
+            std::cout << "basis," << binding.shell << ',' << data.rows.size() << ','
+                      << data.basis.size() << ',' << entries << ',' << data.actions << '\n'
+                      << std::flush;
+        }
+    }
+}
+TEST_CASE("A5 second column 0", "[.five-column][SH-D05][CS-02]") {
+    second_column(0);
+}
+TEST_CASE("A5 second column 1", "[.five-column][SH-D05][CS-02]") {
+    second_column(1);
+}
+TEST_CASE("A5 second column 2", "[.five-column][SH-D05][CS-02]") {
+    second_column(2);
+}
+TEST_CASE("A5 second column 3", "[.five-column][SH-D05][CS-02]") {
+    second_column(3);
+}
+TEST_CASE("A5 second column 4", "[.five-column][SH-D05][CS-02]") {
+    second_column(4);
+}
+TEST_CASE("A5 box shares the spar material with trimmed web and ribs",
+          "[CN-D01][CN-D02][CN-D06][CS-02]") {
+    const auto prepare = box_reader();
     const auto result = with_wing_inputs("box", 42270, prepare);
     if (!result)
         FAIL(result.error().operation.data() << " " << static_cast<int>(result.error().code));
