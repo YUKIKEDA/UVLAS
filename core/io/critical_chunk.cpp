@@ -1,5 +1,6 @@
 #include "io/critical_chunk.hpp"
 
+#include "io/critical_chunk_detail.hpp"
 #include "structure/pg_history_detail.hpp"
 
 #include <algorithm>
@@ -177,34 +178,58 @@ auto run(const F& f) noexcept -> numeric::Result<decltype(f())> {
 }
 } // namespace
 
+CheckpointChunk critical_detail::encode(std::string_view label, std::span<const GrowthPoint> points,
+                                        FlutterQueueLimits limits, Work& work, U chunk_bytes,
+                                        const CriticalScan* expected) {
+    const auto scan = replay(points, limits, work);
+    if (expected)
+        require(scan == *expected, Code::InvalidInput);
+    work.reserve<char>(label.size() + 1);
+    work.reserve<std::int64_t>(1);
+    const U budget = std::min(chunk_bytes, work.cap.bytes - work.bytes);
+    Save size{{work, budget, nullptr}};
+    size.word(version);
+    fields(size, points, scan);
+    const U used = budget - size.writer.remaining;
+    const U padding = (8 - used % 8) % 8;
+    require(padding <= size.writer.remaining, limit);
+    const U n = used + padding;
+    work.reserve<unsigned char>(n);
+    CheckpointChunk block{
+        std::string(label), ChunkType::U64, {static_cast<std::int64_t>(n / 8)}, {}, {}};
+    block.bytes.reserve(n);
+    Save output{{work, used, &block.bytes}};
+    output.word(version);
+    fields(output, points, scan);
+    require(!output.writer.remaining);
+    block.bytes.resize(n, 0);
+    block.sha256 = checksum(block.bytes, work);
+    return block;
+}
+CriticalScan critical_detail::decode(std::string_view label, const CheckpointChunk& chunk,
+                                     std::span<const GrowthPoint> checked,
+                                     FlutterQueueLimits limits, Work& work, U chunk_bytes) {
+    require(chunk.bytes.size() <= chunk_bytes, limit);
+    work.reserve<unsigned char>(chunk.bytes.size());
+    require(chunk.name == label && chunk.dtype == ChunkType::U64 && chunk.shape.size() == 1 &&
+            chunk.bytes.size() % 8 == 0 &&
+            chunk.shape[0] == static_cast<std::int64_t>(chunk.bytes.size() / 8));
+    require(checksum(chunk.bytes, work) == chunk.sha256);
+    Restore input{{work, chunk.bytes}};
+    require(input.reader.word() == version, incompatible);
+    auto result = replay(checked, limits, work);
+    fields(input, checked, result);
+    const auto tail = input.reader.bytes;
+    require(tail.size() < 8 && std::ranges::all_of(tail, [](auto byte) { return byte == 0; }));
+    return result;
+}
 numeric::Result<CheckpointChunk> critical_chunk(std::span<const GrowthPoint> points,
                                                 const CriticalScan& scan, FlutterQueueLimits limits,
                                                 structure::PgTraceLimits cap, U chunk_bytes,
                                                 const std::stop_token& stop) noexcept {
     return run([&] {
         Work work{cap, stop};
-        require(replay(points, limits, work) == scan, Code::InvalidInput);
-        work.reserve<char>(name.size() + 1);
-        work.reserve<std::int64_t>(1);
-        const U budget = std::min(chunk_bytes, cap.bytes - work.bytes);
-        Save size{{work, budget, nullptr}};
-        size.word(version);
-        fields(size, points, scan);
-        const U used = budget - size.writer.remaining;
-        const U padding = (8 - used % 8) % 8;
-        require(padding <= size.writer.remaining, limit);
-        const U n = used + padding;
-        work.reserve<unsigned char>(n);
-        CheckpointChunk block{
-            std::string(name), ChunkType::U64, {static_cast<std::int64_t>(n / 8)}, {}, {}};
-        block.bytes.reserve(n);
-        Save output{{work, used, &block.bytes}};
-        output.word(version);
-        fields(output, points, scan);
-        require(!output.writer.remaining);
-        block.bytes.resize(n, 0);
-        block.sha256 = checksum(block.bytes, work);
-        return block;
+        return critical_detail::encode(name, points, limits, work, chunk_bytes, &scan);
     });
 }
 numeric::Result<CriticalScan> restore_critical_chunk(const CheckpointChunk& chunk,
@@ -214,19 +239,7 @@ numeric::Result<CriticalScan> restore_critical_chunk(const CheckpointChunk& chun
                                                      const std::stop_token& stop) noexcept {
     return run([&] {
         Work work{cap, stop};
-        require(chunk.bytes.size() <= chunk_bytes, limit);
-        work.reserve<unsigned char>(chunk.bytes.size());
-        require(chunk.name == name && chunk.dtype == ChunkType::U64 && chunk.shape.size() == 1 &&
-                chunk.bytes.size() % 8 == 0 &&
-                chunk.shape[0] == static_cast<std::int64_t>(chunk.bytes.size() / 8));
-        require(checksum(chunk.bytes, work) == chunk.sha256);
-        Restore input{{work, chunk.bytes}};
-        require(input.reader.word() == version, incompatible);
-        auto result = replay(checked, limits, work);
-        fields(input, checked, result);
-        const auto tail = input.reader.bytes;
-        require(tail.size() < 8 && std::ranges::all_of(tail, [](auto byte) { return byte == 0; }));
-        return result;
+        return critical_detail::decode(name, chunk, checked, limits, work, chunk_bytes);
     });
 }
 } // namespace uvlas::io
