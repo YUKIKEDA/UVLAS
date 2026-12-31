@@ -2684,7 +2684,8 @@ TEST_CASE("Half-step comparison retains the common physical displacement space",
     const auto budget =
         num::ExecutionBudget::start(num::ExecutionBudget::Clock::now(), {120000000000ULL, 100});
     REQUIRE(budget);
-    const auto restore = [&](const std::string& stem, unsigned speed, std::size_t order) {
+    const auto restore = [&](const std::string& stem, unsigned speed, std::size_t order,
+                             bool reverse = false) {
         const std::string label = "solve-flutter-" + stem + "free-plus";
         CAPTURE(label, speed);
         auto input = flutter_point(label, 1, speed, FlutterProgress(*budget));
@@ -2700,7 +2701,7 @@ TEST_CASE("Half-step comparison retains the common physical displacement space",
         const ModeBinding binding{trial, *policy,         {3, 8, 4, 1, 2, 3, 4, 5},
                                   *d,    {3, 4, 1, 5, 8}, {}};
         auto modes = manufactured_modes(binding, order);
-        if (stem == "mac-refined-")
+        if (reverse || stem == "mac-refined-")
             std::ranges::reverse(modes);
         const auto saved = mode_chunk(binding, modes, trace, mode_file_bytes);
         REQUIRE(saved);
@@ -2754,7 +2755,122 @@ TEST_CASE("Half-step comparison retains the common physical displacement space",
         REQUIRE_FALSE(compare_steps(a, extended, trace, rows, bounds));
         REQUIRE_FALSE(duration(extended, a));
     }
-    REQUIRE(duration(longer.view(), twice.view()));
+    auto left = duration(a, longer.view()), right = duration(longer.view(), twice.view());
+    REQUIRE(left);
+    REQUIRE(right);
+    using T = ChangeTrend;
+    const auto trend = [&](std::size_t i, std::size_t j) {
+        return compare_three_levels({*left, i}, {*right, j}, a.point, longer.view().point,
+                                    twice.view().point, trace);
+    };
+    for (std::size_t i = 0; i < 4; ++i)
+        for (std::size_t j = 0; j < 4; ++j) {
+            const auto result = trend(i, j);
+            if (i % 2 != j / 2) {
+                REQUIRE_FALSE(result);
+                REQUIRE(result.error().code == num::Code::StaleGeneration);
+                continue;
+            }
+            REQUIRE(result);
+            REQUIRE(result->growth == T::Unchanged);
+            const bool same = i / 2 == i % 2 && j / 2 == j % 2;
+            REQUIRE(result->turns.has_value() == same);
+            REQUIRE(result->angular_frequency == (same ? T::Unchanged : T::Unresolved));
+        }
+    const auto reordered = restore("long-", 6, 928, true);
+    const auto shifted = duration(reordered.view(), twice.view());
+    REQUIRE(shifted);
+    REQUIRE_FALSE(compare_three_levels({*left, 0}, {*shifted, 0}, a.point, longer.view().point,
+                                       twice.view().point, trace));
+    REQUIRE_FALSE(left->loads(a.point, reordered.view().point, 0, trace));
+    TrackedSpectrum altered{};
+    altered.trial = longer.view().point.trial;
+    altered.roots = longer.view().point.roots;
+    altered.roots[0].pair.vector.front().real.lo += 0x1p-100;
+    REQUIRE_FALSE(left->loads(a.point, altered, 0, trace));
+    REQUIRE_FALSE(trend(4, 0));
+    REQUIRE_FALSE(trend(0, 4));
+    std::stop_source interrupted;
+    interrupted.request_stop();
+    const auto cancelled_trend =
+        compare_three_levels({*left, 0}, {*right, 0}, a.point, longer.view().point,
+                             twice.view().point, trace, interrupted.get_token());
+    REQUIRE_FALSE(cancelled_trend);
+    REQUIRE(cancelled_trend.error().code == num::Code::Cancelled);
+    ++left->fine_source.stamp.generation;
+    REQUIRE_FALSE(trend(0, 0));
+    --left->fine_source.stamp.generation;
+    right->axis = RefinementAxis::Step;
+    REQUIRE_FALSE(trend(0, 0));
+    right->axis = RefinementAxis::Duration;
+    // Feed exact differences and overlapping enclosures into the classifier.
+    using I = num::RateInterval;
+    const auto check_trend = [&](I x, I y, T expected) {
+        left->pairs[0].growth_difference = x;
+        right->pairs[0].growth_difference = y;
+        left->pairs[0].phase->angular_difference = x;
+        right->pairs[0].phase->angular_difference = y;
+        const auto result = trend(0, 0);
+        REQUIRE(result);
+        REQUIRE(result->growth == expected);
+        REQUIRE(result->angular_frequency == expected);
+    };
+    left->pairs[0].growth_difference = I{2, 1};
+    auto invalid = trend(0, 0);
+    REQUIRE_FALSE(invalid);
+    REQUIRE(invalid.error().code == num::Code::InvalidInput);
+    auto trend_limits = trace;
+    trend_limits.integer_bits = 1;
+    const auto limited_trend = compare_three_levels(
+        {*left, 0}, {*right, 0}, a.point, longer.view().point, twice.view().point, trend_limits);
+    REQUIRE_FALSE(limited_trend);
+    REQUIRE(limited_trend.error().code == num::Code::ResourceExceeded);
+    check_trend({-4, -3}, {-2, -1}, T::Shrinking);
+    check_trend({1, 2}, {3, 4}, T::Growing);
+    check_trend({-2, -1}, {-4, -3}, T::Growing);
+    check_trend({3, 4}, {1, 2}, T::Shrinking);
+    check_trend({-2, -1}, {1, 2}, T::Reversed);
+    check_trend({1, 2}, {0, 0}, T::Settled);
+    check_trend({0, 0}, {1, 2}, T::Departed);
+    check_trend({1, 1}, {1, 1}, T::Equal);
+    check_trend({1, 2}, {2, 3}, T::Unresolved);
+    check_trend({0, 1}, {2, 3}, T::Unresolved);
+    left->pairs[0].phase->coarse_turns = 1;
+    right->pairs[0].phase->coarse_turns = -1;
+    const auto lifted = trend(0, 0);
+    REQUIRE(lifted);
+    REQUIRE(lifted->turns);
+    REQUIRE(lifted->turns->first == 0);
+    REQUIRE(lifted->turns->middle == -1);
+    right->pairs[0].phase->coarse_turns = 2;
+    REQUIRE_FALSE(trend(0, 0));
+    const auto two = restore("two-", 6, 908), four = restore("four-", 6, 948),
+               eight = restore("eight-", 6, 1028);
+    auto h1 = compare_steps(two.view(), four.view(), trace, rows, bounds);
+    auto h2 = compare_steps(four.view(), eight.view(), trace, rows, bounds);
+    REQUIRE(h1);
+    REQUIRE(h2);
+    // The synthetic multipliers are +/-i, so switching conjugates on
+    // each edge changes the winding on both time refinements.
+    for (std::size_t i = 0; i < 4; ++i)
+        for (std::size_t j = 0; j < 4; ++j) {
+            const auto result = compare_three_levels({*h1, i}, {*h2, j}, two.view().point,
+                                                     four.view().point, eight.view().point, trace);
+            if (i % 2 != j / 2) {
+                REQUIRE_FALSE(result);
+                continue;
+            }
+            REQUIRE(result);
+            REQUIRE(result->turns);
+            REQUIRE(result->growth == T::Growing);
+            const int x = two.view().point.roots[i / 2].pair.eigenvalue.imag.hi > 0 ? 1 : -1;
+            const int y = four.view().point.roots[i % 2].pair.eigenvalue.imag.hi > 0 ? 1 : -1;
+            const int z = eight.view().point.roots[j % 2].pair.eigenvalue.imag.hi > 0 ? 1 : -1;
+            const int p = x == y ? 0 : y, q = y == z ? 0 : z;
+            REQUIRE(result->turns->middle == q);
+            REQUIRE(result->turns->first == p + 2 * q);
+            REQUIRE(result->angular_frequency == (x == y ? T::Growing : T::Reversed));
+        }
     REQUIRE_FALSE(duration(a, a));
     REQUIRE_FALSE(duration(a, b));
     REQUIRE_FALSE(duration(restore("window-", 6, 908).view(), longer.view()));

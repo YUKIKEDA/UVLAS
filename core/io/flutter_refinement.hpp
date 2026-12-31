@@ -46,6 +46,8 @@ struct StepComparison {
     struct Source {
         FlutterTrial trial;
         numeric::EigenStamp stamp;
+        // A generation can hold several eigenvectors, even at a repeated root.
+        std::vector<SourceDigest> identities;
     };
     Source coarse_source, fine_source;
     RefinementAxis axis;
@@ -63,6 +65,32 @@ struct StepChoice {
     const StepComparison& comparison;
     std::size_t pair;
 };
+// Changes are successive signed differences on a common branch. They
+// describe three observations only, not convergence or an uncertainty bound.
+enum class ChangeTrend {
+    Unresolved,
+    Unchanged,
+    Settled,
+    Departed,
+    Reversed,
+    Shrinking,
+    Equal,
+    Growing
+};
+struct RefinementTrend {
+    ChangeTrend growth, angular_frequency;
+    // Lift the first two levels relative to the final principal branch.
+    struct Lifts {
+        int first, middle;
+    };
+    std::optional<Lifts> turns;
+};
+// Both choices must refer to the same candidate of the same middle solve.
+// Call for each admissible path. Never assign a mode ID from the trend.
+[[nodiscard]] numeric::Result<RefinementTrend>
+compare_three_levels(StepChoice first, StepChoice second, const TrackedSpectrum& coarse,
+                     const TrackedSpectrum& middle, const TrackedSpectrum& fine,
+                     structure::PgTraceLimits, const std::stop_token& = {}) noexcept;
 struct ModeGroupEvidence {
     std::size_t group, reference_count, observed_count;
     numeric::AngleDecision angle;

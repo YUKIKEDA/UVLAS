@@ -9,7 +9,7 @@ from pathlib import Path
 from check_refinement import atan, compute, read_json, require, verify
 
 
-def main(path):
+def main(path, *, duration=False):
     sys.set_int_max_str_digits(11000)
     with localcontext() as ctx:
         ctx.prec = 100
@@ -21,10 +21,14 @@ def main(path):
             < D("1e-74"),
             "atan(1)",
         )
-    c = read_json(path / "coarse-1.json")
-    f = read_json(path / "fine-1.json")
-    b = read_json(path / "bounded-pairs-1.json")
-    expected = compute(c, f)
+    c = read_json(path / ("2.json" if duration else "coarse-1.json"))
+    f = read_json(path / ("3.json" if duration else "fine-1.json"))
+    b = read_json(path / ("duration-23.json" if duration else "bounded-pairs-1.json"))
+
+    def checked(left, right):
+        return compute(left, right, duration=duration)
+
+    expected = checked(c, f)
     summary = verify(expected, b)
     require(summary["angle_rad"] < 0.001 and len(summary["pairs"]) == 4, "angle")
     count = 0
@@ -38,8 +42,14 @@ def main(path):
         else:
             raise AssertionError("mutation escaped")
 
+    if duration:
+        reject(lambda: checked(f, c))
+        reject(lambda: checked(c, c))
+        reject(lambda: checked(c, {**f, "case_digest": c["case_digest"]}))
+        reject(lambda: checked(c, {**f, "si_digest": c["si_digest"]}))
+        reject(lambda: compute(c, f))
     for left, right in (("1/4", "1/16"), ("1/8", "1/8"), ("1/8", "1/4"), ("1/16", "1/32")):
-        reject(lambda left=left, right=right: compute({**c, "step": left}, {**f, "step": right}))
+        reject(lambda left=left, right=right: checked({**c, "step": left}, {**f, "step": right}))
     for index in range(4):
         for key in (
             "coarse_hz",
@@ -66,12 +76,14 @@ def main(path):
     reject(lambda: verify(expected, data))
     data = deepcopy(f)
     data["points"][0]["speed"] = "7"
-    reject(lambda: compute(c, data))
+    reject(lambda: checked(c, data))
     data = deepcopy(f)
     data["points"][0]["roots"][1]["origins"][1][0][1] = 2**-90
-    reject(lambda: compute(c, data))
+    reject(lambda: checked(c, data))
     print("Real comparison passed. Mutations rejected:", count)
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    if sys.argv[2:] not in ([], ["--duration"]):
+        raise SystemExit("usage: test_refinement.py DIRECTORY [--duration]")
+    main(Path(sys.argv[1]), duration=bool(sys.argv[2:]))

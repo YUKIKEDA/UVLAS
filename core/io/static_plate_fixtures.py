@@ -515,6 +515,14 @@ def make(output, label):
         analysis["step"] = 0.125
     if label in ("solve-flutter-long-free-plus", "solve-flutter-archive-long-free-zero"):
         analysis["wake"]["retention"]["duration"] = 0.75
+    trend_steps = {
+        "solve-flutter-two-free-plus": 0.25,
+        "solve-flutter-four-free-plus": 0.125,
+        "solve-flutter-eight-free-plus": 0.0625,
+    }
+    if label in trend_steps:
+        analysis["step"] = trend_steps[label]
+        case["numerics"]["eigen"]["limits"]["maximum_order"] = 1028
     if label == "solve-flutter-double-free-plus":
         analysis["wake"]["retention"]["duration"] = 1
     if label == "solve-flutter-duration-free-plus":
@@ -589,6 +597,9 @@ for name in [
     "solve-flutter-duration-free-plus",
     "solve-flutter-long-free-plus",
     "solve-flutter-double-free-plus",
+    "solve-flutter-two-free-plus",
+    "solve-flutter-four-free-plus",
+    "solve-flutter-eight-free-plus",
     "solve-flutter-chord-free-plus",
     "solve-flutter-anchor-free-plus",
     "solve-flutter-storage-free-plus",

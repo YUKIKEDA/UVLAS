@@ -1,6 +1,7 @@
 #include "io/flutter_refinement.hpp"
 
 #include "io/external_detail.hpp"
+#include "io/fingerprint_detail.hpp"
 #include "io/si_read.hpp"
 #include "structure/pg_trace_detail.hpp"
 
@@ -10,6 +11,27 @@ namespace uvlas::io {
 namespace {
 using numeric::Code;
 using Fields = std::vector<numeric::MassField>;
+SourceDigest identity(const numeric::PairCheck& pair, structure::trace_detail::Work& work) {
+    fingerprint_detail::Fields f{work};
+    f.frame("flutter-refinement-mode-v1");
+    f.word(static_cast<std::uint64_t>(pair.side));
+    f.pair(pair.eigenvalue.real);
+    f.pair(pair.eigenvalue.imag);
+    f.real(pair.multiplier);
+    f.word(pair.pivot);
+    f.word(pair.vector.size());
+    for (const auto& entry : pair.vector) {
+        f.pair(entry.real);
+        f.pair(entry.imag);
+    }
+    f.word(pair.diagonal.size());
+    for (double d : pair.diagonal)
+        f.real(d);
+    const auto hash = f.hash.result();
+    SourceDigest result{};
+    std::copy_n(hash.data(), result.size(), result.begin());
+    return result;
+}
 template <class T>
 T take(numeric::Result<T>&& x) {
     if (!x)
@@ -159,7 +181,12 @@ compare_steps(RefinementPoint coarse, RefinementPoint fine, structure::PgTraceLi
                     continue;
                 check(*q);
             }
-            return StepComparison::Source{p.trial, p.roots.front().pair.stamp};
+            work.reserve<SourceDigest>(p.roots.size());
+            StepComparison::Source key{p.trial, p.roots.front().pair.stamp, {}};
+            key.identities.reserve(p.roots.size());
+            for (const auto& root : p.roots)
+                key.identities.push_back(identity(root.pair, work));
+            return key;
         };
         StepComparison out{std::move(match), {}, source(coarse.point), source(fine.point), axis};
         const auto growth_change =
@@ -227,7 +254,9 @@ const RelativePhase& checked_pair(const StepComparison& steps, const TrackedSpec
     auto matches = [&](const TrackedSpectrum& point, const StepComparison::Source& saved,
                        std::size_t j, const auto& indices) {
         if (j >= point.roots.size() || point.trial != saved.trial ||
-            point.roots[j].pair.stamp != saved.stamp)
+            point.roots[j].pair.stamp != saved.stamp ||
+            saved.identities.size() != point.roots.size() ||
+            saved.identities[j] != identity(point.roots[j].pair, work))
             return false;
         for (auto k : indices) {
             work.charge();
@@ -280,6 +309,69 @@ std::optional<ModeGroupEvidence> speed_group(const TrackedSpectrum& from, std::s
     return evidence(to.from_parent, to.angles, *left);
 }
 } // namespace
+
+numeric::Result<RefinementTrend>
+compare_three_levels(StepChoice first, StepChoice second, const TrackedSpectrum& coarse,
+                     const TrackedSpectrum& middle, const TrackedSpectrum& fine,
+                     structure::PgTraceLimits cap, const std::stop_token& stop) noexcept {
+    return structure::trace_detail::attempt([&] {
+        Work work{cap, stop};
+        work.reserve<RefinementTrend>(1);
+        const auto axis = first.comparison.axis;
+        if (axis != second.comparison.axis ||
+            (axis != RefinementAxis::Step && axis != RefinementAxis::Duration))
+            throw Code::StaleGeneration;
+        const auto& a = checked_pair(first.comparison, coarse, middle, first.pair, work);
+        const auto& b = checked_pair(second.comparison, middle, fine, second.pair, work);
+        const int k = axis == RefinementAxis::Step ? 2 : 1;
+        const auto same_trial = [&](const FlutterTrial& t) {
+            const auto& m = middle.trial;
+            return t.attempt == m.attempt && t.parent == m.parent && t.from == m.from &&
+                   t.speed == m.speed && t.branch == m.branch;
+        };
+        if (!same_trial(coarse.trial) || !same_trial(fine.trial) || a.fine != b.coarse ||
+            coarse.trial.step != k * middle.trial.step || middle.trial.step != k * fine.trial.step)
+            throw Code::StaleGeneration;
+        using T = ChangeTrend;
+        const auto classify = [&](const numeric::RateInterval& x, const numeric::RateInterval& y) {
+            const auto sign = [&](const numeric::RateInterval& z) {
+                work.check(z.lower);
+                work.check(z.upper);
+                if (z.lower > z.upper)
+                    throw Code::InvalidInput;
+                return z.lower > 0 ? 1 : z.upper < 0 ? -1 : z.lower == z.upper ? 0 : 2;
+            };
+            const int u = sign(x), v = sign(y);
+            if (u == 2 || v == 2)
+                return T::Unresolved;
+            if (!u)
+                return v ? T::Departed : T::Unchanged;
+            if (!v)
+                return T::Settled;
+            if (u != v)
+                return T::Reversed;
+            if (x.lower > y.upper)
+                return u > 0 ? T::Shrinking : T::Growing;
+            if (x.upper < y.lower)
+                return u > 0 ? T::Growing : T::Shrinking;
+            return x.lower == x.upper && x == y ? T::Equal : T::Unresolved;
+        };
+        RefinementTrend result{T::Unresolved, T::Unresolved, {}};
+        if (a.growth_difference && b.growth_difference)
+            result.growth = classify(*a.growth_difference, *b.growth_difference);
+        if (a.phase && b.phase) {
+            const int p = a.phase->coarse_turns, q = b.phase->coarse_turns;
+            if (p < -1 || p > 1 || q < -1 || q > 1)
+                throw Code::InvalidInput;
+            // Lifting the middle by q turns also lifts the coarse branch
+            // by k*q turns. The angular differences themselves are invariant.
+            result.turns.emplace(p + k * q, q);
+            result.angular_frequency =
+                classify(a.phase->angular_difference, b.phase->angular_difference);
+        }
+        return result;
+    });
+}
 
 numeric::Result<RefinementEdge> compare_speed_edge(StepChoice parent, AcceptedPair from,
                                                    StepChoice child, AcceptedPair to,
