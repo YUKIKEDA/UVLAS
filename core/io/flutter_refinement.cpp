@@ -1,0 +1,133 @@
+#include "io/flutter_refinement.hpp"
+
+#include "io/external_detail.hpp"
+#include "io/si_read.hpp"
+#include "structure/pg_trace_detail.hpp"
+
+#include <algorithm>
+
+namespace uvlas::io {
+namespace {
+using numeric::Code;
+using Fields = std::vector<numeric::MassField>;
+template <class T>
+T take(numeric::Result<T>&& x) {
+    if (!x)
+        throw x.error();
+    return std::move(*x);
+}
+struct Thresholds {
+    Rational minimum;
+    numeric::AngleLimit angle;
+};
+Thresholds thresholds(const RefinementPoint& p, ExactLimits each) {
+    using namespace schema_detail;
+    const auto analysis = field(ExternalAccess::root(p.input.catalog()), "analysis");
+    const auto policy = field(field(analysis, "search"), "mode_association");
+    const auto& rows = p.input.plate().input().data().quantities;
+    const auto recipe = [&](NodeView n) -> const auto& {
+        const auto it = std::ranges::lower_bound(rows, n.ordinal(), {}, &ConvertedQuantity::field);
+        if (it == rows.end() || it->field != n.ordinal())
+            throw Code::StaleGeneration;
+        return it->original;
+    };
+    const auto mac = take(recipe(field(policy, "mac_minimum")).materialize(each));
+    const auto n = field(policy, "subspace_angle_maximum");
+    const auto& angle = recipe(n);
+    auto units = angle.units();
+    const auto convention = units.angle == Angle::degree ? numeric::AngularUnit::Degrees
+                                                         : numeric::AngularUnit::Radians;
+    if (units.angle != p.search.subspace_angle_maximum.original.units().angle)
+        throw Code::StaleGeneration;
+    units.angle = Angle::radian;
+    const auto length = angle.source().size() + angle.divisor().size() + 1;
+    auto magnitude = take(
+        read_detail::read_value(n, units, angle.dimension(), {length, length, length, each.bits})
+            .materialize(each));
+    if (mac != p.search.mac_minimum || magnitude != p.search.angle_coefficient)
+        throw Code::StaleGeneration;
+    return {mac, {std::move(magnitude), convention}};
+}
+} // namespace
+
+struct RefinementAccess {
+    static Fields fields(const RefinementPoint& p, structure::trace_detail::Work& work) {
+        const auto& t = p.point.trial;
+        const auto& data = p.input.plate().input().data();
+        if (!data.window || data.window->step != t.step || p.search.step != t.step ||
+            data.speed != t.speed || data.branch != t.branch || !t.attempt ||
+            data.source.digest != t.source || data.requirements.digest != t.requirements ||
+            p.search.source.digest != t.source || p.search.requirements.digest != t.requirements ||
+            !std::ranges::contains(p.search.covered_branches, t.branch) ||
+            p.point.roots.size() != p.point.modes.size())
+            throw Code::StaleGeneration;
+        const auto& chart = p.input.plate().trial().chart.data();
+        Fields result;
+        work.reserve<numeric::MassField>(p.point.modes.size());
+        result.reserve(p.point.modes.size());
+        for (const auto& m : p.point.modes) {
+            work.charge();
+            const auto& pair = p.point.roots[result.size()].pair;
+            if (m.source_ != t.source || m.requirements_ != t.requirements || m.speed_ != t.speed ||
+                m.step_ != t.step || m.branch_ != t.branch || m.chart_ != chart.id ||
+                m.stamp_ != pair.stamp || m.stamp_.generation != t.attempt ||
+                m.stamp_ != p.point.modes.front().stamp_ || pair.side != numeric::PairSide::Right)
+                throw Code::StaleGeneration;
+            result.push_back(m.field());
+        }
+        return result;
+    }
+};
+numeric::Result<RefinementMatch> compare_displacements(RefinementPoint coarse, RefinementPoint fine,
+                                                       structure::PgTraceLimits cap,
+                                                       checkpoint_detail::RequirementLimits rows,
+                                                       numeric::SubspaceLimits limits,
+                                                       const std::stop_token& stop) noexcept {
+    return structure::trace_detail::attempt([&] {
+        structure::trace_detail::Work work{cap, stop};
+        work.charge();
+        const auto n = coarse.point.modes.size();
+        if (!n || n != fine.point.modes.size())
+            throw Code::EigenCoverageUnresolved;
+        if (n > limits.search.roots || n > limits.search.actions / n)
+            throw Code::ResourceExceeded;
+        const auto& a = coarse.point.trial;
+        const auto& b = fine.point.trial;
+        work.check(a.step);
+        work.check(b.step);
+        if (a.step != 2 * b.step || b.step <= 0 || a.branch != b.branch || a.speed != b.speed)
+            throw Code::StaleGeneration;
+        const auto left = RefinementAccess::fields(coarse, work);
+        const auto right = RefinementAccess::fields(fine, work);
+        auto same = flutter_detail::same_refinement_problem(coarse, fine, cap, rows, stop);
+        if (!same)
+            throw same.error();
+        const auto threshold = thresholds(coarse, rows.each);
+        (void)thresholds(fine, rows.each);
+        work.reserve<numeric::RootGroup>(n);
+        work.reserve<numeric::AngleDecision>(n);
+        work.reserve<std::array<std::size_t, 2>>(n);
+        RefinementMatch result;
+        result.groups = take(numeric::mass_mac_groups(left, right, threshold.minimum, limits.search,
+                                                      limits.bits, stop));
+        result.angles.reserve(result.groups.size());
+        work.reserve<numeric::MassField>(n);
+        work.reserve<numeric::MassField>(n);
+        for (const auto& g : result.groups) {
+            auto select = [&](const Fields& fields, const auto& indices) {
+                Fields subset;
+                subset.reserve(indices.size());
+                for (auto i : indices) {
+                    work.charge();
+                    subset.push_back(fields.at(i));
+                }
+                return subset;
+            };
+            result.angles.push_back(
+                take(numeric::subspace_angle(select(left, g.reference), select(right, g.observed),
+                                             threshold.angle, limits, stop)));
+        }
+        return result;
+    });
+}
+} // namespace uvlas::io

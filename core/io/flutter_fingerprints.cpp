@@ -2,6 +2,8 @@
 
 #include "io/external_detail.hpp"
 #include "io/fingerprint_detail.hpp"
+#include "io/flutter_refinement.hpp"
+#include "io/transport_policy.hpp"
 
 namespace uvlas::io {
 namespace {
@@ -85,13 +87,12 @@ struct Policy {
             throw Code::Unsupported;
     }
 };
-} // namespace
-numeric::Result<Fingerprints> flutter_fingerprints(const StaticInput& input,
-                                                   const StaticRunLimits& cfg,
-                                                   const j1::TransientControls& controls,
-                                                   const std::optional<BranchCorrection>& arc,
-                                                   PgTraceLimits limits, RequirementLimits cap,
-                                                   const std::stop_token& stop) noexcept {
+// Comparison-only digests cannot be passed to the restart interface.
+enum class Purpose { Restart, Refinement };
+numeric::Result<Fingerprints>
+identify(Purpose purpose, const StaticInput& input, const StaticRunLimits& cfg,
+         const j1::TransientControls& controls, const std::optional<BranchCorrection>& arc,
+         PgTraceLimits limits, RequirementLimits cap, const std::stop_token& stop) noexcept {
     return trace_detail::attempt([&] {
         trace_detail::Work work{limits, stop};
         work.charge();
@@ -164,15 +165,19 @@ numeric::Result<Fingerprints> flutter_fingerprints(const StaticInput& input,
             for (auto i : chart.free_columns)
                 f.word(i);
         });
-        ids[4] = group(work, Group::Algorithm, "flutter-fixed-algorithm-v2", [&](Fields& f) {
+        const bool refine = purpose == Purpose::Refinement;
+        const Text tag = refine ? "flutter-refinement-v1" : "flutter-fixed-algorithm-v2";
+        ids[4] = group(work, Group::Algorithm, tag, [&](Fields& f) {
             for (auto name : {"kind", "physics", "intervals", "step", "search", "branches"})
-                policy.write(f, field(analysis, name));
+                if (!refine || Text(name) != "step")
+                    policy.write(f, field(analysis, name));
             const auto wake = field(analysis, "wake");
             for (auto name : {"model", "mapping", "convection", "retention"})
                 policy.write(f, field(wake, name));
             for (auto name : {"patch", "quadrature", "linear", "newton", "eigen", "wake_rows"})
                 policy.write(f, field(numerics, name));
-            f.word(cfg.wake_intervals);
+            if (!refine)
+                f.word(cfg.wake_intervals);
             f.word(cfg.flutter_rank ? 1 : 0);
             f.word(arc.has_value());
             if (arc)
@@ -215,7 +220,18 @@ numeric::Result<Fingerprints> flutter_fingerprints(const StaticInput& input,
                 f.precision(controls.endpoint);
                 const auto& axis = controls.endpoint.flow.growth.transport;
                 f.word(axis ? 1 : 0);
-                if (axis)
+                // Trapezoidal position bounds are rounded down after multiplying by h.
+                // Rebuild both from the SI policy, compare the common velocity bound.
+                if (refine) {
+                    const auto expected = material_transport(input.numerics(), p.window->step);
+                    if (!expected)
+                        throw expected.error();
+                    if (!axis || axis->trapezoid != expected->trapezoid ||
+                        axis->bdf2 != expected->bdf2)
+                        throw Code::StaleGeneration;
+                    for (auto x : axis->bdf2)
+                        f.real(x);
+                } else if (axis)
                     for (const auto* values : {&axis->trapezoid, &axis->bdf2})
                         for (auto x : *values)
                             f.real(x);
@@ -231,5 +247,32 @@ numeric::Result<Fingerprints> flutter_fingerprints(const StaticInput& input,
         });
         return ids;
     });
+}
+} // namespace
+numeric::Result<Fingerprints> flutter_fingerprints(const StaticInput& input,
+                                                   const StaticRunLimits& cfg,
+                                                   const j1::TransientControls& controls,
+                                                   const std::optional<BranchCorrection>& arc,
+                                                   PgTraceLimits limits, RequirementLimits cap,
+                                                   const std::stop_token& stop) noexcept {
+    return identify(Purpose::Restart, input, cfg, controls, arc, limits, cap, stop);
+}
+numeric::Result<void>
+flutter_detail::same_refinement_problem(RefinementPoint a, RefinementPoint b, PgTraceLimits limits,
+                                        RequirementLimits cap,
+                                        const std::stop_token& stop) noexcept {
+    const auto id = [&](const RefinementPoint& p) {
+        return identify(Purpose::Refinement, p.input, p.cfg, p.controls, std::nullopt, limits, cap,
+                        stop);
+    };
+    const auto left = id(a);
+    if (!left)
+        return std::unexpected(left.error());
+    const auto right = id(b);
+    if (!right)
+        return std::unexpected(right.error());
+    if (*left != *right)
+        return std::unexpected(numeric::Failure(Code::StaleGeneration, "flutter.refinement"));
+    return {};
 }
 } // namespace uvlas::io

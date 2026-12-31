@@ -1,0 +1,31 @@
+#pragma once
+#include "io/flutter_fingerprints.hpp"
+#include "io/flutter_track.hpp"
+
+namespace uvlas::io {
+// Borrow the accepted point from FlutterTrack::points() and the corresponding
+// prepared Case. Both endpoints may have the same local generation number.
+struct RefinementPoint {
+    const StaticInput& input;
+    const FlutterSearch& search;
+    const TrackedSpectrum& point;
+    const StaticRunLimits& cfg;
+    const coupled::j1::TransientControls& controls;
+};
+namespace flutter_detail {
+[[nodiscard]] numeric::Result<void> same_refinement_problem(RefinementPoint, RefinementPoint,
+                                                            structure::PgTraceLimits,
+                                                            checkpoint_detail::RequirementLimits,
+                                                            const std::stop_token&) noexcept;
+}
+struct RefinementMatch {
+    std::vector<numeric::RootGroup> groups; // reference = coarse, observed = fine
+    std::vector<numeric::AngleDecision> angles;
+};
+// The two history layouts differ. Compare only their physical displacement
+// fields in the common PG basis. No restart compatibility or mode ID follows.
+[[nodiscard]] numeric::Result<RefinementMatch>
+compare_displacements(RefinementPoint coarse, RefinementPoint fine, structure::PgTraceLimits,
+                      checkpoint_detail::RequirementLimits, numeric::SubspaceLimits,
+                      const std::stop_token& = {}) noexcept;
+} // namespace uvlas::io
