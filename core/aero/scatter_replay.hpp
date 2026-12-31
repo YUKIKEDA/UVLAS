@@ -11,9 +11,10 @@ class FixedScatterTerms {
         P1Result result;
         std::array<bool, 3> mask;
         bool constant;
+        std::uint32_t ordinal;
     };
     std::unique_ptr<Entry[]> rows_;
-    std::size_t size_{}, used_{};
+    std::size_t size_{}, used_{}, tail_{};
     bool stations_{};
 
 public:
@@ -22,19 +23,21 @@ public:
     FixedScatterTerms& operator=(const FixedScatterTerms&) = delete;
     // Give the complete transport pass priority over edge loads and then stations. The optional
     // storage fits within the existing result allowance even with the current local result live,
-    // and never grows beyond one kernel workspace.
+    // and never grows beyond one kernel workspace. If even the vertices
+    // do not fit, keep as many terms as possible, preferring Gauss pairs.
     void prepare(P1Cost, std::size_t facets, std::size_t vertices, std::size_t midpoints = 0,
                  std::size_t stations = 0) noexcept;
     class Cursor {
         const FixedScatterTerms* read_{};
         FixedScatterTerms* write_{};
-        std::size_t index_{};
+        std::size_t index_{}, near_{};
+        std::uint32_t ordinal_{};
         const P1Result* find(const P1Query&, const P1Accuracy&, std::array<bool, 3>, bool,
                              const QueryCounts*);
 
     public:
         Cursor() = default;
-        // The implicit RHS may read a complete station table but never appends to it.
+        // The implicit RHS may read retained station terms but never appends to it.
         [[nodiscard]] Cursor read_only() const {
             return read_ ? *this : Cursor{};
         }

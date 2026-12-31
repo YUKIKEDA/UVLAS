@@ -40,7 +40,8 @@ struct Patch {
                                       Strength{{2}, z(-1, 2), z(.125, -.5)},
                                       Strength{{3}, z(2, -1), z(0, 1)}};
     Contact::Owner owner;
-    Patch() {
+    explicit Patch(double tip = 3) {
+        nodes[4] = xyz(tip, .5, .125);
         std::vector<Point> points;
         for (std::size_t i = 0; i < 5; ++i)
             points.push_back({{i}, {0}, 0, nodes[i], nodes[i]});
@@ -289,10 +290,67 @@ TEST_CASE("Fixed vertex terms retain local P1 results and replay each new direct
     const Patch replacement;
     input.snapshot = replacement.owner;
     REQUIRE(compare(accuracy) == complete->usage.steps);
-    // An incomplete table must not be retained on the smaller allowance.
+    // An incomplete table must still charge any missing terms.
     table.prepare(*cost, 3, 1);
     REQUIRE(record());
     REQUIRE(compare(accuracy) > 0);
+}
+
+TEST_CASE("A bounded replay table retains far pairs ahead of earlier near pairs",
+          "[AE-03][UI-D04][UI-D05][UI-D06][J1-D05]") {
+    Patch patch(9);
+    auto input = patch.input();
+    const auto allowance = plan_p1(0, 3, 2);
+    REQUIRE(allowance);
+    auto match = [](const P1Enclosure& a, const P1Enclosure& b) {
+        auto bits = [](double x) { return std::bit_cast<std::uint64_t>(x); };
+        REQUIRE(bits(a.center.hi) == bits(b.center.hi));
+        REQUIRE(bits(a.center.lo) == bits(b.center.lo));
+        REQUIRE(bits(a.radius) == bits(b.radius));
+        REQUIRE(a.exponent == b.exponent);
+    };
+    for (std::size_t slots : {0U, 1U, 2U, 4U}) {
+        CAPTURE(slots);
+        auto budget = *allowance;
+        // Leave one P1Result live. The space for one extra result covers
+        // all metadata but cannot hold another complete entry.
+        budget.result_bytes = (slots + 2) * sizeof(P1Result);
+        FixedScatterTerms table;
+        table.prepare(budget, 3, 2);
+        FixedScatterTerms::Cursor save(table);
+        input.source = SourceVertex{{2}};
+        const auto first = save.scatter(input, accuracy, {});
+        REQUIRE(first);
+        REQUIRE(first->usage.gauss_calls == 0);
+        input.source = SourceVertex{{4}};
+        const auto second = save.scatter(input, accuracy, {});
+        REQUIRE(second);
+        REQUIRE(second->usage.gauss_calls == 2);
+        patch.strengths[0].direction = z(-2, 3);
+        patch.motions[4].direction = xyz(.5, .125, -1);
+        FixedScatterTerms::Cursor read(std::as_const(table));
+        for (auto vertex : {2U, 4U}) {
+            input.source = SourceVertex{{vertex}};
+            const auto replay = read.scatter(input, accuracy, {});
+            const auto cold = scatter_p1(input, accuracy);
+            REQUIRE(replay);
+            REQUIRE(cold);
+            REQUIRE(replay->usage.reservation == cold->usage.reservation);
+            if (vertex == 2) {
+                REQUIRE(replay->usage.analytic_calls == (slots == 4 ? 1 : 3));
+            } else {
+                REQUIRE(replay->usage.gauss_calls == 2 - std::min<std::size_t>(slots, 2));
+                REQUIRE(replay->usage.analytic_calls == 1);
+            }
+            for (std::size_t j = 0; j < 3; ++j) {
+                match(replay->velocity[j].real, cold->velocity[j].real);
+                match(replay->velocity[j].imag, cold->velocity[j].imag);
+                match(replay->jvp[j].real, cold->jvp[j].real);
+                match(replay->jvp[j].imag, cold->jvp[j].imag);
+            }
+            transpose(input, *replay);
+        }
+    }
 }
 
 TEST_CASE("Mixed analytic and Gauss neighbors retain the explicit boundary line",

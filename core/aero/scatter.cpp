@@ -330,28 +330,33 @@ void FixedScatterTerms::prepare(P1Cost cost, std::size_t facets, std::size_t ver
                                 std::size_t midpoints, std::size_t stations) noexcept {
     stations_ = false;
     rows_.reset();
-    size_ = used_ = 0;
+    size_ = used_ = tail_ = 0;
     if (!facets || cost.result_bytes <= sizeof(P1Result))
         return;
     const auto capacity =
         std::min<std::uint64_t>({cost.result_bytes - sizeof(P1Result), cost.workspace_bytes,
                                  std::numeric_limits<std::size_t>::max()});
-    const auto queries = capacity / sizeof(Entry) / facets;
-    if (vertices > queries)
-        return;
-    auto kept = vertices;
-    if (midpoints <= queries - vertices) {
-        kept += midpoints;
-        if (stations && stations <= queries - kept) {
-            kept += stations;
-            stations_ = true;
+    const auto slots = static_cast<std::size_t>(capacity / sizeof(Entry));
+    const auto queries = slots / facets;
+    auto count = slots;
+    if (vertices <= queries) {
+        auto kept = vertices;
+        if (midpoints <= queries - kept) {
+            kept += midpoints;
+            if (stations && stations <= queries - kept) {
+                kept += stations;
+                stations_ = true;
+            }
         }
+        count = kept * facets;
+    } else {
+        stations_ = stations != 0;
     }
-    if (!kept)
+    if (!count)
         return;
     try {
-        rows_ = std::make_unique<Entry[]>(kept * facets);
-        size_ = kept * facets;
+        rows_ = std::make_unique<Entry[]>(count);
+        size_ = count;
     } catch (const std::bad_alloc&) {
         // Retention is optional; use the original sequential kernel.
     }
@@ -359,9 +364,18 @@ void FixedScatterTerms::prepare(P1Cost cost, std::size_t facets, std::size_t ver
 const P1Result* FixedScatterTerms::Cursor::find(const P1Query& q, const P1Accuracy& a,
                                                 std::array<bool, 3> mask, bool constant,
                                                 const QueryCounts* station) {
-    if (!read_ || index_ >= read_->used_)
+    if (!read_)
         return nullptr;
-    const auto& row = read_->rows_[index_++];
+    // The two runs are ordered by the original stream position. A gap
+    // means the term was never saved or was evicted by a later Gauss pair.
+    const Entry* saved{};
+    if (index_ < read_->used_ && read_->rows_[index_].ordinal == ordinal_)
+        saved = &read_->rows_[index_++];
+    else if (near_ < read_->tail_ && read_->rows_[read_->size_ - 1 - near_].ordinal == ordinal_)
+        saved = &read_->rows_[read_->size_ - 1 - near_++];
+    if (!saved)
+        return nullptr;
+    const auto& row = *saved;
     const auto& r = row.result;
     const auto& src = r.source;
     const auto& old = r.request;
@@ -457,7 +471,11 @@ numeric::Result<ScatterResult> FixedScatterTerms::Cursor::scatter(const ScatterI
                 result.facets.push_back(
                     {id, local.branch, piece.exclude, piece.midpoint, local.difference});
             };
-            if (eligible) {
+            // Saturation disables retention; a wrapped ordinal must never
+            // address a term belonging to an earlier query.
+            const bool tracked = eligible && ordinal_ < std::numeric_limits<std::uint32_t>::max();
+            if (tracked) {
+                ++ordinal_;
                 if (const auto* saved = find(q, accuracy.local, mask, piece.constant,
                                              qualified ? &*qualified : nullptr)) {
                     apply(*saved);
@@ -470,8 +488,18 @@ numeric::Result<ScatterResult> FixedScatterTerms::Cursor::scatter(const ScatterI
                 return std::unexpected(local.error());
             combine(result.usage, local->usage);
             apply(*local);
-            if (eligible && write_ && write_->used_ < write_->size_) {
-                auto& target = write_->rows_[write_->used_++];
+            if (tracked && write_ && write_->used_ < write_->size_) {
+                // Grow from opposite ends. Each new Gauss entry may
+                // replace only the most recently retained non-Gauss entry.
+                const bool far = local->branch == P1Branch::Gauss12;
+                if (write_->tail_ == write_->size_ - write_->used_) {
+                    if (!far)
+                        continue;
+                    --write_->tail_;
+                }
+                const auto slot = far ? write_->used_++ : write_->size_ - ++write_->tail_;
+                auto& target = write_->rows_[slot];
+                target.ordinal = ordinal_;
                 target.result = std::move(*local);
                 target.mask = mask;
                 target.constant = piece.constant;
