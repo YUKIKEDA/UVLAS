@@ -16,6 +16,7 @@ class FixedScatterTerms {
     std::unique_ptr<Entry[]> rows_;
     std::size_t size_{}, used_{}, tail_{};
     bool stations_{};
+    void allocate(std::size_t count) noexcept;
 
 public:
     FixedScatterTerms() = default;
@@ -30,6 +31,9 @@ public:
     // do not fit, keep as many terms as possible, preferring Gauss pairs.
     void prepare(P1Cost, std::size_t facets, std::size_t vertices, std::size_t midpoints = 0,
                  std::size_t stations = 0, std::optional<std::uint64_t> owner_bytes = {}) noexcept;
+    // One stationary sheet, no simultaneous second table from this
+    // result allowance. Leave one local evaluation live while filling it.
+    void prepare_static(P1Cost, std::uint64_t owner_bytes) noexcept;
     class Cursor {
         const FixedScatterTerms* read_{};
         FixedScatterTerms* write_{};

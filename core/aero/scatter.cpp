@@ -377,6 +377,19 @@ void FixedScatterTerms::prepare(P1Cost cost, std::size_t facets, std::size_t ver
     } else {
         stations_ = stations != 0;
     }
+    allocate(count);
+}
+void FixedScatterTerms::prepare_static(P1Cost cost, std::uint64_t owner_bytes) noexcept {
+    stations_ = false;
+    rows_.reset();
+    size_ = used_ = tail_ = 0;
+    if (cost.result_bytes <= sizeof(P1Result))
+        return;
+    const auto bytes = std::min<std::uint64_t>({owner_bytes, cost.result_bytes - sizeof(P1Result),
+                                                std::numeric_limits<std::size_t>::max()});
+    allocate(static_cast<std::size_t>(bytes / sizeof(Entry)));
+}
+void FixedScatterTerms::allocate(std::size_t count) noexcept {
     if (!count)
         return;
     try {

@@ -1,3 +1,4 @@
+#include "aero/scatter_replay.hpp"
 #include "coupled/free_age.hpp"
 #include "coupled/inherited_flow.hpp"
 #include "coupled/static_rank.hpp"
@@ -368,6 +369,65 @@ TEST_CASE("Free ages are absolute trial coordinates in both equilibrium blocks",
     REQUIRE_FALSE(run());
     wake.clear();
     REQUIRE_FALSE(run());
+}
+TEST_CASE("Static age columns retain only spare P1 results and enforce cold limits",
+          "[J1-D04][J1-D08][UW-D06]") {
+    const auto p = make_plate(Q(1, 8));
+    const auto seed = p.free(p.reference);
+    auto a = conditions(1);
+    a.intervals = 3;
+    const auto base = take(j1::evaluate(p.trial(), {p.chart.data().id, seed}, a, limits));
+    const auto& wing = base.wing;
+    std::vector<ad::PointVariation> motion;
+    for (const auto& x : wing.geometry->topology().input().points)
+        motion.push_back({x.id, {}, {}});
+    std::vector<ad::WingRowVariation> circulation;
+    for (const auto& x : wing.rows)
+        circulation.push_back({x.station.face, {}, {}, {}});
+    auto cfg = settings().tangent;
+    motion.back().location[2].hi = .25;
+    circulation.front().circulation.hi = -.5;
+    const auto cold = take(j1::detail::age_action(wing, a, cfg, motion, circulation, {}));
+    const auto cost = cold.usage.reservation;
+    const auto slots =
+        (cost.result_bytes - sizeof(ad::P1Result)) / ad::FixedScatterTerms::entry_bytes();
+    REQUIRE(slots > 1);
+    const auto unit = ad::FixedScatterTerms::entry_bytes();
+    for (const auto bytes : {unit - 1, unit, 2 * unit - 1, cost.result_bytes}) {
+        CAPTURE(bytes);
+        ad::FixedScatterTerms table;
+        cfg.induction.local.budget = ad::P1Limits{cost, ad::Admission::Estimate};
+        auto run = [&](std::optional<std::uint64_t> populate = {}) {
+            return j1::detail::age_action(wing, a, cfg, motion, circulation, {}, {},
+                                          {table, populate});
+        };
+        motion.back().location[2].hi = 0;
+        circulation.front().circulation.hi = 0;
+        const auto saved = take(run(bytes));
+        REQUIRE(saved.usage.contour_calls == cold.usage.contour_calls);
+        motion.back().location[2].hi = .25;
+        circulation.front().circulation.hi = -.5;
+        const auto hot = take(run());
+        REQUIRE(hot.usage.reservation == cost);
+        REQUIRE(hot.usage.contour_calls + std::min(slots, bytes / unit) ==
+                cold.usage.contour_calls);
+        REQUIRE(hot.residual == cold.residual);
+        REQUIRE(hot.width == cold.width);
+        REQUIRE(hot.velocity == cold.velocity);
+        REQUIRE(hot.velocity_width == cold.velocity_width);
+        for (auto field : {&ad::P1Cost::result_bytes, &ad::P1Cost::workspace_bytes,
+                           &ad::P1Cost::steps, &ad::P1Cost::boost_forecast}) {
+            auto small = cost;
+            --(small.*field);
+            cfg.induction.local.budget->capacity = small;
+            const auto denied = run(),
+                       raw = j1::detail::age_action(wing, a, cfg, motion, circulation, {});
+            REQUIRE_FALSE(denied);
+            REQUIRE_FALSE(raw);
+            REQUIRE(denied.error().code == Code::ResourceExceeded);
+            REQUIRE(denied.error().code == raw.error().code);
+        }
+    }
 }
 TEST_CASE("Free wake action moves sources, probes, plate and shed circulation together",
           "[J1-D04][UW-D06]") {

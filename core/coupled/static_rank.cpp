@@ -1,5 +1,6 @@
 #include "coupled/static_rank.hpp"
 
+#include "aero/scatter_replay.hpp"
 #include "coupled/measured_wing.hpp"
 #include "coupled/pg_grid.hpp"
 
@@ -80,7 +81,8 @@ struct Point {
         return result;
     }
     std::vector<ComparisonEntry> column(std::size_t j, const shell::PlateSystem& K,
-                                        const std::vector<Q>& T) const {
+                                        const std::vector<Q>& T,
+                                        detail::StaticAgeReplay terms) const {
         poll();
         const auto& base = eq.branch.solution;
         const auto& wing = base.wing;
@@ -162,8 +164,8 @@ struct Point {
         for (std::size_t i = 0; i < p; ++i)
             require(response.value.rows.at(i).circulation == wing.rows[i].circulation &&
                     exact(response.rows.at(i).circulation) == exact(circulation[i].delta));
-        const auto age =
-            take(detail::age_action(response.value, a, limits, motion, response.rows, stop, wind));
+        const auto age = take(detail::age_action(response.value, a, limits, motion, response.rows,
+                                                 stop, wind, terms));
         std::vector<mapping::Facet> facets;
         for (const auto& f : top.facets())
             facets.push_back({std::holds_alternative<aero::Bound>(f.role),
@@ -292,8 +294,15 @@ Result<StaticRank> static_rank(const shell::PlateTrial& trial, const FreeEquilib
     require(K.order == m);
     const auto T = x.transpose();
     StaticRank result{};
+    flow::FixedScatterTerms terms;
+    // All columns use the same static geometry and age stencil. Keep
+    // only the spare payload after reserving the complete comparison.
+    const auto plan = take(comparison_plan(n));
+    require(cap.bytes >= plan.preparation_bytes, Code::ResourceExceeded);
+    detail::StaticAgeReplay replay{terms, cap.bytes - plan.preparation_bytes};
     for (std::size_t j = 0; j <= n; ++j) {
-        auto rows = x.column(j, K, T);
+        auto rows = x.column(j, K, T, replay);
+        replay.populate_bytes.reset();
         for (std::size_t i = 0; i < n; ++i) {
             if (j == n) {
                 check_bits(rows[i].center);
