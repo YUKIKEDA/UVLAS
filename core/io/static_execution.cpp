@@ -348,10 +348,26 @@ CaseHistory::verify_regularity(const coupled::j1::NewtonLimits& solver,
 } catch (...) {
     return std::unexpected(Failure(Code::InvalidInput, "history.rank"));
 }
-numeric::Result<CaseHistory::Owner> CaseHistory::prepare_equilibrium(
-    StaticInput&& raw, const Rational* transient_step, coupled::transfer::Key key,
-    const StaticRunLimits& limits, const coupled::j1::TransientControls& controls,
-    const std::stop_token& stop, const Anchor* prior, const BranchCorrection* arc) noexcept {
+numeric::Result<std::unique_ptr<const CaseHistory>>
+CaseHistory::replay_flutter(StaticInput&& raw, coupled::transfer::Key key,
+                            const StaticRunLimits& limits,
+                            const coupled::j1::TransientControls& controls, Parent restored,
+                            const std::stop_token& stop) noexcept {
+    const auto& data = raw.plate().input().data();
+    if (!restored || !data.window || data.window->intervals != limits.wake_intervals ||
+        !restored->matches(data.source.digest, data.requirements.digest, data.branch,
+                           raw.validated_at(), raw.numerics().execution.iterations) ||
+        restored->speed() != data.speed || restored->equilibrium().branch.conditions.key != key)
+        return std::unexpected(Failure(Code::StaleGeneration, "history.replay"));
+    return prepare_equilibrium(std::move(raw), nullptr, key, limits, controls, stop, nullptr,
+                               nullptr, std::move(restored));
+}
+numeric::Result<CaseHistory::Owner>
+CaseHistory::prepare_equilibrium(StaticInput&& raw, const Rational* transient_step,
+                                 coupled::transfer::Key key, const StaticRunLimits& limits,
+                                 const coupled::j1::TransientControls& controls,
+                                 const std::stop_token& stop, const Anchor* prior,
+                                 const BranchCorrection* arc, Parent restored) noexcept {
     namespace j1 = coupled::j1;
     return execute<Owner>(raw, limits, stop, [&](auto& clock) {
         if (!raw.plate().input().data().free_transport)
@@ -408,13 +424,17 @@ numeric::Result<CaseHistory::Owner> CaseHistory::prepare_equilibrium(
         // Modal observations belong to the eigen packet. Do not try
         // to emit a flutter mode as a static point, force or reaction.
         std::optional<Tangent> tangent;
-        auto steady =
-            transient_step
-                ? solve_plate(input, key, h, limits, clock, stop).equilibrium
-                : equilibrium(input, key, h, limits, clock, stop, prior, &tangent, arc).solution;
-        auto& eq = std::get<j1::FreeEquilibrium>(steady);
+        std::optional<StaticRun::Solution> steady;
+        if (!restored)
+            steady.emplace(
+                transient_step
+                    ? solve_plate(input, key, h, limits, clock, stop).equilibrium
+                    : equilibrium(input, key, h, limits, clock, stop, prior, &tangent, arc)
+                          .solution);
+        const auto& eq =
+            restored ? restored->equilibrium() : std::get<j1::FreeEquilibrium>(*steady);
         std::optional<Regularity> regularity;
-        if (!transient_step && limits.flutter_rank)
+        if (!restored && !transient_step && limits.flutter_rank)
             regularity.emplace(verify_point(input, eq, options, *limits.flutter_rank, stop, clock));
         auto model = material_model(input, eq.branch.conditions, step);
         auto parent = take(j1::steady_free_parent(model, eq, options, c.endpoint, stop, &clock));
@@ -423,9 +443,12 @@ numeric::Result<CaseHistory::Owner> CaseHistory::prepare_equilibrium(
                                      std::move(parent), eq.branch.conditions, std::move(clock),
                                      order));
         const auto record = take(result->execution(stop));
-        if (!transient_step)
-            result->anchor_ = Parent(new Anchor(input, record, std::move(eq), std::move(tangent),
-                                                std::move(regularity)));
+        if (restored)
+            result->anchor_ = std::move(restored);
+        else if (!transient_step)
+            result->anchor_ =
+                Parent(new Anchor(input, record, std::get<j1::FreeEquilibrium>(std::move(*steady)),
+                                  std::move(tangent), std::move(regularity)));
         return result;
     });
 }

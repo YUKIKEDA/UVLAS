@@ -350,6 +350,19 @@ constexpr io::FlutterAdmission sweep_admission{{16384, 100000}, 1000000, 64ULL <
 numeric::EigenStamp sweep_stamp(coupled::transfer::Key key) noexcept {
     return {key.model, key.trial, key.generation, 1, 1, 1, 1, 1};
 }
+numeric::Result<void> check_candidate_normals(const io::CaseHistory& h, const io::CheckedMode& mode,
+                                              numeric::EigenStamp stamp,
+                                              const std::stop_token& stop) noexcept {
+    // Zero multipliers have no preceding eigenframe or growth rate.
+    if (!mode.rates.principal)
+        return {};
+    const auto rows = io::FlutterMode::normal_rows(h, mode.pair, stamp, trace, stop);
+    if (!rows)
+        return std::unexpected(rows.error());
+    return io::check_modal_normals(h.input().numerics(), mode.pair.eigenvalue,
+                                   h.endpoint().parent->wake()->circulation().size(), *rows, trace,
+                                   stop);
+}
 numeric::Result<void> rank_shape(const io::PlateFields& data) noexcept {
     if (!data.window || !data.free_transport ||
         !coupled::j1::supports_static_rank(data.chordwise, data.spanwise, data.window->intervals))
@@ -516,6 +529,19 @@ restore_sweep(const io::CheckedCase& checked, const std::filesystem::path& si,
                                                           trace, bytes, stop, slot));
         if (bool(saved->tangent()) != t.from.has_value() || saved->speed() != t.speed)
             throw Code::CheckpointCorrupt;
+        // A full archive binds one equilibrium to every spectrum.
+        // Branch-only journals are for mechanical diagnostics and cannot
+        // certify modal constraints at earlier trial points.
+        if (all) {
+            auto history = take(io::CaseHistory::replay_flutter(
+                std::move(input), key, controls.cfg, controls.controls.solve, saved, stop));
+            for (const auto& root : out.track.points().back().roots) {
+                (void)take(budget.inspect(stop));
+                if (auto valid = check_candidate_normals(*history, root, binding.stamp, stop);
+                    !valid)
+                    throw valid.error();
+            }
+        }
         if (latest)
             out.parents[static_cast<std::size_t>(pos - search.covered_branches.begin())] =
                 std::move(saved);
@@ -1012,17 +1038,9 @@ track_flutter(const io::CheckedCase& checked, const std::filesystem::path& si,
                                                       report ? &residual : nullptr);
                     if (!pair && report && residual)
                         report->residual = FlutterStatus::Rejection{i, *residual};
-                    // A zero multiplier has no preceding eigenframe. Keep
-                    // it in the spectrum without a physical growth rate.
-                    if (pair && pair->rates.principal) {
-                        const auto& h = (*point)->history();
-                        const auto rows =
-                            io::FlutterMode::normal_rows(h, pair->pair, stamp, trace, token);
-                        if (!rows)
-                            return decltype(pair)(std::unexpected(rows.error()));
-                        const auto valid = io::check_modal_normals(
-                            h.input().numerics(), pair->pair.eigenvalue,
-                            h.endpoint().parent->wake()->circulation().size(), *rows, trace, token);
+                    if (pair) {
+                        const auto valid =
+                            check_candidate_normals((*point)->history(), *pair, stamp, token);
                         if (!valid)
                             return decltype(pair)(std::unexpected(valid.error()));
                     }

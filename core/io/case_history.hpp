@@ -95,7 +95,7 @@ private:
     prepare_equilibrium(StaticInput&&, const Rational* transient_step, coupled::transfer::Key,
                         const StaticRunLimits&, const coupled::j1::TransientControls&,
                         const std::stop_token&, const Anchor* = nullptr,
-                        const BranchCorrection* = nullptr) noexcept;
+                        const BranchCorrection* = nullptr, Parent restored = {}) noexcept;
 
 public:
     using Owner = std::unique_ptr<CaseHistory>;
@@ -161,6 +161,12 @@ public:
     restore_anchor(const StaticInput&, coupled::transfer::Key, const StaticRunLimits&,
                    const CheckpointChunk&, structure::PgTraceLimits, std::uint64_t chunk_bytes,
                    const std::stop_token& = {}, AnchorSlot = AnchorSlot::Branch) noexcept;
+    // Use a verified equilibrium from this trial without running the
+    // corrector. The returned history permits read-only modal checks.
+    [[nodiscard]] static numeric::Result<std::unique_ptr<const CaseHistory>>
+    replay_flutter(StaticInput&&, coupled::transfer::Key, const StaticRunLimits&,
+                   const coupled::j1::TransientControls&, Parent,
+                   const std::stop_token& = {}) noexcept;
     // Deferred check at the same fixed requested speed after candidate
     // extraction. Supply the raw host solver limits; the Case policy is
     // applied here. Does not mutate the equilibrium or the anchor.

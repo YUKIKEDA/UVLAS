@@ -3196,7 +3196,7 @@ TEST_CASE("Restored sessions compare only the same accepted trial in both window
     REQUIRE(late.error().code == num::Code::ResourceExceeded);
 }
 TEST_CASE("Flutter restored track replays parent groups and visits only the pending speed",
-          "[CS-02][IO4-06][J1-D07][J1-D08][N4-07]") {
+          "[CS-02][IO4-06][J1-D05][J1-D07][J1-D08][N4-07]") {
     namespace num = uvlas::numeric;
     const std::string label = "solve-flutter-scales-free-zero";
     const auto search = track_search(label);
@@ -3206,7 +3206,7 @@ TEST_CASE("Flutter restored track replays parent groups and visits only the pend
         {num::BranchKind::Regular, {236, 236}, {236, 236}, Rational(17, 31)}, 4096, 321};
     FlutterProgress progress;
     CaseHistory::Parent parent;
-    std::vector<CheckpointChunk> chunks, equilibria;
+    std::vector<CheckpointChunk> chunks, equilibria, invalid_normals;
     std::vector<uvlas::coupled::transfer::Key> keys;
     auto stamp = [](const uvlas::coupled::transfer::Key& k) {
         return num::EigenStamp{k.model, k.trial, k.generation, 1, 1, 1, 1, 1};
@@ -3260,6 +3260,24 @@ TEST_CASE("Flutter restored track replays parent groups and visits only the pend
         auto chunk = regular_spectrum_chunk(binding, live.points().back().roots, proof, *n, trace,
                                             trace.bytes);
         REQUIRE(chunk);
+        if (speed == 6) {
+            // These manufactured vectors move only in-plane at zero
+            // incidence. They exercise a necessary condition, not modal
+            // eligibility. Move one scaled component of the second root
+            // to a bound-circulation slot without changing its norm.
+            const auto first = 12 * h.model().plate.trial.chart.data().free_columns.size();
+            for (auto offset : {first, first + h.endpoint().parent->wake()->circulation().size()}) {
+                auto bad = live.points().back().roots;
+                auto& pair = bad.at(1).pair;
+                REQUIRE(pair.vector.at(3).real.hi == pair.diagonal.at(3) / 2);
+                pair.vector.at(3).real = {};
+                pair.vector.at(offset).real.hi = pair.diagonal.at(offset) / 2;
+                auto modified = regular_spectrum_chunk(binding, bad, proof, *n, trace, trace.bytes);
+                REQUIRE(modified);
+                REQUIRE(restore_regular_spectrum(*modified, binding, 2, *n, trace, trace.bytes));
+                invalid_normals.push_back(std::move(*modified));
+            }
+        }
         chunks.push_back(std::move(*chunk));
         REQUIRE(
             schedule->submit(trial, trial.from ? FlutterReport::Corrected : FlutterReport::Seed));
@@ -3503,6 +3521,16 @@ TEST_CASE("Flutter restored track replays parent groups and visits only the pend
         return app::restore_sweep(*source, si, archive->schedule, archive->spectra, points,
                                   archive->budget, capacity, {}, CaseHistory::AnchorSlot::Trial);
     };
+    REQUIRE(invalid_normals.size() == 2);
+    for (std::size_t frame = 0; frame < 2; ++frame) {
+        std::swap(archive->spectra.front(), invalid_normals[frame]);
+        const auto rejected = restore_all(archive->points);
+        std::swap(archive->spectra.front(), invalid_normals[frame]);
+        REQUIRE_FALSE(rejected);
+        REQUIRE(rejected.error().code == Code::EigenCoverageUnresolved);
+        REQUIRE(std::string_view(rejected.error().operation.data()) ==
+                (frame ? "flutter.normal.previous" : "flutter.normal.current"));
+    }
     REQUIRE_FALSE(restore_all(std::span{archive->points}.subspan(1)));
     // A valid checksum for the later equilibrium must not be sufficient
     // when it is substituted for the earlier trial under its original name.
