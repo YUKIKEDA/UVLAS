@@ -136,8 +136,25 @@ numeric::Result<StepComparison> compare_steps(RefinementPoint coarse, Refinement
                                               numeric::SubspaceLimits limits,
                                               const std::stop_token& stop) noexcept {
     return structure::trace_detail::attempt([&] {
-        StepComparison out{take(compare_displacements(coarse, fine, cap, rows, limits, stop)), {}};
+        auto match = take(compare_displacements(coarse, fine, cap, rows, limits, stop));
         structure::trace_detail::Work work{cap, stop};
+        work.reserve<StepComparison::Source>(2);
+        auto check = [&](const Rational& value) {
+            work.check(value);
+            // Charge retained rational payload in addition to the vector.
+            for (const auto& word : {numerator(value), denominator(value)})
+                work.reserve<boost::multiprecision::limb_type>(word.backend().size());
+        };
+        auto source = [&](const TrackedSpectrum& p) {
+            for (const Rational* q :
+                 {&p.trial.speed, &p.trial.step, p.trial.from ? &*p.trial.from : nullptr}) {
+                if (!q)
+                    continue;
+                check(*q);
+            }
+            return StepComparison::Source{p.trial, p.roots.front().pair.stamp};
+        };
+        StepComparison out{std::move(match), {}, source(coarse.point), source(fine.point)};
         std::size_t count = 0;
         for (const auto& g : out.displacement.groups) {
             work.charge();
@@ -150,12 +167,6 @@ numeric::Result<StepComparison> compare_steps(RefinementPoint coarse, Refinement
             count += n;
         }
         out.pairs.reserve(count);
-        auto check = [&](const Rational& value) {
-            work.check(value);
-            // Charge retained rational payload in addition to the vector.
-            for (const auto& word : {numerator(value), denominator(value)})
-                work.reserve<boost::multiprecision::limb_type>(word.backend().size());
-        };
         for (std::size_t k = 0; k < out.displacement.groups.size(); ++k) {
             const auto& g = out.displacement.groups[k];
             for (auto i : g.reference)
@@ -179,6 +190,37 @@ numeric::Result<StepComparison> compare_steps(RefinementPoint coarse, Refinement
                 }
         }
         return out;
+    });
+}
+numeric::Result<LoadComparison>
+StepComparison::loads(const TrackedSpectrum& coarse, const TrackedSpectrum& fine, std::size_t index,
+                      structure::PgTraceLimits cap, const std::stop_token& stop) const noexcept {
+    return structure::trace_detail::attempt([&] {
+        structure::trace_detail::Work work{cap, stop};
+        work.charge();
+        if (index >= pairs.size())
+            throw Code::InvalidInput;
+        const auto& edge = pairs[index];
+        if (edge.group >= displacement.groups.size())
+            throw Code::StaleGeneration;
+        const auto& g = displacement.groups[edge.group];
+        auto matches = [&](const TrackedSpectrum& point, const Source& saved, std::size_t j,
+                           const auto& indices) {
+            if (j >= point.roots.size() || point.trial != saved.trial ||
+                point.roots[j].pair.stamp != saved.stamp)
+                return false;
+            for (auto k : indices) {
+                work.charge();
+                if (k == j)
+                    return true;
+            }
+            return false;
+        };
+        if (!matches(coarse, coarse_source, edge.coarse, g.reference) ||
+            !matches(fine, fine_source, edge.fine, g.observed))
+            throw Code::StaleGeneration;
+        cap.actions -= work.actions;
+        return take(compare_endpoint_loads(coarse, edge.coarse, fine, edge.fine, cap, stop));
     });
 }
 } // namespace uvlas::io

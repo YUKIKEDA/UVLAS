@@ -14,6 +14,7 @@
 #include "io/flutter_arnoldi.hpp"
 #include "io/flutter_directory.hpp"
 #include "io/flutter_extraction.hpp"
+#include "io/flutter_loads.hpp"
 #include "io/flutter_mode.hpp"
 #include "io/flutter_mode_chunk.hpp"
 #include "io/flutter_queue_chunk.hpp"
@@ -1798,6 +1799,11 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
     REQUIRE(last.angles == std::vector<num::AngleDecision>{num::AngleDecision::Within});
     REQUIRE(last.roots.front().rates.at_static_boundary);
     REQUIRE(last.roots.front().endpoint_loads.real.mapping[1] == 1.);
+    const auto loads = compare_endpoint_loads(track.points().front(), 0, last, 1, trace);
+    REQUIRE(loads);
+    REQUIRE_FALSE(loads->force.mac);
+    REQUIRE_FALSE(loads->moment.mac);
+    REQUIRE_FALSE(compare_endpoint_loads(track.points().front(), 0, last, 2, trace));
     REQUIRE(last.roots.front().endpoint_loads.imag.solve[4] == 2.);
     REQUIRE(last.roots.front().pair.vector.back().imag.hi == 1.);
     constexpr FlutterQueueLimits qlim{65536, 4, 2};
@@ -2496,6 +2502,22 @@ TEST_CASE("Half-step comparison retains the common physical displacement space",
         REQUIRE(link.coarse == k / 2);
         REQUIRE(link.fine == k % 2);
         REQUIRE(link.phase);
+        const auto load = phases->loads(a.point, b.point, k, trace);
+        REQUIRE(load);
+        // The opposite signs change the complex phase, not the axis.
+        // The exact vectors, before adding widths, are collinear.
+        for (const auto* channel : {&load->force, &load->moment}) {
+            REQUIRE(channel->mac);
+            REQUIRE(channel->mac->lower > 0);
+            REQUIRE(channel->mac->lower < 1);
+            REQUIRE(channel->mac->upper == 1);
+            if (link.coarse == link.fine) {
+                REQUIRE(channel->transfer);
+                REQUIRE(channel->transfer->real.lower > 0);
+                REQUIRE(channel->transfer->imag.lower <= 0);
+                REQUIRE(channel->transfer->imag.upper >= 0);
+            }
+        }
         // Both manufactured spectra use ±i. For opposite signs the
         // coarse frequency must wrap by one turn relative to the fine.
         const int turns = link.coarse == link.fine ? 0 : link.fine == 0 ? 1 : -1;
@@ -2508,16 +2530,27 @@ TEST_CASE("Half-step comparison retains the common physical displacement space",
         REQUIRE(f.lower <= 2);
         REQUIRE(f.upper >= 2);
     }
+    REQUIRE_FALSE(phases->loads(b.point, a.point, 0, trace));
+    REQUIRE_FALSE(phases->loads(a.point, b.point, 4, trace));
+    REQUIRE_FALSE(phases->loads(a.point, restore("duration-", 6, 928).view().point, 0, trace));
     // A unit MAC threshold separates independent complex conjugates, including
     // when the fine spectrum was saved in the opposite order.
-    const auto strong = compare_steps(restore("mac-", 6, 908).view(),
-                                      restore("mac-refined-", 6, 948).view(), trace, rows, bounds);
+    const auto strong_a = restore("mac-", 6, 908), strong_b = restore("mac-refined-", 6, 948);
+    const auto strong = compare_steps(strong_a.view(), strong_b.view(), trace, rows, bounds);
     REQUIRE(strong);
     REQUIRE(strong->pairs.size() == 2);
     for (const auto& link : strong->pairs) {
         REQUIRE(link.coarse != link.fine);
         REQUIRE(link.phase);
         REQUIRE(link.phase->coarse_turns == 0);
+    }
+    for (std::size_t k = 0; k < strong->pairs.size(); ++k) {
+        const auto load = strong->loads(strong_a.view().point, strong_b.view().point, k, trace);
+        REQUIRE(load);
+        REQUIRE(load->force.transfer);
+        REQUIRE(load->moment.transfer);
+        REQUIRE(load->force.transfer->real.lower > 0);
+        REQUIRE(load->moment.transfer->real.lower > 0);
     }
     REQUIRE(strong->displacement.groups.size() == 2);
     for (std::size_t i = 0; i < 2; ++i) {
