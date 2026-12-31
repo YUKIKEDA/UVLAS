@@ -82,3 +82,24 @@ python3 -B "$scripts/test_refinement.py" .
 cmp cli-2.json python-2.json
 python3 -B "$scripts/check_speeds.py" cli-2.json
 ~~~
+
+## 8 m/sの保存結果と最終出力
+
+[3点の連続実行と再開](../flutter-directory.md)の第3世代で、CLI連続実行と6 m/sからのPython再開の
+取り出し結果が一致した。SHA-256は `62af1b295099eed7454f9bf9b21ad1bfe1f4e1efea132b75cb7e3fcdcdb07c7c`。
+7→8 m/sの最大主角は約0.00077873 radで、8 m/sの主値の周波数の絶対値は約0.35824841 Hz、
+成長率は約−0.09555451毎秒だった。各速度に共役な2候補があり、2区間とも4組が同じ群に残る。
+
+[最終出力の検査](check_terminal.py)では、保存した6個の乗数を二語のまま照合し、
+十進200桁で成長率と角周波数を計算し直した。出力された12区間がそれぞれ計算値を含んだ。
+未解決範囲、試行の親子、変位の群、乗数、成長率と角周波数などを一つずつ変えた
+[47例](test_terminal.py)を全て拒否した。成長率の符号を含む物理的な安定判定は未解決である。
+
+~~~sh
+./export "$cli" checkpoint-3 >cli-3.json
+./export "$python" checkpoint-3 >python-3.json
+cmp cli-3.json python-3.json
+python3 -B "$scripts/check_speeds.py" cli-3.json
+python3 -B "$scripts/check_terminal.py" cli-3.json "$cli/results/status.json"
+python3 -B "$scripts/test_terminal.py" cli-3.json "$cli/results/status.json"
+~~~
