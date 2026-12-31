@@ -18,7 +18,9 @@
 #include "io/static_numerics.hpp"
 #include "io/static_observations.hpp"
 #include "io/test_case_speeds.hpp"
+#include "structure/pg_history_detail.hpp"
 
+#include <boost/hash2/sha2.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
@@ -1170,6 +1172,149 @@ TEST_CASE("Loaded flutter continuation retains each requested speed after arclen
         parent = anchor;
     }
 }
+TEST_CASE("Validated anchor continues the loaded Case without resolving completed speeds",
+          "[.anchor-resume][CS-02][J1-D04][J1-D08][IO4-06]") {
+    auto cfg = run_limits();
+    cfg.wake_intervals = 2;
+    const auto controls = history_controls(cfg);
+    const BranchCorrection arc{6, 8, Rational(1, 1000000000000LL), admission.each};
+    constexpr auto cap_bytes = 64ULL << 20;
+    const std::string label = "solve-flutter-free-plus";
+    const auto key = [](std::uint64_t u) {
+        return uvlas::coupled::transfer::Key{3, u - 2, 1, 5, 6};
+    };
+    FlutterProgress progress;
+    CaseHistory::Parent parent;
+    CheckpointChunk saved;
+    for (std::uint64_t u = 6; u <= 7; ++u) {
+        auto input = flutter_point(label, 1, u, progress);
+        REQUIRE(input);
+        auto point = parent
+                         ? CaseHistory::continue_flutter(std::move(*input), key(u), cfg, controls,
+                                                         *parent, {}, &arc)
+                         : CaseHistory::prepare_flutter(std::move(*input), key(u), cfg, controls);
+        REQUIRE(point);
+        const auto spent = (*point)->execution();
+        REQUIRE(spent);
+        progress.iterations += spent->spent.iterations;
+        parent = (*point)->anchor();
+        auto chunk = CaseHistory::save_anchor(*parent, trace, cap_bytes);
+        if (!chunk)
+            FAIL(chunk.error().operation.data()
+                 << " code " << static_cast<int>(chunk.error().code));
+        saved = std::move(*chunk);
+        std::cout << "anchor " << u << " bytes " << saved.bytes.size() << " iterations "
+                  << progress.iterations << '\n'
+                  << std::flush;
+        if (u == 6) {
+            auto seed = flutter_point(label, 1, 6, progress);
+            REQUIRE(seed);
+            auto restored =
+                CaseHistory::restore_anchor(*seed, key(6), cfg, saved, trace, cap_bytes);
+            if (!restored)
+                FAIL(restored.error().operation.data()
+                     << " code " << static_cast<int>(restored.error().code));
+            REQUIRE_FALSE((*restored)->tangent());
+        }
+    }
+    REQUIRE(parent->tangent());
+    REQUIRE(parent->tangent()->arc);
+    auto finish = [&](const FlutterProgress& state, const CaseHistory::Anchor& a) {
+        auto input = flutter_point(label, 1, 8, state);
+        REQUIRE(input);
+        auto point = CaseHistory::continue_flutter(std::move(*input), key(8), cfg, controls, a);
+        REQUIRE(point);
+        const auto spent = (*point)->execution();
+        REQUIRE(spent);
+        auto end = (*point)->anchor();
+        REQUIRE(end->tangent());
+        REQUIRE(end->tangent()->previous_product);
+        REQUIRE(*end->tangent()->previous_product > 0);
+        auto block = CaseHistory::save_anchor(*end, trace, cap_bytes);
+        REQUIRE(block);
+        return std::pair{std::move(*block), spent->spent.iterations};
+    };
+    const auto expected = finish(progress, *parent);
+    parent.reset();
+    FlutterProgress restart;
+    restart.iterations = progress.iterations;
+    auto input = flutter_point(label, 1, 7, restart);
+    REQUIRE(input);
+    auto restore = [&](const CheckpointChunk& chunk, auto key7, std::uint64_t n,
+                       const std::stop_token& stop = {}) {
+        return CaseHistory::restore_anchor(*input, key7, cfg, chunk, trace, n, stop);
+    };
+    const auto n = saved.bytes.size();
+    const auto resumed = restore(saved, key(7), n);
+    if (!resumed)
+        FAIL(resumed.error().operation.data()
+             << " code " << static_cast<int>(resumed.error().code));
+    REQUIRE((*resumed)->speed() == 7);
+    REQUIRE((*resumed)->tangent());
+    REQUIRE((*resumed)->tangent()->speed == 1);
+    REQUIRE_FALSE((*resumed)->tangent()->arc);
+    const auto roundtrip = CaseHistory::save_anchor(**resumed, trace, n);
+    REQUIRE(roundtrip);
+    REQUIRE(*roundtrip == saved);
+    REQUIRE_FALSE(CaseHistory::save_anchor(**resumed, trace, n - 1));
+    const auto actual = finish(restart, **resumed);
+    REQUIRE(actual.second == expected.second);
+    REQUIRE(actual.first == expected.first);
+    std::cout << "end bytes " << actual.first.bytes.size() << " iterations "
+              << restart.iterations + actual.second << '\n';
+    auto reject = [&](const auto& value, Code code) {
+        REQUIRE_FALSE(value);
+        REQUIRE(value.error().code == code);
+    };
+    reject(restore(saved, key(8), n), Code::CheckpointIncompatible);
+    reject(restore(saved, key(7), n - 1), Code::ResourceExceeded);
+    std::stop_source stop;
+    stop.request_stop();
+    reject(restore(saved, key(7), n, stop.get_token()), Code::Cancelled);
+    auto reset = flutter_point(label, 1, 7, FlutterProgress{});
+    REQUIRE(reset);
+    reject(CaseHistory::restore_anchor(*reset, key(7), cfg, saved, trace, n),
+           Code::CheckpointIncompatible);
+    auto bad = saved;
+    bad.bytes.back() ^= 1;
+    reject(restore(bad, key(7), n), Code::CheckpointCorrupt);
+    // Move one wake coordinate without changing the trial or any saved
+    // witness. Recompute the checksum; no correcting Newton step is allowed.
+    bad = saved;
+    {
+        namespace hd = uvlas::structure::shell::history_detail;
+        const std::stop_token token;
+        hd::Work work{trace, token};
+        hd::Reader reader{work, bad.bytes};
+        (void)reader.raw(8 * 8);
+        (void)reader.scalar();
+        (void)reader.scalar();
+        (void)reader.word();
+        (void)reader.raw(32);
+        (void)reader.values(reader.word());
+        REQUIRE(reader.word() == 6);
+        (void)reader.word();
+        const auto offset = n - reader.bytes.size();
+        auto moved = std::bit_cast<std::uint64_t>(std::bit_cast<double>(reader.word()) + 1.e-6);
+        for (unsigned j = 0; j < 8; ++j) {
+            bad.bytes.at(offset + j) = static_cast<unsigned char>(moved & 255U);
+            moved >>= 8;
+        }
+        bad.sha256 = hd::checksum(bad.bytes, work);
+        const auto perturbed = restore(bad, key(7), n);
+        reject(perturbed, Code::CheckpointCorrupt);
+        REQUIRE(std::string_view(perturbed.error().operation.data()) == "flutter.anchor.balance");
+    }
+    // Flip one bit in the final air residual's exponent, before the
+    // regularity flag and up to seven zero pad bytes. Rehash the chunk.
+    bad = saved;
+    bad.bytes.at(n - 16) ^= 1;
+    boost::hash2::sha2_256 hash;
+    hash.update(bad.bytes.data(), n);
+    std::ranges::copy(hash.result(), bad.sha256.begin());
+    reject(restore(bad, key(7), n), Code::CheckpointCorrupt);
+}
+
 TEST_CASE("Flutter continuation uses the previous equilibrium after releasing its history",
           "[CS-02][J1-D04][J1-D08]") {
     const auto solve = [](const std::string& label, bool multi) {

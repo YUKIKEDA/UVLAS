@@ -2,6 +2,7 @@
 
 #include "coupled/ritz_history.hpp"
 #include "io/branch_corrector.hpp"
+#include "io/checkpoint_chunk.hpp"
 #include "io/static_execution.hpp"
 #include "numeric/branch_rank.hpp"
 
@@ -59,6 +60,9 @@ public:
     using Parent = std::shared_ptr<const Anchor>;
 
 private:
+    static Regularity verify_point(const StaticInput&, const coupled::j1::FreeEquilibrium&,
+                                   const coupled::j1::NewtonLimits&, numeric::ComparisonLimits,
+                                   const std::stop_token&, const numeric::ExecutionBudget&);
     Parent anchor_;
     std::unique_ptr<const StaticInput> source_;
     coupled::j1::TransientModel model_;
@@ -122,6 +126,20 @@ public:
     [[nodiscard]] Parent anchor() const noexcept {
         return anchor_;
     }
+    // Accepted requested-speed equilibrium only. The caller first validates
+    // model fingerprints, the queue trial and the remaining execution budget.
+    // Use the same revalidation start for restoration and subsequent points.
+    // Prepare the input with the cumulative all-branch iteration count.
+    // The caller owns elapsed time across processes and supplies the remaining
+    // deadline from that start through StaticRunLimits::host_nanoseconds.
+    // Interior arclength seeds are not needed to continue the branch.
+    [[nodiscard]] static numeric::Result<CheckpointChunk>
+    save_anchor(const Anchor&, structure::PgTraceLimits, std::uint64_t chunk_bytes,
+                const std::stop_token& = {}) noexcept;
+    [[nodiscard]] static numeric::Result<Parent>
+    restore_anchor(const StaticInput&, coupled::transfer::Key, const StaticRunLimits&,
+                   const CheckpointChunk&, structure::PgTraceLimits, std::uint64_t chunk_bytes,
+                   const std::stop_token& = {}) noexcept;
     // Deferred check at the same fixed requested speed after candidate
     // extraction. Supply the raw host solver limits; the Case policy is
     // applied here. Does not mutate the equilibrium or the anchor.
