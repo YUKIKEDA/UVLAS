@@ -1173,6 +1173,61 @@ TEST_CASE("Loaded flutter continuation retains each requested speed after arclen
         parent = anchor;
     }
 }
+TEST_CASE("Flutter fingerprints separate restart policy from the fixed-window problem",
+          "[IO4-06][J1-D08]") {
+    auto cfg = run_limits();
+    cfg.wake_intervals = 2;
+    auto controls = history_controls(cfg);
+    const BranchCorrection arc{6, 8, Rational(1, 1000000000000LL), admission.each};
+    const checkpoint_detail::RequirementLimits cap_rows{10000, 1ULL << 24, 10000000,
+                                                        admission.each};
+    auto get = [&](const std::string& stem, unsigned speed) {
+        CAPTURE(stem, speed);
+        const auto point = flutter_point("solve-flutter-" + stem + "free-plus", 1, speed);
+        REQUIRE(point);
+        const auto ids = flutter_fingerprints(*point, cfg, controls, arc, trace, cap_rows);
+        REQUIRE(ids);
+        return *ids;
+    };
+    const auto base = get("", 6);
+    CHECK(get("anchor-", 7) == base);
+    CHECK(get("storage-", 8) == base);
+    auto change = [&](const std::string& stem, std::size_t group) {
+        CAPTURE(stem);
+        const auto other = get(stem, 7);
+        for (std::size_t i = 0; i < base.size(); ++i) {
+            CAPTURE(i);
+            CHECK((other[i] != base[i]) == (i == group));
+        }
+    };
+    change("wind-", 0);
+    change("law-", 2);
+    change("search-", 4);
+    change("seed-", 4);
+    change("window-", 4);
+    change("angle-", 4);
+    change("si-", 5);
+    cfg.host_nanoseconds = 1000000000;
+    CHECK(get("", 7) == base);
+    ++cfg.solver.krylov.restart;
+    change("", 4);
+    --cfg.solver.krylov.restart;
+    controls.endpoint.tangent_residual_scale *= 2;
+    change("", 5);
+    const auto point = flutter_point("solve-flutter-free-plus", 1, 6);
+    REQUIRE(point);
+    std::stop_source cancel;
+    cancel.request_stop();
+    const auto stopped =
+        flutter_fingerprints(*point, cfg, controls, arc, trace, cap_rows, cancel.get_token());
+    REQUIRE_FALSE(stopped);
+    CHECK(stopped.error().code == Code::Cancelled);
+    auto small = cap_rows;
+    small.bytes = 16;
+    const auto denied = flutter_fingerprints(*point, cfg, controls, arc, trace, small);
+    REQUIRE_FALSE(denied);
+    CHECK(denied.error().code == Code::ResourceExceeded);
+}
 TEST_CASE("Restore the seven metre per second equilibrium in a new process",
           "[.anchor-process][CS-02][J1-D08][IO4-06]") {
     const auto start = uvlas::numeric::ExecutionBudget::Clock::now();

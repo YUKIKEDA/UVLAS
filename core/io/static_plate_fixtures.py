@@ -472,8 +472,34 @@ def make(output, label):
             eigen["requirements"]["residual"] = -1
         if label == "solve-flutter-tolerance":
             eigen["backend_tolerance"] = 0
-    raw = json.dumps(case, separators=(",", ":")).encode()
+    if label == "solve-flutter-storage-free-plus":
+        case["resources"].update(
+            maximum_wall_seconds=7200,
+            maximum_total_iterations=2000,
+            checkpoint_temporary_bytes=4 << 20,
+        )
+        case["output"]["directory"] = "other"
+        case["model"]["materials"][0]["provenance"]["description"] = "other"
+        case["numerics"]["eigen"]["limits"]["backend_memory"]["maximum_bytes"] *= 2
+        case["analysis"]["intervals"][0]["lower"] = 6.0
+    if label == "solve-flutter-wind-free-plus":
+        case["flow"]["uniform"]["value"][2] *= -1
+    if label == "solve-flutter-law-free-plus":
+        case["model"]["materials"][0]["young"] *= 2
+    if label == "solve-flutter-search-free-plus":
+        case["analysis"]["search"]["maximum_points"] += 1
+    if label == "solve-flutter-seed-free-plus":
+        case["numerics"]["eigen"]["seed"]["value"]["real"] = -1
+    if label == "solve-flutter-window-free-plus":
+        case["analysis"]["wake"]["retention"]["distance"] = 2
+    if label == "solve-flutter-angle-free-plus":
+        case["units"]["angle"] = "deg"
+    raw = json.dumps(case, separators=(",", ":"), sort_keys="storage" in label).encode()
     rows = dimensions(case)
+    if label == "solve-flutter-storage-free-plus":
+        rows.reverse()
+    if label == "solve-flutter-si-free-plus":
+        next(r for r in rows if r["path"] == "/analysis/step")["absolute"] = "1e-25"
     if label == "core-tolerance":
         row = next(r for r in rows if r["path"] == "/analysis/wake/core_radius")
         row.update(absolute="0", relative="0")
@@ -504,6 +530,14 @@ for name in [
     "solve-start-free-plus",
     "solve-flutter-free-plus",
     "solve-flutter-anchor-free-plus",
+    "solve-flutter-storage-free-plus",
+    "solve-flutter-wind-free-plus",
+    "solve-flutter-law-free-plus",
+    "solve-flutter-search-free-plus",
+    "solve-flutter-seed-free-plus",
+    "solve-flutter-window-free-plus",
+    "solve-flutter-angle-free-plus",
+    "solve-flutter-si-free-plus",
     "solve-flutter-extract",
     "solve-flutter-wide-search",
     "solve-flutter-limited",
