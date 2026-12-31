@@ -2,6 +2,7 @@
 
 #include "io/external_detail.hpp"
 #include "io/flutter_accuracy_detail.hpp"
+#include "io/flutter_growth_detail.hpp"
 #include "io/flutter_mode_chunk.hpp"
 #include "structure/pg_chart_detail.hpp"
 
@@ -247,58 +248,12 @@ numeric::Result<Scan> FlutterTrack::scan_chain(std::uint64_t seed, FlutterQueueL
                 continue;
             if (!trial.parent)
                 break;
-            if (trial.parent != parent->trial.attempt)
-                throw Code::StaleGeneration;
         }
         if (chain.size() >= limits.trials || point.roots.size() > rows)
             throw Code::ResourceExceeded;
         rows -= point.roots.size();
         storage<GrowthPoint>(work, 1, 4);
-        storage<GrowthObservation>(work, point.roots.size(), 5);
-        storage<GrowthLink>(work, point.from_parent.size());
-        storage<std::size_t>(work, point.roots.size());
-        storage<std::size_t>(work, point.roots.size());
-        GrowthPoint next{trial, {}, {}};
-        next.roots.reserve(point.roots.size());
-        next.from_parent.reserve(point.from_parent.size());
-        for (std::size_t j = 0; j < point.roots.size(); ++j) {
-            work.charge();
-            ModeQualification q{};
-            if (qualify) {
-                auto result = qualify(point, j);
-                if (!result)
-                    return std::unexpected(result.error());
-                q = std::move(*result);
-                if (q.uncertainty)
-                    work.check(*q.uncertainty);
-            }
-            next.roots.push_back({point.roots[j].rates, std::move(q.uncertainty), q.eligible});
-        }
-        for (std::size_t j = 0; j < point.from_parent.size(); ++j) {
-            work.charge();
-            const auto& group = point.from_parent[j];
-            const auto angle = point.angles.at(j);
-            bool confirmed = false;
-            if (parent && confirm && angle == numeric::AngleDecision::Within &&
-                group.reference.size() == group.observed.size()) {
-                if constexpr (std::is_same_v<Scan, GroupCriticalScan>) {
-                    if (group.reference.size() > 1) {
-                        auto result = confirm(*parent, point, group);
-                        if (!result)
-                            return std::unexpected(result.error());
-                        confirmed = *result;
-                    }
-                } else if (group.reference.size() == 1) {
-                    auto result =
-                        confirm(*parent, group.reference.front(), point, group.observed.front());
-                    if (!result)
-                        return std::unexpected(result.error());
-                    confirmed = *result;
-                }
-            }
-            next.from_parent.push_back({group, angle, confirmed});
-        }
-        chain.push_back(std::move(next));
+        chain.push_back(growth_detail::observe(point, parent, qualify, confirm, work));
         parent = &point;
     }
     if (!parent)

@@ -39,22 +39,24 @@ TEST_CASE("No flutter observations means no scan chunks", "[IO4-06][J1-D08]") {
     (defined(_MSVC_STL_UPDATE) && _MSVC_STL_UPDATE == 202604L && _MSVC_STL_VERSION == 145 &&       \
      defined(_M_X64) && (_ITERATOR_DEBUG_LEVEL == 0 || _ITERATOR_DEBUG_LEVEL == 2))
 // Two interleaved real Case branches and manufactured right vectors. Both
-// moduli cross one, but no independent total growth uncertainty is supplied.
+// moduli cross one. Only tests explicitly supplying synthetic evidence
+// exercise the qualified path. No physical Case qualification is assumed.
 struct Probe final : app::FlutterVisitor {
     FlutterTrack track{cap, {2, 100000}};
+    std::size_t count = 2;
     num::Result<void> visit(const FlutterSearch& search, const FlutterBranch& branch,
                             const FlutterInterval&, const FlutterTrial& t, CaseHistory::Owner h,
                             const std::stop_token& stop) noexcept override try {
         const auto key = h->endpoint_key();
         const num::EigenStamp stamp{key.model, key.trial, key.generation, 1, 1, 1, 1, 1};
         const auto added = track.append(
-            search, t, *h, stamp, 2,
+            search, t, *h, stamp, count,
             [&](std::size_t j) -> num::Result<CheckedMode> {
                 num::PairCheck pair{};
                 pair.stamp = stamp;
                 pair.side = num::PairSide::Right;
                 pair.vector.resize(h->order());
-                pair.vector.at(t.from ? 1 - j : j).real.hi = 1.;
+                pair.vector.at(t.from ? count - 1 - j : j).real.hi = 1.;
                 pair.diagonal.assign(h->order(), 1.);
                 pair.requested.residual.scope = pair.requested.normalization.scope = branch.id;
                 pair.eigenvalue.imag.hi = (j == 0 ? 1. : -1.) * (t.from ? 2. : 0.5);
@@ -114,6 +116,34 @@ TEST_CASE("Flutter scan rechecks unresolved signs, modes and angles across inter
             REQUIRE(row == std::vector<num::GrowthSign>{num::GrowthSign::Unresolved,
                                                         num::GrowthSign::Unresolved});
     }
+    // The two-dimensional group may have its own crossing. Confirming
+    // members' eligibility cannot split that group into individual links.
+    unsigned calls = 0;
+    const FlutterScanEvidence grouped{
+        [](const TrackedSpectrum&, std::size_t) -> num::Result<ModeQualification> {
+            return ModeQualification{Rational(1, 16), true};
+        },
+        [&](const auto&, std::size_t, const auto&, std::size_t) -> num::Result<bool> {
+            ++calls;
+            return true;
+        }};
+    const auto blocks = flutter_scan_chunks(track, limits, cap, bytes, {}, grouped);
+    REQUIRE(blocks);
+    const auto unpaired =
+        restore_flutter_scan_chunks(*blocks, track, limits, cap, bytes, {}, grouped);
+    REQUIRE(unpaired);
+    REQUIRE(unpaired->size() == 2);
+    for (const auto& row : *unpaired) {
+        REQUIRE(row.interrupted);
+        REQUIRE(row.intervals.empty());
+        const auto cluster = track.scan_groups(
+            row.seed.attempt, limits, grouped.qualify,
+            [](const auto&, const auto&, const auto&) -> num::Result<bool> { return true; });
+        REQUIRE(cluster);
+        REQUIRE(cluster->intervals.size() == 1);
+    }
+    REQUIRE(calls == 0);
+    REQUIRE_FALSE(load(*blocks));
     std::vector<GrowthPoint> chain;
     for (const auto& p : track.points()) {
         if (p.trial.branch != result->front().seed.branch)
@@ -199,6 +229,99 @@ TEST_CASE("Flutter scan rechecks unresolved signs, modes and angles across inter
     REQUIRE_FALSE(restore_flutter_scan_chunks(*saved, track, limits, cap, largest - 1));
     REQUIRE(flutter_scan_chunks(track, limits, cap, largest));
     REQUIRE(restore_flutter_scan_chunks(*saved, track, limits, cap, largest));
+}
+TEST_CASE("Flutter scan replays individual evidence independently on interleaved branches",
+          "[CS-02][J1-D07][J1-D08][IO4-06]") {
+    const auto dir = std::filesystem::path(UVLAS_PLATE_INPUTS);
+    auto checked = app::load_case(dir / "solve-flutter-visit-free-zero.json");
+    REQUIRE(checked);
+    Probe probe;
+    probe.count = 1;
+    const auto visit =
+        app::visit_flutter(*checked, dir / "solve-flutter-visit-free-zero.si", probe);
+    REQUIRE_FALSE(visit);
+    REQUIRE(std::string_view(visit.error().operation.data()) == "test.four");
+    const auto& track = probe.track;
+    REQUIRE(track.points().size() == 4);
+
+    // Different bounds at each point; even a change that preserves every
+    // growth sign must not pass the byte comparison.
+    Rational extra = 0;
+    bool eligible = true;
+    unsigned roots = 0, links = 0;
+    const FlutterScanEvidence evidence{
+        [&](const TrackedSpectrum& p, std::size_t j) -> num::Result<ModeQualification> {
+            ++roots;
+            return ModeQualification{Rational(p.trial.attempt, 16) + extra,
+                                     eligible &&
+                                         p.roots.at(j).pair.stamp.generation == p.trial.attempt};
+        },
+        [&](const TrackedSpectrum& a, std::size_t i, const TrackedSpectrum& b,
+            std::size_t j) -> num::Result<bool> {
+            ++links;
+            return i == 0 && j == 0 && a.trial.attempt == b.trial.parent &&
+                   a.trial.branch == b.trial.branch;
+        }};
+    auto saved = flutter_scan_chunks(track, limits, cap, bytes, {}, evidence);
+    REQUIRE(saved);
+    REQUIRE(saved->size() == 2);
+    REQUIRE(roots == 4);
+    REQUIRE(links == 2);
+    std::ranges::reverse(*saved);
+    auto load = [&](const FlutterScanEvidence& input) {
+        return restore_flutter_scan_chunks(*saved, track, limits, cap, bytes, {}, input);
+    };
+    const auto scans = load(evidence);
+    REQUIRE(scans);
+    REQUIRE(scans->size() == 2);
+    REQUIRE(roots == 8);
+    REQUIRE(links == 4);
+    for (std::size_t i = 0; i < 2; ++i) {
+        const auto& scan = scans->at(i);
+        const auto direct = track.scan(i + 1, limits, evidence.qualify, evidence.confirm);
+        REQUIRE(direct);
+        REQUIRE(scan == *direct);
+        REQUIRE_FALSE(scan.interrupted);
+        REQUIRE(scan.signs == std::vector<std::vector<num::GrowthSign>>{
+                                  {num::GrowthSign::Decaying}, {num::GrowthSign::Growing}});
+        REQUIRE(scan.intervals.size() == 1);
+        const auto& bracket = scan.intervals.front();
+        REQUIRE(bracket.lower.attempt == i + 1);
+        REQUIRE(bracket.upper.attempt == i + 3);
+        REQUIRE(bracket.lower.speed == 6);
+        REQUIRE(bracket.upper.speed == 7);
+        const auto& rate = track.points().front().roots.front().rates.principal->growth;
+        REQUIRE(bracket.lower.growth.upper == rate.upper + Rational(i + 1, 16));
+    }
+    REQUIRE_FALSE(load({}));
+    REQUIRE_FALSE(load({evidence.qualify, {}}));
+    REQUIRE_FALSE(load({{}, evidence.confirm}));
+    extra = Rational(1, 64);
+    REQUIRE_FALSE(load(evidence));
+    extra = 0;
+    eligible = false;
+    REQUIRE_FALSE(load(evidence));
+    eligible = true;
+    extra = -1;
+    const auto negative = flutter_scan_chunks(track, limits, cap, bytes, {}, evidence);
+    REQUIRE_FALSE(negative);
+    REQUIRE(negative.error().code == Code::InvalidInput);
+    extra = 0;
+    const auto unresolved = flutter_scan_chunks(track, limits, cap, bytes);
+    REQUIRE(unresolved);
+    REQUIRE_FALSE(
+        restore_flutter_scan_chunks(*unresolved, track, limits, cap, bytes, {}, evidence));
+    const FlutterScanEvidence missing{
+        evidence.qualify,
+        [](const auto&, std::size_t, const auto&, std::size_t) -> num::Result<bool> {
+            return std::unexpected(Failure(Code::PrecisionUnresolved, "test.link"));
+        }};
+    auto failed = flutter_scan_chunks(track, limits, cap, bytes, {}, missing);
+    REQUIRE_FALSE(failed);
+    REQUIRE(failed.error().code == Code::PrecisionUnresolved);
+    auto replay = load(missing);
+    REQUIRE_FALSE(replay);
+    REQUIRE(std::string_view(replay.error().operation.data()) == "test.link");
 }
 #endif
 } // namespace

@@ -1,6 +1,7 @@
 #include "io/flutter_scan_chunk.hpp"
 
 #include "io/critical_chunk_detail.hpp"
+#include "io/flutter_growth_detail.hpp"
 #include "structure/pg_history_detail.hpp"
 
 #include <map>
@@ -17,7 +18,8 @@ std::string label(const Chain& chain) {
 }
 // Traverse the immutable track once. A new seed on an existing branch
 // starts a disjoint interval, even if the speeds would allow a match.
-std::vector<Chain> collect(const FlutterTrack& track, FlutterQueueLimits limits, Work& work) {
+std::vector<Chain> collect(const FlutterTrack& track, FlutterQueueLimits limits, Work& work,
+                           const FlutterScanEvidence& evidence) {
     work.charge();
     work.cap.integer_bits = std::min(work.cap.integer_bits, limits.bits);
     const auto count = track.points().size();
@@ -25,7 +27,11 @@ std::vector<Chain> collect(const FlutterTrack& track, FlutterQueueLimits limits,
     work.reserve<Chain>(count);
     std::vector<Chain> chains;
     chains.reserve(count);
-    std::map<U, std::size_t> active;
+    struct Cursor {
+        std::size_t chain;
+        const TrackedSpectrum* parent;
+    };
+    std::map<U, Cursor> active;
     auto rows = std::min(limits.rows, work.cap.nonzeros);
     for (const auto& p : track.points()) {
         work.charge();
@@ -33,44 +39,19 @@ std::vector<Chain> collect(const FlutterTrack& track, FlutterQueueLimits limits,
         if (!trial.parent) {
             if (!active.contains(trial.branch))
                 work.reserve<decltype(active)::value_type>(1);
-            active[trial.branch] = chains.size();
+            active[trial.branch] = {chains.size(), nullptr};
             chains.emplace_back();
         }
         const auto it = active.find(trial.branch);
         require(it != active.end(), Code::StaleGeneration);
-        auto& chain = chains.at(it->second);
-        const auto n = p.roots.size();
-        require(n && p.modes.size() == n && p.angles.size() == p.from_parent.size(),
-                Code::InvalidInput);
-        require(n <= rows, limit);
-        rows -= n;
-        work.check(trial.step);
-        work.check(trial.speed);
-        if (trial.from)
-            work.check(*trial.from);
+        auto& cursor = it->second;
+        require(p.roots.size() <= rows, limit);
+        rows -= p.roots.size();
         storage<GrowthPoint>(work, 1, 3);
-        storage<GrowthObservation>(work, n, 4);
-        storage<GrowthLink>(work, p.from_parent.size());
-        GrowthPoint point{trial, {}, {}};
-        point.roots.reserve(n);
-        for (const auto& root : p.roots) {
-            work.charge();
-            if (const auto& rates = root.rates.principal) {
-                work.check(rates->growth.lower);
-                work.check(rates->growth.upper);
-                work.check(rates->angular_frequency.lower);
-                work.check(rates->angular_frequency.upper);
-            }
-            point.roots.push_back({root.rates, {}, false});
-        }
-        point.from_parent.reserve(p.from_parent.size());
-        for (std::size_t i = 0; i < p.from_parent.size(); ++i) {
-            const auto& group = p.from_parent[i];
-            work.reserve<std::size_t>(group.reference.size());
-            work.reserve<std::size_t>(group.observed.size());
-            point.from_parent.push_back({group, p.angles[i], false});
-        }
-        chain.push_back(std::move(point));
+        chains.at(cursor.chain)
+            .push_back(
+                growth_detail::observe(p, cursor.parent, evidence.qualify, evidence.confirm, work));
+        cursor.parent = &p;
     }
     return chains;
 }
@@ -93,11 +74,11 @@ auto run(const F& f) noexcept -> numeric::Result<decltype(f())> {
 } // namespace
 numeric::Result<std::vector<CheckpointChunk>>
 flutter_scan_chunks(const FlutterTrack& track, FlutterQueueLimits limits,
-                    structure::PgTraceLimits cap, U chunk_bytes,
-                    const std::stop_token& stop) noexcept {
+                    structure::PgTraceLimits cap, U chunk_bytes, const std::stop_token& stop,
+                    const FlutterScanEvidence& evidence) noexcept {
     return run([&] {
         Work work{cap, stop};
-        const auto chains = collect(track, limits, work);
+        const auto chains = collect(track, limits, work, evidence);
         work.reserve<CheckpointChunk>(chains.size());
         std::vector<CheckpointChunk> blocks;
         blocks.reserve(chains.size());
@@ -110,10 +91,11 @@ flutter_scan_chunks(const FlutterTrack& track, FlutterQueueLimits limits,
 numeric::Result<std::vector<CriticalScan>>
 restore_flutter_scan_chunks(std::span<const CheckpointChunk> blocks, const FlutterTrack& track,
                             FlutterQueueLimits limits, structure::PgTraceLimits cap, U chunk_bytes,
-                            const std::stop_token& stop) noexcept {
+                            const std::stop_token& stop,
+                            const FlutterScanEvidence& evidence) noexcept {
     return run([&] {
         Work work{cap, stop};
-        const auto chains = collect(track, limits, work);
+        const auto chains = collect(track, limits, work, evidence);
         require(blocks.size() == chains.size());
         std::map<std::string_view, const CheckpointChunk*> index;
         work.reserve<decltype(index)::value_type>(blocks.size());
