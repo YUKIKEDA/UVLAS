@@ -25,6 +25,16 @@ restore_mode_chunk(const CheckpointChunk&, const ModeBinding&, std::size_t count
                    const std::stop_token& = {}) noexcept;
 // Only the fixed-window J1 comparison proof is admitted here. The owner
 // derives the order of the original static equations from the current Case.
+// Unverified scheduler coordinates. Cross-check the full, ordered list
+// with resume_flutter_queue before preparing any historical Case, then
+// validate every payload with restore_regular_spectrum.
+struct SpectrumIndex {
+    FlutterTrial trial;
+    std::size_t count;
+};
+[[nodiscard]] numeric::Result<SpectrumIndex>
+inspect_regular_spectrum(const CheckpointChunk&, const FlutterSearch&, structure::PgTraceLimits,
+                         std::uint64_t chunk_bytes, const std::stop_token& = {}) noexcept;
 struct RegularSpectrum {
     std::vector<CheckedMode> roots;
     CaseHistory::Regularity proof;

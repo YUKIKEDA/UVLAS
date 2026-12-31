@@ -2017,6 +2017,33 @@ TEST_CASE("Flutter checked modes preserve a conjugate pair and reject a mismatch
         };
         auto saved = save();
         REQUIRE(saved);
+        const auto dir = std::filesystem::path(UVLAS_PLATE_INPUTS);
+        const std::string label = "solve-flutter-scales-free-zero";
+        auto source = uvlas::app::load_case(dir / (label + ".json"));
+        REQUIRE(source);
+        const auto& host = uvlas::app::acquisition;
+        const StaticFileLimits files{
+            {{1}, {2}, host.input, host.input, host.catalog, cap, prep, 500000000},
+            host.manifest,
+            host.manifest,
+            host.manifest,
+            256 * 1024};
+        auto loaded_search = prepare_flutter_search(*source, dir / (label + ".si"), files);
+        REQUIRE(loaded_search);
+        auto& search = *loaded_search;
+        const auto index = inspect_regular_spectrum(*saved, search, trace, trace.bytes);
+        REQUIRE(index);
+        REQUIRE(index->trial == trial);
+        REQUIRE(index->count == 2);
+        search.step += 1;
+        REQUIRE_FALSE(inspect_regular_spectrum(*saved, search, trace, trace.bytes));
+        search.step -= 1;
+        auto other = *saved;
+        other.name = "flutter_regular_v1_5";
+        REQUIRE_FALSE(inspect_regular_spectrum(other, search, trace, trace.bytes));
+        other = *saved;
+        other.bytes.back() ^= 1;
+        REQUIRE_FALSE(inspect_regular_spectrum(other, search, trace, trace.bytes));
         const auto capacity = saved->bytes.size();
         REQUIRE_FALSE(restore_mode_chunk(*saved, binding, 2, trace, capacity));
         REQUIRE_FALSE(restore_regular_spectrum(*saved, binding, 2, n - 1, trace, capacity));

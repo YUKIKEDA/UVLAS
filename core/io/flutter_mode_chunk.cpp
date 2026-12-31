@@ -249,6 +249,14 @@ void write_proof(Save& out, const Proof& proof) {
 std::string regular_name(U attempt) {
     return "flutter_regular_v1_" + std::to_string(attempt);
 }
+void verify_block(const CheckpointChunk& chunk, Work& work, U chunk_bytes) {
+    require(chunk.bytes.size() <= chunk_bytes, limit);
+    work.reserve<unsigned char>(chunk.bytes.size());
+    require(chunk.dtype == ChunkType::U64 && chunk.shape.size() == 1 &&
+            chunk.bytes.size() % 8 == 0 &&
+            chunk.shape[0] == static_cast<std::int64_t>(chunk.bytes.size() / 8));
+    require(checksum(chunk.bytes, work) == chunk.sha256);
+}
 numeric::Result<CheckpointChunk> encode_modes(const Proof* proof, std::size_t order,
                                               const ModeBinding& b,
                                               std::span<const CheckedMode> roots,
@@ -304,14 +312,9 @@ numeric::Result<std::vector<CheckedMode>> decode_modes(Proof* proof, std::size_t
     return run([&] {
         Work work{cap, stop};
         const auto a = admit(b, count, work);
-        require(chunk.bytes.size() <= chunk_bytes, limit);
-        work.reserve<unsigned char>(chunk.bytes.size());
         require(chunk.name == (proof ? regular_name(b.trial.attempt) : name(b.trial.attempt)),
                 incompatible);
-        require(chunk.dtype == ChunkType::U64 && chunk.shape.size() == 1 &&
-                chunk.bytes.size() % 8 == 0 &&
-                chunk.shape[0] == static_cast<std::int64_t>(chunk.bytes.size() / 8));
-        require(checksum(chunk.bytes, work) == chunk.sha256);
+        verify_block(chunk, work, chunk_bytes);
         Load in{{work, chunk.bytes}};
         header(in, b, a, count);
         if (proof) {
@@ -354,6 +357,37 @@ numeric::Result<std::vector<CheckedMode>> decode_modes(Proof* proof, std::size_t
     });
 }
 } // namespace
+numeric::Result<SpectrumIndex> inspect_regular_spectrum(const CheckpointChunk& chunk,
+                                                        const FlutterSearch& search,
+                                                        structure::PgTraceLimits cap, U chunk_bytes,
+                                                        const std::stop_token& stop) noexcept {
+    return run([&] {
+        Work work{cap, stop};
+        work.charge();
+        verify_block(chunk, work, chunk_bytes);
+        Reader in{work, chunk.bytes};
+        require(in.word() == version, incompatible);
+        const U count = in.word(), dimension = in.word();
+        require(count && dimension);
+        require(count <= cap.rows && std::in_range<std::size_t>(count) &&
+                    dimension <= cap.nonzeros / count,
+                limit);
+        require(in.scalar() == search.step, incompatible);
+        auto speed = in.scalar();
+        const U branch = in.word(), attempt = in.word(), parent = in.word();
+        require(branch && attempt && parent < attempt && speed > 0);
+        require(chunk.name == regular_name(attempt), incompatible);
+        std::optional<Q> from;
+        if (parent) {
+            from = in.scalar();
+            require(*from > 0 && *from < speed);
+        }
+        require(dimension <= in.bytes.size() / sizeof(double));
+        return SpectrumIndex{{search.source.digest, search.requirements.digest, search.step, branch,
+                              attempt, parent, std::move(from), std::move(speed)},
+                             static_cast<std::size_t>(count)};
+    });
+}
 numeric::Result<CheckpointChunk> mode_chunk(const ModeBinding& b,
                                             std::span<const CheckedMode> roots,
                                             structure::PgTraceLimits cap, U bytes,
