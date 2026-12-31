@@ -125,4 +125,21 @@ TEST_CASE("Wide Gram entries preserve both sides of a known principal angle", "[
     REQUIRE(same);
     REQUIRE(*same == A::Within);
 }
+TEST_CASE("Optional Gram enclosure cannot reject an exact orthogonal decision", "[J1-D07][N4-08]") {
+    using Z = boost::multiprecision::cpp_int;
+    const Row x{1, Q(1, Z(1) << 1700), 0}, y{0, 0, 1}, zero{};
+    const std::array left{MassField{{&x, 1}, {&zero, 1}, {&x, 1}, {&zero, 1}}};
+    const std::array right{MassField{{&y, 1}, {&zero, 1}, {&y, 1}, {&zero, 1}}};
+    for (auto k : {1600, 1750, 1800, 1820}) {
+        const AngleLimit angle{Q(1, Z(1) << k), radians};
+        for (auto entries : {24U, 56U}) {
+            CAPTURE(k, entries);
+            auto budget = cap;
+            budget.matrix_bytes = entries * (sizeof(Q) + 4096);
+            const auto answer = subspace_angle(left, right, angle, budget);
+            REQUIRE(answer);
+            REQUIRE(*answer == A::Exceeds);
+        }
+    }
+}
 } // namespace

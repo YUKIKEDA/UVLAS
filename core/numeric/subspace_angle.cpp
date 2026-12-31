@@ -226,8 +226,15 @@ Result<AngleDecision> subspace_angle(std::span<const MassField> previous,
                 right[(i - m) * m + j - m] = gram[i * d + j];
         }
     if (wide) {
-        if (auto answer = bounded(gram, scratch, d, p, tolerance, limits.matrix_bytes))
-            return *answer;
+        try {
+            if (auto answer = bounded(gram, scratch, d, p, tolerance, limits.matrix_bytes))
+                return *answer;
+        } catch (Code code) {
+            // The scaled proof may need wider words than exact elimination
+            // for a tiny threshold. Never refund the work already charged.
+            if (code != Code::ResourceExceeded || !work.remaining)
+                throw;
+        }
     }
     scratch = right;
     auto left_sign = eliminate(gram, d, m, p), right_sign = eliminate(scratch, m, m, p);
