@@ -167,7 +167,7 @@ Interval operator-(const Interval& a, const Interval& b) {
         return Interval(1);
     return {add(a.low, -b.high, false), add(a.high, -b.low, true)};
 }
-static Interval multiply(const Interval& a, const Interval& b) {
+static Interval all_corners(const Interval& a, const Interval& b) {
     Interval result;
     bool first = true;
     for (auto x : {&a.low, &a.high})
@@ -182,6 +182,44 @@ static Interval multiply(const Interval& a, const Interval& b) {
             first = false;
         }
     return result;
+}
+static Interval multiply(const Interval& a, const Interval& b) {
+    // The old four-corner hull checks even non-extremal exponents. A product
+    // of two normalized mantissas requires a shift of bits-1 or bits and
+    // at most one carry. Keep *all* those checks near the exponent limits.
+    constexpr int safe = (limit - bits - 1) / 2;
+    for (auto e : {a.low.e, a.high.e, b.low.e, b.high.e})
+        if (e < -safe || e > safe)
+            return all_corners(a, b);
+    if (a.high < a.low || b.high < b.low)
+        return all_corners(a, b);
+    const auto hull = [](const Endpoint& x, const Endpoint& y, const Endpoint& u,
+                         const Endpoint& v) {
+        return Interval{round_out(Mantissa(x.m * y.m), x.e + y.e, false),
+                        round_out(Mantissa(u.m * v.m), u.e + v.e, true)};
+    };
+    // Directed rounding is monotone, so selecting the extrema before
+    // rounding preserves both endpoint words. Neither sign is assumed
+    // when both intervals contain zero in their interiors.
+    if (a.low.m >= 0) {
+        if (b.low.m >= 0)
+            return hull(a.low, b.low, a.high, b.high);
+        if (b.high.m <= 0)
+            return hull(a.high, b.low, a.low, b.high);
+        return hull(a.high, b.low, a.high, b.high);
+    }
+    if (a.high.m <= 0) {
+        if (b.low.m >= 0)
+            return hull(a.low, b.high, a.high, b.low);
+        if (b.high.m <= 0)
+            return hull(a.high, b.high, a.low, b.low);
+        return hull(a.low, b.high, a.low, b.low);
+    }
+    if (b.low.m >= 0)
+        return hull(a.low, b.high, a.high, b.high);
+    if (b.high.m <= 0)
+        return hull(a.high, b.low, a.low, b.low);
+    return all_corners(a, b);
 }
 Interval operator*(const Interval& a, const Interval& b) {
     if (interval_instruction())

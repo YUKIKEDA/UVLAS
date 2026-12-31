@@ -7,6 +7,7 @@
 #include <boost/multiprecision/cpp_dec_float.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -242,6 +243,58 @@ TEST_CASE("P1 refuses invalid inputs and unresolved precision", "[AE-03][UI-D06]
     rejected(run_kernel(t, tight), Code::Nonfinite);
 }
 
+TEST_CASE("P1 interval products round the exact four-corner hull for every sign pair",
+          "[AE-03][UI-D06]") {
+    using namespace p1;
+    // Each input is an exact integer on the 2^-256 grid. The products
+    // below are exact integers on the 2^-512 grid, including both zeros.
+    const Integer edge = (Integer(1) << 256) - 1, mid = (Integer(1) << 255) + 1,
+                  small = (Integer(1) << 149) + 3;
+    const std::array<Integer, 7> grid{-edge, -mid, -small, 0, small, mid, edge};
+    auto verify = [](const Endpoint& actual, Integer value, bool upper) {
+        if (value == 0) {
+            REQUIRE(actual.m == 0);
+            REQUIRE(actual.e == 0);
+            return;
+        }
+        const Integer positive = abs(value);
+        const auto discard = boost::multiprecision::msb(positive) - 255;
+        const Integer unit = Integer(1) << discard;
+        Integer rounded = value / unit;
+        if (value % unit != 0)
+            rounded += upper ? (value > 0 ? 1 : 0) : (value < 0 ? -1 : 0);
+        REQUIRE(actual.m != 0);
+        REQUIRE(boost::multiprecision::msb(abs(actual.m)) == 255);
+        REQUIRE(actual.e >= -512);
+        REQUIRE((Integer(actual.m) * (Integer(1) << (actual.e + 512))) == rounded * unit);
+    };
+    for (const auto& a : grid)
+        for (const auto& b : grid) {
+            if (b < a)
+                continue;
+            const Interval x{from_grid(a, -256).low, from_grid(b, -256).high};
+            for (const auto& c : grid)
+                for (const auto& d : grid) {
+                    if (d < c)
+                        continue;
+                    const Interval y{from_grid(c, -256).low, from_grid(d, -256).high};
+                    const auto product = x * y;
+                    const std::array<Integer, 4> corners{a * c, a * d, b * c, b * d};
+                    verify(product.low, std::ranges::min(corners), false);
+                    verify(product.high, std::ranges::max(corners), true);
+                }
+        }
+    // The tiny products are not extrema, but the original arithmetic
+    // contract still requires a failure on their out-of-range exponents.
+    const auto tiny = from_grid(Integer(1), -600000);
+    const Interval x{tiny.low, Interval(1).high}, y{-tiny.high, tiny.high};
+    try {
+        (void)(x * y);
+        FAIL("Ignored a non-extremal exponent underflow");
+    } catch (Code reason) {
+        REQUIRE(reason == Code::PrecisionUnresolved);
+    }
+}
 TEST_CASE("P1 interval primitives include exact boundaries and control cancellation",
           "[AE-03][UI-D06]") {
     using namespace p1;
