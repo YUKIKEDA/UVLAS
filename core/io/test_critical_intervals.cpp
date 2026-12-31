@@ -1,5 +1,6 @@
 #include "io/checkpoint_directory.hpp"
 #include "io/critical_chunk.hpp"
+#include "io/execution_chunk.hpp"
 #include "io/flutter_queue_chunk.hpp"
 
 #include <boost/hash2/sha2.hpp>
@@ -551,6 +552,78 @@ TEST_CASE("Critical chunk pads all final word lengths with only zero bytes", "[e
         REQUIRE(present);
 }
 
+TEST_CASE("Flutter budget is tied to a single queue and all retained observations",
+          "[J1-D08][N4-08][IO4-06]") {
+    constexpr ManifestLimits manifest{
+        {100000, 64, 10000, 10000, 4096, 128, 100000, Admission::EstimateAdmission, 1ULL << 30},
+        1ULL << 25,
+        10,
+        3,
+        bytes,
+        4 * bytes};
+    Fingerprints ids{};
+    auto search = manufactured_search();
+    auto queue = FlutterQueue::make(search, limits);
+    REQUIRE(queue);
+    const auto trial = queue->next();
+    REQUIRE(trial);
+    REQUIRE(*trial);
+    REQUIRE(queue->submit(**trial, FlutterReport::Seed));
+    const auto schedule = flutter_queue_chunk(*queue, cap, bytes);
+    REQUIRE(schedule);
+    const auto points = scan({6});
+    const auto result = critical_intervals(points, limits);
+    REQUIRE(result);
+    const auto observations = critical_chunk(points, *result, limits, cap, bytes);
+    REQUIRE(observations);
+    std::array state{*schedule, *observations};
+    constexpr ExecutionLimit policy{60000000000ULL, 8};
+    auto start = ExecutionBudget::Clock::now() - std::chrono::seconds(5);
+    auto budget = ExecutionBudget::start(start, policy);
+    REQUIRE(budget);
+    REQUIRE(budget->begin_iteration({}));
+    auto saved = flutter_execution_chunks(ids, state, manifest, *budget);
+    REQUIRE(saved);
+    std::ranges::reverse(state);
+    const auto now = ExecutionBudget::Clock::now();
+    auto resumed =
+        resume_flutter_execution(ids, state, manifest, *saved, now, {120000000000ULL, 12});
+    REQUIRE(resumed);
+    auto record = resumed->inspect({});
+    REQUIRE(record);
+    REQUIRE(record->spent.nanoseconds >= 5000000000ULL);
+    REQUIRE(record->limit.nanoseconds == policy.nanoseconds);
+    REQUIRE(record->spent.iterations == 1);
+    REQUIRE(record->limit.iterations == policy.iterations);
+    REQUIRE_FALSE(resumed->inspect({}, now + std::chrono::seconds(55)));
+    auto tight =
+        resume_flutter_execution(ids, state, manifest, *saved, now, {policy.nanoseconds, 1});
+    REQUIRE(tight);
+    REQUIRE_FALSE(tight->begin_iteration({}));
+    auto host = resume_flutter_execution(ids, state, manifest, *saved, now, policy, 1000000000ULL);
+    REQUIRE(host);
+    REQUIRE_FALSE(host->inspect({}, now + std::chrono::seconds(1)));
+    auto changed = ids;
+    changed[4][0] = 1;
+    REQUIRE_FALSE(resume_flutter_execution(changed, state, manifest, *saved, now, policy));
+    auto short_cap = manifest;
+    short_cap.chunks = 3;
+    REQUIRE_FALSE(flutter_execution_chunks(ids, state, short_cap, *budget));
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    REQUIRE_FALSE(resume_flutter_execution(ids, state, manifest, *saved, now, policy, {},
+                                           cancelled.get_token()));
+    REQUIRE_FALSE(flutter_execution_chunks(ids, std::span(state).first(1), manifest, *budget));
+    for (auto& item : state) {
+        auto copy = item;
+        item.bytes.back() ^= 1;
+        digest(item);
+        auto mismatch = resume_flutter_execution(ids, state, manifest, *saved, now, policy);
+        REQUIRE_FALSE(mismatch);
+        REQUIRE(mismatch.error().code == Code::CheckpointCorrupt);
+        item = std::move(copy);
+    }
+}
 // The payload below is specific to the two analytic oscillators. Only the
 // queue, interval codec and checkpoint container are production components.
 TEST_CASE("New process restores both rotating modes from the selected checkpoint",
@@ -568,6 +641,10 @@ TEST_CASE("New process restores both rotating modes from the selected checkpoint
     Fingerprints ids{};
     for (std::size_t i = 0; i < ids.size(); ++i)
         ids[i].fill(static_cast<unsigned char>(i + 1));
+    const auto validated = ExecutionBudget::Clock::now();
+    constexpr ExecutionLimit policy{60000000000ULL, 13};
+    auto budget = ExecutionBudget::start(validated, policy);
+    REQUIRE(budget);
     auto search = manufactured_search();
     auto queue = FlutterQueue::make(search, limits);
     REQUIRE(queue);
@@ -593,6 +670,14 @@ TEST_CASE("New process restores both rotating modes from the selected checkpoint
             REQUIRE(encoded);
             blocks.push_back(std::move(*encoded));
         }
+        // Also compare a deterministic terminal snapshot. Wall time differs
+        // between runs and is checked separately on each actual restart.
+        if (points.size() == 13)
+            REQUIRE(disk::commit(root, number == 100 ? 101 : 14, ids, blocks, plan));
+        auto record = flutter_execution_chunks(ids, blocks, manifest, *budget);
+        REQUIRE(record);
+        blocks.push_back(std::move(record->budget));
+        blocks.push_back(std::move(record->binding));
         REQUIRE(disk::commit(root, number, ids, blocks, plan));
     };
     std::ifstream restart(root / "restart");
@@ -609,6 +694,15 @@ TEST_CASE("New process restores both rotating modes from the selected checkpoint
             REQUIRE(i != loaded->chunks.end());
             return *i;
         };
+        ExecutionChunks record{block("resume-budget-v1"), block("execution_binding_v1")};
+        std::erase_if(loaded->chunks, [&](const auto& chunk) {
+            return chunk.name == record.budget.name || chunk.name == record.binding.name;
+        });
+        budget = resume_flutter_execution(ids, loaded->chunks, manifest, record, validated, policy);
+        REQUIRE(budget);
+        const auto consumed = budget->inspect({});
+        REQUIRE(consumed);
+        REQUIRE(consumed->spent.iterations == n);
         samples = block("oscillators");
         REQUIRE(samples.dtype == ChunkType::F64);
         REQUIRE(samples.shape == std::vector<std::int64_t>{static_cast<std::int64_t>(n), 9});
@@ -662,6 +756,7 @@ TEST_CASE("New process restores both rotating modes from the selected checkpoint
         if (!*request)
             break;
         const auto& trial = **request;
+        REQUIRE(budget->begin_iteration({}));
         visited << trial.speed << '\n';
         REQUIRE(visited);
         std::array<Multiplier, 2> roots{};
@@ -679,6 +774,10 @@ TEST_CASE("New process restores both rotating modes from the selected checkpoint
             save(points.size());
     }
     REQUIRE(points.size() == 13);
+    auto spent = budget->inspect({});
+    REQUIRE(spent);
+    REQUIRE(spent->spent.iterations == 13);
+    REQUIRE_FALSE(budget->begin_iteration({}));
     if (continuing)
         save(100);
 }

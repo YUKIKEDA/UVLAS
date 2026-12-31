@@ -111,4 +111,55 @@ resume_execution(const CheckpointChunk& chunk, const CheckpointChunk& binding, B
         return std::unexpected(now.error());
     return result;
 }
+namespace {
+numeric::Result<std::string> search_image(const Fingerprints& ids,
+                                          std::span<const CheckpointChunk> state,
+                                          ManifestLimits cap,
+                                          const std::stop_token& stop) noexcept {
+    if (stop.stop_requested())
+        return std::unexpected(Failure(Code::Cancelled, "flutter.budget"));
+    if (cap.chunks < 3 || state.size() > cap.chunks - 2 || cap.total_bytes < 64 ||
+        cap.chunk_bytes < 32 || !cap.axes)
+        return std::unexpected(Failure(Code::ResourceExceeded, "flutter.budget"));
+    cap.chunks -= 2;
+    cap.total_bytes -= 64;
+    bool schedule = false;
+    for (const auto& chunk : state) {
+        if (stop.stop_requested())
+            return std::unexpected(Failure(Code::Cancelled, "flutter.budget"));
+        if (chunk.name == name || chunk.name == link_name)
+            return std::unexpected(Failure(Code::CheckpointCorrupt, "flutter.budget"));
+        if (chunk.name == "flutter_queue_v1")
+            schedule = true;
+    }
+    if (!schedule)
+        return std::unexpected(Failure(Code::CheckpointCorrupt, "flutter.budget"));
+    // encode_manifest checks payload hashes and orders by name. Never use
+    // transient directory order or the spelling of an input file as a key.
+    return encode_manifest(ids, state, cap, stop);
+}
+Bytes octets(const std::string& s) noexcept {
+    return {reinterpret_cast<const unsigned char*>(s.data()), s.size()};
+}
+} // namespace
+numeric::Result<ExecutionChunks> flutter_execution_chunks(const Fingerprints& ids,
+                                                          std::span<const CheckpointChunk> state,
+                                                          ManifestLimits cap,
+                                                          const ExecutionBudget& budget,
+                                                          const std::stop_token& stop) noexcept {
+    auto image = search_image(ids, state, cap, stop);
+    if (!image)
+        return std::unexpected(image.error());
+    return execution_chunk(octets(*image), budget, stop);
+}
+numeric::Result<ExecutionBudget> resume_flutter_execution(
+    const Fingerprints& ids, std::span<const CheckpointChunk> state, ManifestLimits cap,
+    const ExecutionChunks& saved, ExecutionBudget::Clock::time_point validated,
+    numeric::ExecutionLimit current, std::optional<U> host, const std::stop_token& stop) noexcept {
+    auto image = search_image(ids, state, cap, stop);
+    if (!image)
+        return std::unexpected(image.error());
+    return resume_execution(saved.budget, saved.binding, octets(*image), validated, current, host,
+                            stop);
+}
 } // namespace uvlas::io
