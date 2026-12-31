@@ -1,0 +1,53 @@
+{
+  "asymmetry": 2.7634041811509923e-12,
+  "initial_symmetry_passed": false,
+  "pointwise_difference": 2.9489224842070365e-13,
+  "direct_asymmetry": 3.731183223716618e-18,
+  "bytes": 99099488,
+  "16": {
+    "before": {
+      "max_column": 4.6154249321647686e-08,
+      "operator": 6.393244035959038e-08,
+      "frobenius": 2.0049201385565843e-07
+    },
+    "after": {
+      "max_column": 4.931813928019943e-13,
+      "operator": 6.297096792619406e-13,
+      "frobenius": 1.976635297108284e-12
+    },
+    "selected": {
+      "max_column": 4.931813248297391e-13,
+      "operator": 6.297096355513984e-13,
+      "frobenius": 1.976633623395009e-12
+    },
+    "cross": {
+      "max_column": 3.665268092732715e-16,
+      "operator": 4.709938494772172e-16,
+      "frobenius": 2.5722828232129547e-15
+    },
+    "passed": true
+  },
+  "18": {
+    "before": {
+      "max_column": 4.5788772015508784e-08,
+      "operator": 6.449481134966551e-08,
+      "frobenius": 2.041256696321069e-07
+    },
+    "after": {
+      "max_column": 2.4360593017230538e-08,
+      "operator": 3.269322067668523e-08,
+      "frobenius": 8.522517625394703e-08
+    },
+    "selected": {
+      "max_column": 1.3928858098421595e-09,
+      "operator": 2.029585713239967e-09,
+      "frobenius": 2.382818600368358e-09
+    },
+    "cross": {
+      "max_column": 2.43511429189508e-08,
+      "operator": 3.264720251539365e-08,
+      "frobenius": 8.519185901853576e-08
+    },
+    "passed": false
+  }
+}
