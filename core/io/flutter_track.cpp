@@ -214,7 +214,18 @@ numeric::Result<void> FlutterTrack::extend(const FlutterSearch& search, const Fl
 }
 numeric::Result<CriticalScan> FlutterTrack::scan(std::uint64_t seed, FlutterQueueLimits limits,
                                                  const Qualify& qualify, const Confirm& confirm,
-                                                 const std::stop_token& stop) const noexcept try {
+                                                 const std::stop_token& stop) const noexcept {
+    return scan_chain<CriticalScan>(seed, limits, qualify, confirm, stop);
+}
+numeric::Result<GroupCriticalScan>
+FlutterTrack::scan_groups(std::uint64_t seed, FlutterQueueLimits limits, const Qualify& qualify,
+                          const ConfirmGroup& confirm, const std::stop_token& stop) const noexcept {
+    return scan_chain<GroupCriticalScan>(seed, limits, qualify, confirm, stop);
+}
+template <class Scan, class Link>
+numeric::Result<Scan> FlutterTrack::scan_chain(std::uint64_t seed, FlutterQueueLimits limits,
+                                               const Qualify& qualify, const Link& confirm,
+                                               const std::stop_token& stop) const noexcept try {
     using namespace structure::chart_detail;
     Work work{cap_, stop};
     work.bytes = retained_;
@@ -268,13 +279,22 @@ numeric::Result<CriticalScan> FlutterTrack::scan(std::uint64_t seed, FlutterQueu
             const auto& group = point.from_parent[j];
             const auto angle = point.angles.at(j);
             bool confirmed = false;
-            if (parent && confirm && group.reference.size() == 1 && group.observed.size() == 1 &&
-                angle == numeric::AngleDecision::Within) {
-                auto result =
-                    confirm(*parent, group.reference.front(), point, group.observed.front());
-                if (!result)
-                    return std::unexpected(result.error());
-                confirmed = *result;
+            if (parent && confirm && angle == numeric::AngleDecision::Within &&
+                group.reference.size() == group.observed.size()) {
+                if constexpr (std::is_same_v<Scan, GroupCriticalScan>) {
+                    if (group.reference.size() > 1) {
+                        auto result = confirm(*parent, point, group);
+                        if (!result)
+                            return std::unexpected(result.error());
+                        confirmed = *result;
+                    }
+                } else if (group.reference.size() == 1) {
+                    auto result =
+                        confirm(*parent, group.reference.front(), point, group.observed.front());
+                    if (!result)
+                        return std::unexpected(result.error());
+                    confirmed = *result;
+                }
             }
             next.from_parent.push_back({group, angle, confirmed});
         }
@@ -283,7 +303,10 @@ numeric::Result<CriticalScan> FlutterTrack::scan(std::uint64_t seed, FlutterQueu
     }
     if (!parent)
         throw Code::StaleGeneration;
-    return critical_intervals(chain, limits, stop);
+    if constexpr (std::is_same_v<Scan, GroupCriticalScan>)
+        return group_critical_intervals(chain, limits, stop);
+    else
+        return critical_intervals(chain, limits, stop);
 } catch (const Failure& failure) {
     return std::unexpected(failure);
 } catch (Code code) {

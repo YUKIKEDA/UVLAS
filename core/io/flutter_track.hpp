@@ -45,6 +45,21 @@ public:
     [[nodiscard]] numeric::Result<CriticalScan> scan(std::uint64_t seed, FlutterQueueLimits,
                                                      const Qualify&, const Confirm&,
                                                      const std::stop_token& = {}) const noexcept;
+    // The confirmation concerns a whole subspace. It cannot supply an
+    // ordering or authorize any association between individual members.
+    using ConfirmGroup = std::function<numeric::Result<bool>(
+        const TrackedSpectrum&, const TrackedSpectrum&, const numeric::RootGroup&)>;
+    [[nodiscard]] numeric::Result<GroupCriticalScan>
+    scan_groups(std::uint64_t seed, FlutterQueueLimits, const Qualify&, const ConfirmGroup&,
+                const std::stop_token& = {}) const noexcept;
+
+private:
+    template <class Scan, class Link>
+    [[nodiscard]] numeric::Result<Scan> scan_chain(std::uint64_t, FlutterQueueLimits,
+                                                   const Qualify&, const Link&,
+                                                   const std::stop_token&) const noexcept;
+
+public:
     using Check = std::function<numeric::Result<CheckedMode>(std::size_t)>;
     FlutterTrack(structure::PgTraceLimits cap, numeric::SearchLimits matching) noexcept
         : cap_(cap), matching_(matching) {}

@@ -2280,7 +2280,8 @@ struct RotationProbe final : uvlas::numeric::PhysicalAction {
         return {};
     }
 };
-std::vector<CheckedMode> manufactured_modes(const ModeBinding& binding, std::size_t order = 908) {
+std::vector<CheckedMode> manufactured_modes(const ModeBinding& binding, std::size_t order = 908,
+                                            bool decaying = false) {
     namespace num = uvlas::numeric;
     RotationProbe action;
     action.id = binding.stamp;
@@ -2304,9 +2305,12 @@ std::vector<CheckedMode> manufactured_modes(const ModeBinding& binding, std::siz
         }
         // The low word changes the growth interval. The exact physical
         // residual is nonzero and below the Case tolerance.
-        const num::PhysicalPair p{
-            action.id, num::PairSide::Right, {{0., 0.}, {sign, sign * 0x1p-70}}, vector,
-            diagonal,  policy.multiplier};
+        const num::PhysicalPair p{action.id,
+                                  num::PairSide::Right,
+                                  {{0., 0.}, {sign, sign * (decaying ? -0x1p-70 : 0x1p-70)}},
+                                  vector,
+                                  diagonal,
+                                  policy.multiplier};
         const auto accuracy = flutter_detail::accuracy_for(policy.checks, trial.branch);
         auto result = num::with_rates(
             num::check_eigenpair(action, p, accuracy, {action.n, trace.bytes, trace.integer_bits},
@@ -2314,7 +2318,10 @@ std::vector<CheckedMode> manufactured_modes(const ModeBinding& binding, std::siz
             trial.step);
         REQUIRE(result);
         REQUIRE(result->pair.residual_upper > 0);
-        REQUIRE(result->rates.principal->growth.lower > 0);
+        if (decaying)
+            REQUIRE(result->rates.principal->growth.upper < 0);
+        else
+            REQUIRE(result->rates.principal->growth.lower > 0);
         EndpointLoads loads{};
         for (auto* x : {&loads.real, &loads.imag}) {
             x->key = binding.key;
@@ -3137,7 +3144,7 @@ TEST_CASE("Flutter restored track replays parent groups and visits only the pend
         REQUIRE(policy);
         const ModeBinding binding{trial,     *policy,     stamp(keys.back()),
                                   *diagonal, keys.back(), h.endpoint().origin};
-        auto roots = manufactured_modes(binding);
+        auto roots = manufactured_modes(binding, h.order(), speed == 6);
         if (speed == 7)
             std::ranges::reverse(roots);
         auto appended = live.append(
@@ -3408,6 +3415,64 @@ TEST_CASE("Flutter restored track replays parent groups and visits only the pend
     REQUIRE(full->parents.size() == 1);
     REQUIRE(full->parents.front());
     REQUIRE(full->parents.front()->speed() == 7);
+    // Both conjugates cross together in this manufactured example. The
+    // order was reversed at the second speed; no member pairing is given.
+    const auto eligible = [](const TrackedSpectrum& p,
+                             std::size_t j) -> num::Result<ModeQualification> {
+        REQUIRE(p.roots.at(j).rates.kind == num::RootKind::Oscillatory);
+        return ModeQualification{Rational(0x1p-75), true};
+    };
+    unsigned groups = 0;
+    const auto confirm_group = [&](const TrackedSpectrum& a, const TrackedSpectrum& b,
+                                   const num::RootGroup& group) -> num::Result<bool> {
+        ++groups;
+        REQUIRE(a.trial.speed == 6);
+        REQUIRE(b.trial.speed == 7);
+        REQUIRE(group.reference.size() == 2);
+        REQUIRE(group.observed.size() == 2);
+        REQUIRE(a.roots.front().pair.eigenvalue.imag.hi ==
+                -b.roots.front().pair.eigenvalue.imag.hi);
+        return true;
+    };
+    const auto direct = live.scan_groups(1, scan_cap, eligible, confirm_group);
+    REQUIRE(direct);
+    REQUIRE_FALSE(direct->interrupted);
+    REQUIRE(direct->intervals.size() == 1);
+    const auto& bracket = direct->intervals.front();
+    REQUIRE(bracket.lower.speed == 6);
+    REQUIRE(bracket.upper.speed == 7);
+    REQUIRE(bracket.lower.members.size() == 2);
+    REQUIRE(bracket.upper.members.size() == 2);
+    REQUIRE(bracket.lower.growth.upper < 0);
+    REQUIRE(bracket.upper.growth.lower > 0);
+    for (const auto* track : {&restored, &full->track, &recovered->track}) {
+        const auto replayed = track->scan_groups(1, scan_cap, eligible, confirm_group);
+        REQUIRE(replayed);
+        REQUIRE(*replayed == *direct);
+    }
+    REQUIRE(groups == 4);
+    const auto unconfirmed = full->track.scan_groups(1, scan_cap, eligible, {});
+    REQUIRE(unconfirmed);
+    REQUIRE(unconfirmed->interrupted);
+    REQUIRE(unconfirmed->intervals.empty());
+    const auto absent = full->track.scan_groups(1, scan_cap, {}, confirm_group);
+    REQUIRE(absent);
+    REQUIRE(absent->intervals.empty());
+    const auto denied = full->track.scan_groups(
+        1, scan_cap, eligible, [](const auto&, const auto&, const auto&) -> num::Result<bool> {
+            return std::unexpected(num::Failure(Code::PrecisionUnresolved, "test.group"));
+        });
+    REQUIRE_FALSE(denied);
+    REQUIRE(denied.error().code == Code::PrecisionUnresolved);
+    const auto individual = full->track.scan(1, scan_cap, eligible, {});
+    REQUIRE(individual);
+    REQUIRE(individual->intervals.empty());
+    std::stop_source abort_scan;
+    abort_scan.request_stop();
+    const auto stopped =
+        full->track.scan_groups(1, scan_cap, eligible, confirm_group, abort_scan.get_token());
+    REQUIRE_FALSE(stopped);
+    REQUIRE(stopped.error().code == Code::Cancelled);
     auto& restored_scan = archive->critical.front();
     REQUIRE(restored_scan.name == "flutter_scan_v1_1");
     restored_scan.name = "flutter_critical_v1";
