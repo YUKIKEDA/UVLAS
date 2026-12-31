@@ -1,0 +1,128 @@
+{
+  "strips": [
+    {
+      "strip": 15,
+      "internal": 3723,
+      "border": 3804,
+      "bytes": 224184168,
+      "smallest": 5.619917679506358e-05
+    },
+    {
+      "strip": 14,
+      "internal": 3723,
+      "border": 3804,
+      "bytes": 224184168,
+      "smallest": 5.556247713752568e-05
+    },
+    {
+      "strip": 13,
+      "internal": 3723,
+      "border": 3804,
+      "bytes": 224184168,
+      "smallest": 5.515081447264262e-05
+    },
+    {
+      "strip": 12,
+      "internal": 3723,
+      "border": 3804,
+      "bytes": 224184168,
+      "smallest": 5.491150092753661e-05
+    },
+    {
+      "strip": 11,
+      "internal": 3723,
+      "border": 3804,
+      "bytes": 224184168,
+      "smallest": 5.480744459830888e-05
+    },
+    {
+      "strip": 10,
+      "internal": 3723,
+      "border": 3804,
+      "bytes": 224184168,
+      "smallest": 5.4823841411645274e-05
+    },
+    {
+      "strip": 9,
+      "internal": 3723,
+      "border": 3804,
+      "bytes": 224184168,
+      "smallest": 5.4932136251901805e-05
+    },
+    {
+      "strip": 8,
+      "internal": 3723,
+      "border": 3804,
+      "bytes": 224184168,
+      "smallest": 5.5116224790742754e-05
+    },
+    {
+      "strip": 7,
+      "internal": 3723,
+      "border": 3804,
+      "bytes": 224184168,
+      "smallest": 5.535930305380849e-05
+    },
+    {
+      "strip": 6,
+      "internal": 3723,
+      "border": 3804,
+      "bytes": 224184168,
+      "smallest": 5.566918142396177e-05
+    },
+    {
+      "strip": 5,
+      "internal": 3723,
+      "border": 3804,
+      "bytes": 224184168,
+      "smallest": 5.602106959308068e-05
+    },
+    {
+      "strip": 4,
+      "internal": 3723,
+      "border": 3804,
+      "bytes": 224184168,
+      "smallest": 5.641777598211887e-05
+    },
+    {
+      "strip": 3,
+      "internal": 3723,
+      "border": 3804,
+      "bytes": 224184168,
+      "smallest": 5.685012456221884e-05
+    },
+    {
+      "strip": 2,
+      "internal": 3723,
+      "border": 3804,
+      "bytes": 224184168,
+      "smallest": 5.7310092001436375e-05
+    },
+    {
+      "strip": 1,
+      "internal": 3723,
+      "border": 3804,
+      "bytes": 224184168,
+      "smallest": 5.780253882721642e-05
+    },
+    {
+      "strip": 0,
+      "internal": 2271,
+      "border": 3507,
+      "bytes": 104974704,
+      "smallest": 0.09654094302688296
+    }
+  ],
+  "shared_info": 0,
+  "factor_bytes": 3566129616,
+  "eliminate_s": 45.96587652107701,
+  "back_s": 0.47380908904597163,
+  "16": {
+    "load": 1.3786953654741888e-15,
+    "displacement": 0.22341365972203212
+  },
+  "18": {
+    "load": 1.230856463568011e-15,
+    "displacement": 0.195266426637602
+  }
+}
