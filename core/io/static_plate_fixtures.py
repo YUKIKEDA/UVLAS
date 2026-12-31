@@ -403,6 +403,8 @@ def make(output, label):
                 "distance": 1,
                 "error_budget": 0.01,
             }
+        if label == "solve-flutter-anchor-free-plus":
+            case["resources"]["checkpoint_temporary_bytes"] = 4 << 20
         if label == "solve-flutter-short":
             case["numerics"]["wake_rows"]["maximum_rows"] = 1
         eigen = case["numerics"]["eigen"] = flutter["numerics"]["eigen"]
@@ -501,6 +503,7 @@ for name in [
     "solve-start-free-zero",
     "solve-start-free-plus",
     "solve-flutter-free-plus",
+    "solve-flutter-anchor-free-plus",
     "solve-flutter-extract",
     "solve-flutter-wide-search",
     "solve-flutter-limited",

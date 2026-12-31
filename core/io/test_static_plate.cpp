@@ -21,6 +21,7 @@
 #include "io/static_execution.hpp"
 #include "io/static_numerics.hpp"
 #include "io/static_observations.hpp"
+#include "io/test_anchor_process.hpp"
 #include "io/test_case_speeds.hpp"
 #include "structure/pg_history_detail.hpp"
 
@@ -1232,6 +1233,25 @@ TEST_CASE("Loaded flutter continuation retains each requested speed after arclen
         REQUIRE(spent->spent.iterations >= intermediate + eq.history.size() - 1);
         parent = anchor;
     }
+}
+TEST_CASE("Restore the seven metre per second equilibrium in a new process",
+          "[.anchor-process][CS-02][J1-D08][IO4-06]") {
+    const auto start = uvlas::numeric::ExecutionBudget::Clock::now();
+    const auto directory = std::filesystem::path(UVLAS_PLATE_INPUTS);
+    const auto& host = uvlas::app::acquisition;
+    const StaticFileLimits policy{
+        {{1}, {2}, host.input, host.input, host.catalog, cap, prep, 500000000},
+        host.manifest,
+        host.manifest,
+        host.manifest,
+        256 * 1024};
+    const auto source = uvlas::app::load_case(directory / "solve-flutter-anchor-free-plus.json");
+    REQUIRE(source);
+    auto cfg = run_limits();
+    cfg.wake_intervals = 2;
+    anchor_test::run(*source, directory / "solve-flutter-anchor-free-plus.si", policy, cfg,
+                     history_controls(cfg), {6, 8, Rational(1, 1000000000000LL), admission.each},
+                     trace, start);
 }
 TEST_CASE("Validated anchor continues the loaded Case without resolving completed speeds",
           "[.anchor-resume][CS-02][J1-D04][J1-D08][IO4-06]") {
