@@ -484,6 +484,10 @@ def make(output, label):
         case["analysis"]["intervals"][0]["lower"] = 6.0
     if label == "solve-flutter-wind-free-plus":
         case["flow"]["uniform"]["value"][2] *= -1
+    if label == "solve-flutter-axis-free-plus":
+        model["shells"][0]["layers"][0]["axis"]["direction"]["value"] = [0, 1, 0]
+    if label == "solve-flutter-origin-free-plus":
+        pg["frame"]["origin"][0] = 1
     if label == "solve-flutter-law-free-plus":
         case["model"]["materials"][0]["young"] *= 2
     if label == "solve-flutter-search-free-plus":
@@ -533,6 +537,8 @@ for name in [
     "solve-flutter-storage-free-plus",
     "solve-flutter-wind-free-plus",
     "solve-flutter-law-free-plus",
+    "solve-flutter-axis-free-plus",
+    "solve-flutter-origin-free-plus",
     "solve-flutter-search-free-plus",
     "solve-flutter-seed-free-plus",
     "solve-flutter-window-free-plus",

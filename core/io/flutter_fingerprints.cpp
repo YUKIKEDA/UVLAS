@@ -152,6 +152,9 @@ numeric::Result<Fingerprints> flutter_fingerprints(const StaticInput& input,
                 f.scalar(*q);
             f.law(plate.material.young);
             f.law(plate.material.poisson);
+            const auto shell = external_detail::at(field(field(root, "model"), "shells"), 0);
+            const auto ply = external_detail::at(field(shell, "layers"), 0);
+            policy.write(f, field(field(ply, "axis"), "direction"));
         });
         ids[3] = group(work, Group::Constraint, "flutter-affine-chart-v1", [&](Fields& f) {
             f.word(p.support);

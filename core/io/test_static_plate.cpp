@@ -1202,6 +1202,12 @@ TEST_CASE("Flutter fingerprints separate restart policy from the fixed-window pr
     };
     change("wind-", 0);
     change("law-", 2);
+    change("axis-", 2);
+    const auto moved = get("origin-", 6);
+    for (std::size_t i = 0; i < base.size(); ++i) {
+        CAPTURE(i);
+        CHECK((moved[i] != base[i]) == (i == 0 || i == 1 || i == 3));
+    }
     change("search-", 4);
     change("seed-", 4);
     change("window-", 4);
