@@ -1,0 +1,15 @@
+2d9b150e6f529aed3717e52d3b7a54006539c652f4e835b5b468b8dbc3db2500  adaptive.py
+573a5b39951c0068f152b83a55ac12f345ce63a22d99c4bb86ffa2e496ca15e1  audit.py
+5697f766306268339d54b1b277c1c2f75619ae7eb5809141f7cbcbf756302dfc  environment.sh
+79fdf2465c68fbc6ac19006e8ca07fff3d117a93c10462d7fde3d9e4fec0d26b  run.sh
+1821bdc8444cff9cc865484b545d6cf4330a33b68f8e8e9d2d347980e6e0cc95  audit.json
+5d8d9e12ac2946b2b68cec87c82c82bc3b778a29c26cfec8ce5d5bbe1f6487f8  first-12.json
+01f4456abd761c6a25dca94d55e8f581bf60e607938cc8b7c76d40473b0079bc  second-12.json
+9cee48556c321c87e40a476782d78d802b44bb002d92340cf1f5a9de71edc8aa  protocol.md
+2da86365b794f5bd5682bb084341657702e1b465dd467310ce44a83acdd980c3  ../aircraft-five-jet-chain-rd/accepted-8.json
+12fbca8072ea7f1f7b65e7569cea8ae7dfb92a86de63a728e03ec2e7198a8a2e  ../aircraft-five-jet-chain-rd/accepted-10.json
+acd766814e95e28de5f4e6f33f8ee75153b51881a85ee957c550c4ed80c35060  ../aircraft-five-jet-chain-rd/rejected-12.json
+0ec309bc0d321df506de0376d2dd7fc58c01083141c1e4e0537ec506c57c9345  ../aircraft-five-jet-chain-rd/accepted-11.json
+5a5f4b35f076a1c92272424fe0ccda7937a6368363a2355b72761e9eea902efc  ../aircraft-five-jet-chain-rd/follow.py
+bd158a7183291907fb2cc359a3a511020dff63da4e9b4c2ac308bc06343a983e  ../aircraft-five-jet-curve-rd/curve.py
+0d5a33f011fe7328eb0d35bfd6e6c02838d14fa04664a1ef468c97da5957d31f  ../aircraft-five-jet-curve-rd/correct.py
