@@ -29,8 +29,8 @@
 
 **次の判定**
 
-- G4は4行後流で6〜8 m/sの3点すべてをCLIとPythonで照合した。8行後流の旧版CLIは6 m/sまで約127分。更新版のPythonを同じCaseと3時間の上限で計算中。保持時間を変えた試験は3風速とも終了。各風速で候補をつなぐ8通り全てで成長率の変化が逆転した。抽出数、探索空間、初期方向を別々に変えて候補の対応を調べている。
-- G5は全機98,937成分で線形応答を5通り求めた。有限変形の式では両翼とも力が釣り合わない。尾翼だけは重力と法線圧力を1/32にした段階で釣合いを確認した。[仮数113ビットで全7区間の力を再計算](https://github.com/YUKIKEDA/UVLAS/blob/96a33284abc5f13151818126e90cf53e32b9f342/docs/verification/G5/aircraft-five-jet-chain-rd/README.md)した相対残差は3.91×10⁻²²。全荷重まで追跡中。主翼と全機の釣合いは未確認。
+- G4は4行後流で6〜8 m/sの3点すべてをCLIとPythonで照合した。8行後流の旧版CLIは6 m/sまで約127分。更新版のPythonを同じCaseと3時間の上限で計算中。保持時間を変えた試験は3風速とも終了。各風速で候補をつなぐ8通り全てで成長率の変化が逆転した。6 m/sで抽出数を4に増やすと約0.791 Hzの共役対が加わった。初期方向を変えた場合と比較中。
+- G5は全機98,937成分で線形応答を5通り求めた。線形応答を有限変形の式で検査すると両翼とも力が釣り合わない。尾翼では重力と法線圧力を3/64まで増やして釣合いを確認した。1/32の点で[仮数113ビットで全7区間の力を再計算](https://github.com/YUKIKEDA/UVLAS/blob/96a33284abc5f13151818126e90cf53e32b9f342/docs/verification/G5/aircraft-five-jet-chain-rd/README.md)した相対残差は3.91×10⁻²²。全荷重まで追跡中。主翼と全機の釣合いは未確認。
 
 **見通しを更新する条件**　現時点で製品完了日の根拠は不足している。1.11の両入口の比較試験は112.61秒。5.2の構造準備、5.3の全履歴での再計測、6.2aの再試験時間が揃ったら、残りの実装日数と計算待ちを別々に見積もる。各行は半日以内に最初の結果を記録し、予定を超えたら未解決点と次に判定できる作業へ分ける。完了率を残り日数へ比例換算しない。
 
@@ -176,7 +176,9 @@ G2では梁の独立検証を終えた。G4では既知の全根と照合し、[
 
 [刻みを2回半減した6 m/sの結果](https://github.com/YUKIKEDA/UVLAS/blob/da34df7a233801c647749c65dfd851a8ba84f383/docs/verification/G4/refinement/README.md)では、2、4、8行で成長率の差が毎秒+0.05746から+0.01156へ縮んだ。
 最後の差も8行の成長率の絶対値の約54%ある。安定性は未認定である。
-[抽出範囲の検査](https://github.com/YUKIKEDA/UVLAS/blob/da34df7a233801c647749c65dfd851a8ba84f383/docs/verification/G4/extraction-range.md)では、抽出数、探索空間、初期方向を一つずつ変え、同じ共役対だけが得られるかを調べる。
+[6 m/sの抽出数を1から4へ増やす](https://github.com/YUKIKEDA/UVLAS/blob/b55a3f7a15e416b69f991f8f542aa9980d66a654/docs/verification/G4/extraction-range.md)と、約0.358 Hzに加え約0.791 Hzの共役対が得られた。
+4候補とも物理残差と非貫通の検査に合格した。再検査を含め49作用、1,718.865秒。探索空間だけを16から24へ広げた場合は2候補、41作用、1,669.942秒。
+次に初期方向の影響を調べる。追加の共役対が物理モードか寄生根かは未判定。
 
 [後流8行の6 m/s](https://github.com/YUKIKEDA/UVLAS/blob/691c541f5d428fb4f794da78315ded4a8c0af3f6/docs/verification/G4/quarter-history.md)は再利用表の部分保持で7,459秒、全件保持で4,166秒だった。
 さらに空力の輸送とPGの拘束式の積和を変更し、最初の4作用で4,112成分が変更前とバイト単位で一致した。残る69作用と製品での所要時間を確認する。
@@ -352,9 +354,13 @@ G2では梁の独立検証を終えた。G4では既知の全根と照合し、[
 変位だけを倍精度に丸めると2.09×10⁻⁷、力の計算も倍精度にすると1.83×10⁻⁶だった。
 [同じ変位で積和の順序だけを変えたとき](https://github.com/YUKIKEDA/UVLAS/blob/610cccb680ba72393a046a7613145bcecc330231/docs/verification/G5/aircraft-five-jet-dot-rd/README.md)も、残差の差は外力の7.00×10⁻¹⁰に達した。変位を保持する精度と力を計算する精度の両方が影響する。
 
-**尾翼の最初の荷重段階で釣合いを確認した。** [1/32の荷重で変位と力を二語で保持](https://github.com/YUKIKEDA/UVLAS/blob/46f50beb16d69448d6b98a35faa4ec86b11867ff/docs/verification/G5/aircraft-five-jet-pair-rd/README.md)し、14,886成分を1回補正した。
+**尾翼の荷重を段階的に増やしている。** [1/32の荷重で変位と力を二語で保持](https://github.com/YUKIKEDA/UVLAS/blob/46f50beb16d69448d6b98a35faa4ec86b11867ff/docs/verification/G5/aircraft-five-jet-pair-rd/README.md)し、14,886成分を1回補正した。
 線形残差の比は4.13×10⁻¹³、非線形残差の比は4.22×10⁻²²で、別プロセスでも再現した。変位を仮数64ビットに丸めると1.06×10⁻¹⁰に戻る。
-1/16の荷重での予測変位を求めた。平衡の確認は各段階の補正後に行う。幾何と求積の精度、主翼への適用、全機での受入は残る。
+[1/16の荷重への試行](https://github.com/YUKIKEDA/UVLAS/blob/68fd1a38a4794870230ff2cafb298ac68726f840/docs/verification/G5/aircraft-five-jet-chain-rd/continuation.md)は8補正後に相対残差2.89×10⁻⁵で棄却し、増分を半減した。
+[3/64の荷重](https://github.com/YUKIKEDA/UVLAS/blob/a381a5870279058cad56dd2dac33527081c541cf/docs/verification/G5/aircraft-five-jet-chain-rd/accepted-6.md)は6補正で相対残差1.15×10⁻¹⁵となり、次の予測を含め449.76秒だった。
+この時点から増分1/64を維持し、各段階が同じ費用なら、残り61段階で約7.6時間。棄却後は1/128に半減するため、12時間の上限内で完走できるかは未確定。
+[2次予測](https://github.com/YUKIKEDA/UVLAS/blob/0283720fa061ae66ca6e4970da13a9575f3c6284/docs/verification/G5/aircraft-five-jet-curve-rd/README.md)では初期残差の比が91,533から5,740に下がった。同じ8補正以内で釣り合うかを検査中。
+幾何と求積の精度、主翼への適用、全機での受入は残る。
 
 ## G6　配布と受入
 
