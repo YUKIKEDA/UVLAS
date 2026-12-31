@@ -86,4 +86,43 @@ TEST_CASE("Subspace tests reject incomplete clusters and exhausted arithmetic", 
     REQUIRE_FALSE(cancelled);
     REQUIRE(cancelled.error().code == Code::Cancelled);
 }
+TEST_CASE("Wide Gram entries preserve both sides of a known principal angle", "[J1-D07][N4-08]") {
+    using Z = boost::multiprecision::cpp_int;
+    // For identity mass these vectors have squared cosine
+    // 1 / ((1+s^2)(1+t^2)). Both s and t are just above one.
+    const Q u(1, Z(1) << 1700);
+    const Row x{1, 1 + u, 0}, y{1, 0, 1 + 3 * u}, zero{};
+    const auto field = [&](const Row& row) {
+        return MassField{{&row, 1}, {&zero, 1}, {&row, 1}, {&zero, 1}};
+    };
+    const std::array left{field(x)}, right{field(y)};
+    auto tight = cap;
+    tight.matrix_bytes = 24 * (sizeof(Q) + 4096);
+    const auto exhausted = subspace_angle(left, right, {45, degrees}, tight);
+    REQUIRE_FALSE(exhausted);
+    REQUIRE(exhausted.error().code == Code::ResourceExceeded);
+    auto reference = cap;
+    reference.bits = 16384;
+    for (auto angle : {45, 60, 75}) {
+        const auto exact = subspace_angle(left, right, {angle, degrees}, reference);
+        REQUIRE(exact);
+        REQUIRE(*exact == (angle == 75 ? A::Within : A::Exceeds));
+        for (bool reverse : {false, true}) {
+            const auto result = subspace_angle(reverse ? right : left, reverse ? left : right,
+                                               {angle, degrees}, cap);
+            // At 60 degrees the separation is below the dyadic enclosure.
+            // Neither a small rounding error nor the budget proves a pass.
+            if (angle == 60) {
+                REQUIRE_FALSE(result);
+                REQUIRE(result.error().code == Code::ResourceExceeded);
+            } else {
+                REQUIRE(result);
+                REQUIRE(*result == *exact);
+            }
+        }
+    }
+    const auto same = subspace_angle(left, left, {0, degrees}, cap);
+    REQUIRE(same);
+    REQUIRE(*same == A::Within);
+}
 } // namespace
