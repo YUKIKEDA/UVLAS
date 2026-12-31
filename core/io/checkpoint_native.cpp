@@ -1,7 +1,11 @@
 #include "io/checkpoint_native.hpp"
 
+#include <array>
+#include <locale>
 #include <memory>
 #include <new>
+#include <ostream>
+#include <streambuf>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -113,16 +117,8 @@ Handle directory(const Handle& parent, const std::string& name, bool create) {
     return reference_detail::open_descendant(parent, name, memory, {}, true);
 #endif
 }
-void write_file(const Handle& root, const std::string& name, std::span<const std::byte> bytes,
-                const std::stop_token& stop) {
-    check(component(name), Code::InvalidInput);
-#ifdef _WIN32
-    auto file = child(root, name, FILE_WRITE_DATA, true, false);
-#else
-    Handle file{::openat(root.get(), name.c_str(),
-                         O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600)};
-    success(file.valid(), Code::InvalidInput);
-#endif
+namespace {
+void send_bytes(const Handle& file, std::span<const std::byte> bytes, const std::stop_token& stop) {
     while (!bytes.empty()) {
         reference_detail::active(stop);
         const auto size = std::min<std::size_t>(bytes.size(), 65536);
@@ -136,17 +132,70 @@ void write_file(const Handle& root, const std::string& name, std::span<const std
         const auto done = ::write(file.get(), bytes.data(), size);
         if (done < 0 && errno == EINTR)
             continue;
-        success(done > 0);
+        check(done > 0, Code::ResourceExceeded);
 #endif
         bytes = bytes.subspan(static_cast<std::size_t>(done));
     }
+}
+
+class TextBuffer final : public std::streambuf {
+    const Handle& file_;
+    const std::stop_token& stop_;
+    std::array<char, 4096> bytes_;
+    int sync() override {
+        const auto size = static_cast<std::size_t>(pptr() - pbase());
+        send_bytes(file_, std::as_bytes(std::span(bytes_.data(), size)), stop_);
+        setp(bytes_.data(), bytes_.data() + bytes_.size());
+        return 0;
+    }
+    int_type overflow(int_type ch) override {
+        sync();
+        if (!traits_type::eq_int_type(ch, traits_type::eof())) {
+            *pptr() = traits_type::to_char_type(ch);
+            pbump(1);
+        }
+        return traits_type::not_eof(ch);
+    }
+
+public:
+    TextBuffer(const Handle& file, const std::stop_token& stop) : file_(file), stop_(stop) {
+        setp(bytes_.data(), bytes_.data() + bytes_.size());
+    }
+};
+template <class Emit>
+void create_file(const Handle& root, const std::string& name, const Emit& emit) {
+    check(component(name), Code::InvalidInput);
+#ifdef _WIN32
+    auto file = child(root, name, FILE_WRITE_DATA, true, false);
+#else
+    Handle file{::openat(root.get(), name.c_str(),
+                         O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600)};
+    success(file.valid(), Code::InvalidInput);
+#endif
+    emit(file);
 #ifdef _WIN32
     check(FlushFileBuffers(file.get()) != FALSE, Code::ResourceExceeded);
-    check(CloseHandle(file.release()) != FALSE);
+    check(CloseHandle(file.release()) != FALSE, Code::ResourceExceeded);
 #else
-    success(::fsync(file.get()) == 0);
-    success(::close(file.release()) == 0);
+    check(::fsync(file.get()) == 0, Code::ResourceExceeded);
+    check(::close(file.release()) == 0, Code::ResourceExceeded);
 #endif
+}
+} // namespace
+void write_file(const Handle& root, const std::string& name, std::span<const std::byte> bytes,
+                const std::stop_token& stop) {
+    create_file(root, name, [&](const Handle& file) { send_bytes(file, bytes, stop); });
+}
+void write_text(const Handle& root, const std::string& name, const std::stop_token& stop,
+                const std::function<void(std::ostream&)>& emit) {
+    create_file(root, name, [&](const Handle& file) {
+        TextBuffer buffer(file, stop);
+        std::ostream out(&buffer);
+        out.exceptions(std::ios::badbit | std::ios::failbit);
+        out.imbue(std::locale::classic());
+        emit(out);
+        out.flush();
+    });
 }
 void publish(const Handle& parent, const Handle& stage, const std::string& temporary,
              const std::string& destination) {
@@ -175,7 +224,7 @@ void publish(const Handle& parent, const Handle& stage, const std::string& tempo
                       static_cast<FILE_INFORMATION_CLASS>(10)) >= 0,
           Code::InvalidInput);
 #else
-    success(::fsync(stage.get()) == 0);
+    check(::fsync(stage.get()) == 0, Code::ResourceExceeded);
     check(same_directory(parent, stage, temporary));
     const auto result = ::syscall(SYS_renameat2, parent.get(), temporary.c_str(), parent.get(),
                                   destination.c_str(), RENAME_NOREPLACE);

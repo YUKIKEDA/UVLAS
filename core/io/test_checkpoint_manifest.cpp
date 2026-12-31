@@ -1,5 +1,6 @@
 #include "io/checkpoint_directory.hpp"
 #include "io/checkpoint_manifest.hpp"
+#include "io/checkpoint_native.hpp"
 #include "io/environment_chunk.hpp"
 #include "io/execution_chunk.hpp"
 #include "io/flutter_directory.hpp"
@@ -176,6 +177,35 @@ struct Temp {
     }
 };
 constexpr disk::DirectoryLimits plan{caps, 32, 10, 1000000, 1000000};
+TEST_CASE("Staged status streams retain boundary bytes and propagate cancellation",
+          "[IO4-06][N4-08]") {
+    namespace native = checkpoint_native;
+    Temp tmp;
+    const auto dir = reference_detail::open_root(tmp.root);
+    const std::string name = "status.json";
+    const std::string prefix(4095, 'x'), suffix(8193, 'y');
+    native::write_text(dir, name, {},
+                       [&](std::ostream& out) { out << prefix << 'a' << 'b' << suffix << 'c'; });
+    std::ifstream input(tmp.root / name, std::ios::binary);
+    REQUIRE(input);
+    const std::string content{std::istreambuf_iterator<char>(input),
+                              std::istreambuf_iterator<char>()};
+    REQUIRE(content == prefix + "ab" + suffix + "c");
+    const std::string stage_name = ".uvlas-stage-cancelled";
+    const auto stage = native::directory(dir, stage_name, true);
+    std::stop_source stop;
+    try {
+        native::write_text(stage, name, stop.get_token(), [&](std::ostream& out) {
+            out << suffix << std::flush;
+            stop.request_stop();
+            out << prefix;
+        });
+        FAIL("cancelled final flush succeeded");
+    } catch (const reference_detail::Stop& failure) {
+        REQUIRE(failure.code == Code::Cancelled);
+    }
+    native::discard(dir, stage, stage_name, {&name, 1});
+}
 TEST_CASE("Concurrent publication never replaces another checkpoint", "[IO4-06][N4-08]") {
     Temp tmp;
     const auto ids = fingerprints();

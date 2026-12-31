@@ -104,6 +104,53 @@ void indices(std::ostream& out, std::span<const std::size_t> ids) {
         out << (i ? "," : "") << ids[i];
     out << ']';
 }
+void load_channel(std::ostream& out, const coupled::j1::EndpointLoad& load, std::size_t start) {
+    out << '[';
+    for (std::size_t i = start; i < start + 3; ++i) {
+        const auto& local = load.local.at(i);
+        // Only the local center and radius share the binary exponent.
+        out << (i == start ? "" : ",") << R"({"center":[)" << local.center.hi << ','
+            << local.center.lo << R"(],"local_radius":)" << local.radius << R"(,"exponent":)"
+            << local.exponent << R"(,"mapping_radius_si":)" << load.mapping.at(i)
+            << R"(,"solve_radius_si":)" << load.solve.at(i) << '}';
+    }
+    out << ']';
+}
+void mode_diagnostics(std::ostream& out, const CheckedMode& root) {
+    const auto& pair = root.pair;
+    const auto& limits = pair.requested;
+    auto bound = [&](double upper, const numeric::EigenTolerance& limit) {
+        out << R"({"upper":)" << upper << R"(,"budget":)" << limit.budget << R"(,"observation":")"
+            << limit.observation << R"("})";
+    };
+    out << R"(,"right_pair":{"order":)" << pair.vector.size() << R"(,"residual":)";
+    bound(pair.residual_upper, limits.residual);
+    out << R"(,"normalization":)";
+    bound(pair.normalization_upper, limits.normalization);
+    out << R"(,"backward":)";
+    if (pair.backward_upper)
+        bound(*pair.backward_upper, limits.backward.value());
+    else
+        out << "null";
+    const auto& loads = root.endpoint_loads;
+    out << R"(},"next_endpoint":{"basis":"world","moment_origin_m":[)";
+    for (std::size_t i = 0; i < loads.real.origin.size(); ++i) {
+        const auto& x = loads.real.origin[i];
+        out << (i ? "," : "") << '[' << x.hi << ',' << x.lo << ']';
+    }
+    const auto direction = [&](const auto& load) {
+        out << R"({"force_N":)";
+        load_channel(out, load, 0);
+        out << R"(,"moment_N_m":)";
+        load_channel(out, load, 3);
+        out << '}';
+    };
+    out << R"(],"real":)";
+    direction(loads.real);
+    out << R"(,"imag":)";
+    direction(loads.imag);
+    out << '}';
+}
 void spectra_json(std::ostream& out, const FlutterStatus& status) {
     if (!status.accepted || !status.spectra)
         return;
@@ -129,6 +176,7 @@ void spectra_json(std::ostream& out, const FlutterStatus& status) {
             } else {
                 out << "null";
             }
+            mode_diagnostics(out, root);
             out << '}';
         }
         out << R"(],"displacement_groups":[)";
@@ -148,9 +196,7 @@ void spectra_json(std::ostream& out, const FlutterStatus& status) {
     }
     throw Code::StaleGeneration;
 }
-std::string flutter_json(const FlutterStatus& status) {
-    std::ostringstream out;
-    out.imbue(std::locale::classic());
+void flutter_json(std::ostream& out, const FlutterStatus& status) {
     out << ",\"accepted_trial\":" << trial_json(status.accepted)
         << ",\"pending_trial\":" << trial_json(status.pending);
     if (!status.unresolved.empty()) {
@@ -179,7 +225,6 @@ std::string flutter_json(const FlutterStatus& status) {
     }
     if (!out)
         throw Code::ResourceExceeded;
-    return std::move(out).str();
 }
 } // namespace
 numeric::Result<std::string> static_destination(const ReferenceInput& source,
@@ -248,8 +293,7 @@ numeric::Result<std::string> publish_static(const ReferenceInput& source,
                                                  : std::string("null");
         status = "{\"ok\":false,\"last_accepted\":" + last +
                  ",\"code\":" + std::to_string(static_cast<unsigned>(run.error().code)) +
-                 ",\"operation\":\"" + run.error().operation.data() + "\"" +
-                 (flutter ? flutter_json(*flutter) : "") + "}\n";
+                 ",\"operation\":\"" + run.error().operation.data() + "\"";
     }
     std::string data =
         run ? csv(run->observations, run->subsequent, run->first_accepted) : std::string{};
@@ -267,7 +311,15 @@ numeric::Result<std::string> publish_static(const ReferenceInput& source,
         };
         write(raw);
         write(std::as_bytes(std::span(provenance)));
-        write(std::as_bytes(std::span(status)));
+        if (run)
+            write(std::as_bytes(std::span(status)));
+        else
+            native::write_text(stage, names.at(started++), stop, [&](std::ostream& out) {
+                out << status;
+                if (flutter)
+                    flutter_json(out, *flutter);
+                out << "}\n";
+            });
         if (run)
             write(std::as_bytes(std::span(data)));
         if (run && run->comparison) {
@@ -285,6 +337,8 @@ numeric::Result<std::string> publish_static(const ReferenceInput& source,
     return data;
 } catch (const std::bad_alloc&) {
     return std::unexpected(Failure(Code::ResourceExceeded, "run.output_alloc"));
+} catch (Code code) {
+    return std::unexpected(Failure(code, "run.output"));
 } catch (const ref::Stop& e) {
     return std::unexpected(Failure(e.code, "run.output"));
 } catch (...) {

@@ -2800,6 +2800,11 @@ TEST_CASE("Prepare a two-point archive for the public flutter resume test",
           "[.public-flutter-save][CS-02][CS-03][IO4-06][J1-D08]") {
     save_two_point_session(std::filesystem::current_path(), "solve-flutter-archive-free-zero");
 }
+TEST_CASE("Prepare a two-point archive with an offset moment origin and backward check",
+          "[.public-flutter-offset][CS-02][CS-03][IO4-06][J1-D08]") {
+    save_two_point_session(std::filesystem::current_path(),
+                           "solve-flutter-archive-offset-free-zero");
+}
 TEST_CASE("Restored sessions compare only the same accepted trial in both windows",
           "[CS-02][IO4-06][J1-D07][N4-08]") {
     namespace app = uvlas::app;

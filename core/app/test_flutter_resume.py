@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import shutil
 import subprocess
 import sys
@@ -16,10 +17,10 @@ if binding:
     import uvlas
 
 
-def install(folder):
+def install(folder, label):
     folder.mkdir()
     for suffix, name in [("json", "case.json"), ("si", "source.si")]:
-        shutil.copyfile(inputs / f"solve-flutter-archive-free-zero.{suffix}", folder / name)
+        shutil.copyfile(inputs / f"{label}.{suffix}", folder / name)
     return folder / "case.json", folder / "source.si"
 
 
@@ -31,7 +32,64 @@ def snapshot(root):
     }
 
 
-def verify(model):
+def rounded_down(value, exact):
+    return Fraction(value) <= exact < Fraction(math.nextafter(value, math.inf))
+
+
+def verify_mode(root, sign, offset_case):
+    pair = root["right_pair"]
+    if pair["order"] != 908 or (pair["backward"] is not None) != offset_case:
+        raise AssertionError(pair)
+    if offset_case:
+        backward = pair["backward"]
+        if (
+            backward["observation"] != "1"
+            or not rounded_down(backward["budget"], Fraction(1, 10**13))
+            or not 0 < backward["upper"] <= backward["budget"]
+        ):
+            raise AssertionError(backward)
+    for name in ("residual", "normalization"):
+        bound = pair[name]
+        if (
+            bound["observation"] != "1"
+            or not rounded_down(bound["budget"], Fraction(1, 10**12))
+            or not 0 <= bound["upper"] <= bound["budget"]
+        ):
+            raise AssertionError(pair)
+    if not pair["residual"]["upper"] > 0:
+        raise AssertionError("lost the residual contributed by the low word")
+    loads = root["next_endpoint"]
+    origin = [[1, 0], [-2, 0], [0.5, 0]] if offset_case else [[0, 0]] * 3
+    if loads["basis"] != "world" or loads["moment_origin_m"] != origin:
+        raise AssertionError(loads)
+    for part, direction in (("real", sign), ("imag", -sign)):
+        for key, offset in (("force_N", -3), ("moment_N_m", 0)):
+            channel = loads[part][key]
+            if len(channel) != 3:
+                raise AssertionError(channel)
+            for axis, value in enumerate(channel):
+                # Reassemble SI quantities independently from the stored words.
+                power = Fraction(2) ** value["exponent"]
+                center = sum(map(Fraction, value["center"])) * power
+                radius = (
+                    Fraction(value["local_radius"]) * power
+                    + Fraction(value["mapping_radius_si"])
+                    + Fraction(value["solve_radius_si"])
+                )
+                scale = Fraction(2) ** (axis + offset)
+                if (
+                    value["center"] != [direction, 2**-60]
+                    or value["exponent"] != axis + offset
+                    or value["local_radius"] != 2**-62
+                    or center != (direction + Fraction(1, 2**60)) * scale
+                    or radius != scale / 2**62 + Fraction(1, 2**80) + Fraction(1, 2**90)
+                    or value["mapping_radius_si"] != 2**-80
+                    or value["solve_radius_si"] != 2**-90
+                ):
+                    raise AssertionError((part, key, axis, value))
+
+
+def verify(model, offset_case):
     raw = (model.parent / "results" / "status.json").read_bytes()
     status = json.loads(raw)
     if (
@@ -63,6 +121,7 @@ def verify(model):
         ):
             raise AssertionError(point["trial"])
         for root, sign in zip(point["roots"], (1, -1), strict=True):
+            verify_mode(root, sign, offset_case)
             growth = list(map(Fraction, root["principal"]["growth_per_s"]))
             omega = list(map(Fraction, root["principal"]["angular_frequency_rad_s"]))
             # log(1+x) lies between x-x²/2 and x. The principal angle is ±pi/2.
@@ -88,17 +147,16 @@ def verify(model):
     return raw
 
 
-with tempfile.TemporaryDirectory() as tmp:
-    base = Path(tmp)
+def check(base, label, selector, offset_case):
     saved = base / "seed"
-    install(saved)
-    subprocess.run([fixture, "[.public-flutter-save]"], cwd=saved, check=True)
+    install(saved, label)
+    subprocess.run([fixture, selector], cwd=saved, check=True)
     parent = saved / "history"
     checkpoint = parent / "checkpoint-2"
     before = snapshot(parent)
     if not before or list(parent.iterdir()) != [checkpoint]:
         raise AssertionError("cadence or duplicate publication")
-    case, si = install(base / "cli")
+    case, si = install(base / "cli", label)
     args = [cli, "resume", checkpoint, "--case", case, "--si-requirements", si]
     result = subprocess.run(args, cwd=base, capture_output=True, check=False)
     if (
@@ -107,18 +165,22 @@ with tempfile.TemporaryDirectory() as tmp:
         or result.stderr.strip() != b"resume: arnoldi.actions"
     ):
         raise AssertionError((result.returncode, result.stdout, result.stderr))
-    expected = verify(case)
+    expected = verify(case, offset_case)
     if binding:
-        case, si = install(base / "python")
+        case, si = install(base / "python", label)
         answer = uvlas.resume(checkpoint, case=case, si_requirements=si)
-        if answer.ok or answer.failure.operation != "arnoldi.actions" or verify(case) != expected:
+        if (
+            answer.ok
+            or answer.failure.operation != "arnoldi.actions"
+            or verify(case, offset_case) != expected
+        ):
             raise AssertionError("Python restart disagrees with CLI")
     if snapshot(parent) != before:
         raise AssertionError("selected checkpoint changed")
     broken = base / "checkpoint-2"
     shutil.copytree(checkpoint, broken)
     (broken / "chunk-flutter_point_v1_1.bin").unlink()
-    case, si = install(base / "damaged")
+    case, si = install(base / "damaged", label)
     result = subprocess.run(
         [cli, "resume", broken, "--case", case, "--si-requirements", si],
         cwd=base,
@@ -131,3 +193,11 @@ with tempfile.TemporaryDirectory() as tmp:
         or (case.parent / "history").exists()
     ):
         raise AssertionError("incomplete checkpoint entered the sweep")
+
+
+for name, tag, offset in (
+    ("solve-flutter-archive-free-zero", "[.public-flutter-save]", False),
+    ("solve-flutter-archive-offset-free-zero", "[.public-flutter-offset]", True),
+):
+    with tempfile.TemporaryDirectory() as tmp:
+        check(Path(tmp), name, tag, offset)

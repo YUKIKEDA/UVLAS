@@ -412,6 +412,7 @@ def make(output, label):
         archive_case = label in (
             "solve-flutter-archive-free-zero",
             "solve-flutter-archive-fine-free-zero",
+            "solve-flutter-archive-offset-free-zero",
         )
         if archive_case or label in (
             "solve-flutter-scales-free-zero",
@@ -422,6 +423,13 @@ def make(output, label):
             branch = analysis["branches"][0]["continuation"]["arclength"]["state_scales"]
             for i, values in enumerate(scales):
                 branch[i]["values"] = case["numerics"]["scales"][i]["values"] = values
+        if label == "solve-flutter-archive-offset-free-zero":
+            case["flow"]["reference"]["moment_origin"] = [1, -2, 0.5]
+            eigen["requirements"]["backward"] = {
+                "kind": "required",
+                "budget": 1e-13,
+                "observation": "1",
+            }
         if archive_case:
             case["resources"]["checkpoint_temporary_bytes"] = 16 << 20
             case["output"]["checkpoint"] = {
@@ -596,6 +604,7 @@ for name in [
     "solve-flutter-scales-free-zero",
     "solve-flutter-archive-free-zero",
     "solve-flutter-archive-fine-free-zero",
+    "solve-flutter-archive-offset-free-zero",
     "solve-flutter-restricted-free-zero",
     "solve-flutter-zero-seed",
     "solve-flutter-complex",
