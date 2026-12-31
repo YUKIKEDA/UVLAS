@@ -113,3 +113,26 @@ python3 -B "$scripts/test_terminal.py" cli-3.json "$cli/results/status.json"
 刻みと周波数・成長率の関係を調べる試験では6 m/sの取り出し結果の乗数を固定し、刻みの欄だけを両方とも半分にした。
 荷重と位相の回転数は不変で、4組の周波数、角周波数差、成長率差の計16区間は両端とも正確に2倍となった。
 この試験に8行の解析結果は使っていない。
+
+## 6 m/sの保存結果を製品の比較処理に直接渡す
+
+刻み0.25秒と0.125秒の両方を `512bd295` のCLIで実行した。4行の第1世代は通算5反復、消費時間1,768.103秒。
+`f96d0659` の同じ入力で保存した第1世代と、実行環境と消費時間を除く平衡、固有対、キュー、枝の記録、
+反復数と7指紋が一致した。各版で実行中の他の計算が異なるため、時間差は性能判定に使わない。
+
+[直接比較](restore.cpp)では各CaseとSI条件を再読込し、二つの第1世代から復元した状態を
+`compare_restored_trials` と `compare_restored_loads` に渡した。
+4組の候補の荷重、成長率差、周波数、位相差を含む出力が、別々に取り出して比較した結果とバイト単位で一致した。
+SHA-256は `35e8e0865ac57115223cf1d6a1b024edac2cdcd637adc37cd243b23b69ea0b1e`。
+独立計算でも荷重の48端点と16区間を確認した。粗い側を両方に渡すと `StaleGeneration` で拒否した。
+4組のどれが同じ物理モードかは未確定である。
+
+ここでの `coarse` と `fine` は、どちらも `512bd295` で保存したディレクトリを使う。
+`restore.cpp` は保存した版のライブラリを使い、`export.cpp` と同じ条件でビルドする。
+両方のソースと同じ場所に `export_support.hpp` を置く。
+
+~~~sh
+./restore coarse checkpoint-1 fine >restored-1.json
+cmp restored-1.json bounded-pairs-1.json
+python3 -B "$scripts/check_refinement.py" coarse-1.json fine-1.json restored-1.json
+~~~
