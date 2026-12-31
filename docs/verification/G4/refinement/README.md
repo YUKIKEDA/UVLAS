@@ -136,3 +136,8 @@ SHA-256は `35e8e0865ac57115223cf1d6a1b024edac2cdcd637adc37cd243b23b69ea0b1e`。
 cmp restored-1.json bounded-pairs-1.json
 python3 -B "$scripts/check_refinement.py" coarse-1.json fine-1.json restored-1.json
 ~~~
+
+4行と8行の実行には `python3 -B inputs.py --eight-rows "$fixtures" "$root"` を使う。
+この組では両方の固有値計算の次数上限を1,028にそろえ、Caseの差を時間刻みだけに限定する。
+4行と8行で別々にCaseのバイト数とSHA-256をSI条件に反映する。SI条件の数量別の値は変更しない。
+4行の入力は上限1,000の試験とハッシュが異なるため、保存結果も分ける。
