@@ -71,6 +71,7 @@ add_library(uvlas_operators STATIC
     io/static_policy.cpp
     coupled/static_criteria.cpp
     io/static_execution.cpp
+    io/flutter_anchor.cpp
     io/case_speeds.cpp
     io/flutter_search.cpp
     io/flutter_queue.cpp

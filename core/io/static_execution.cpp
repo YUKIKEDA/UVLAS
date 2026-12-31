@@ -312,12 +312,10 @@ CaseHistory::continue_flutter(StaticInput&& raw, coupled::transfer::Key key,
         return std::unexpected(Failure(Code::StaleGeneration, "history.continue"));
     return prepare_equilibrium(std::move(raw), nullptr, key, limits, controls, stop, &prior, arc);
 }
-namespace {
-CaseHistory::Regularity verify_point(const StaticInput& input,
-                                     const coupled::j1::FreeEquilibrium& eq,
-                                     const coupled::j1::NewtonLimits& options,
-                                     numeric::ComparisonLimits cap, const std::stop_token& stop,
-                                     const numeric::ExecutionBudget& clock) {
+CaseHistory::Regularity
+CaseHistory::verify_point(const StaticInput& input, const coupled::j1::FreeEquilibrium& eq,
+                          const coupled::j1::NewtonLimits& options, numeric::ComparisonLimits cap,
+                          const std::stop_token& stop, const numeric::ExecutionBudget& clock) {
     using namespace schema_detail;
     const auto& fields = input.plate().input().data();
     if (!fields.projected_wind_gap)
@@ -332,7 +330,6 @@ CaseHistory::Regularity verify_point(const StaticInput& input,
     (void)take(clock.inspect(stop));
     return {std::move(proof.rank), proof.comparison_bytes, proof.comparison_actions};
 }
-} // namespace
 numeric::Result<CaseHistory::Regularity>
 CaseHistory::verify_regularity(const coupled::j1::NewtonLimits& solver,
                                numeric::ComparisonLimits cap,
