@@ -4,6 +4,7 @@
 #include "app/flutter.hpp"
 #include "app/flutter_archive.hpp"
 #include "app/static_output.hpp"
+#include "coupled/static_rank.hpp"
 #include "io/external_detail.hpp"
 #include "io/flutter_directory.hpp"
 #include "io/flutter_extraction.hpp"
@@ -347,6 +348,12 @@ constexpr io::FlutterAdmission sweep_admission{{16384, 100000}, 1000000, 64ULL <
 numeric::EigenStamp sweep_stamp(coupled::transfer::Key key) noexcept {
     return {key.model, key.trial, key.generation, 1, 1, 1, 1, 1};
 }
+numeric::Result<void> rank_shape(const io::PlateFields& data) noexcept {
+    if (!data.window || !data.free_transport ||
+        !coupled::j1::supports_static_rank(data.chordwise, data.spanwise, data.window->intervals))
+        return std::unexpected(numeric::Failure(numeric::Code::Unsupported, "j1.static.rank"));
+    return {};
+}
 numeric::Result<void> check_ranges(const io::FlutterSearch& search, const io::FlutterQueue& queue) {
     using numeric::Code;
     using numeric::Failure;
@@ -393,6 +400,8 @@ numeric::Result<void> flutter(const io::CheckedCase& source, const std::filesyst
             if (!data.window || data.source.digest != search->source.digest ||
                 data.requirements.digest != search->requirements.digest)
                 return std::unexpected(Failure(Code::StaleGeneration, "flutter.source"));
+            if (auto valid = rank_shape(data); !valid)
+                return valid;
             auto controls =
                 material_controls(&point->numerics(), search->step, data.window->intervals);
             if (!controls)
@@ -473,6 +482,8 @@ restore_sweep(const io::CheckedCase& checked, const std::filesystem::path& si,
         if (!data.window || data.source.digest != t.source ||
             data.requirements.digest != t.requirements)
             throw Code::StaleGeneration;
+        if (auto valid = rank_shape(data); !valid)
+            throw valid.error();
         const coupled::transfer::Key key{1, t.attempt, data.shell, 1, 1};
         const auto flow = take(plate.conditions(key, t.step, data.window->intervals));
         auto endpoint = key;
@@ -629,6 +640,8 @@ numeric::Result<void> visit_flutter(const io::CheckedCase& checked, const std::f
         if (!data.window || data.source.digest != search->source.digest ||
             data.requirements.digest != search->requirements.digest)
             return std::unexpected(Failure(Code::StaleGeneration, "flutter.source"));
+        if (auto valid = rank_shape(data); !valid)
+            return valid;
         auto clock = numeric::ExecutionBudget::start(progress.start, point->numerics().execution);
         if (!clock)
             return std::unexpected(clock.error());
@@ -757,6 +770,8 @@ prepare_flutter_session(const io::CheckedCase& checked, const std::filesystem::p
         if (!data.window || data.source.digest != search.source.digest ||
             data.requirements.digest != search.requirements.digest)
             throw Code::StaleGeneration;
+        if (auto valid = rank_shape(data); !valid)
+            throw valid.error();
         const auto controls =
             take(material_controls(&input.numerics(), search.step, data.window->intervals));
         const auto ids = take(io::flutter_fingerprints(

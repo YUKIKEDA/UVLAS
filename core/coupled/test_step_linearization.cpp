@@ -428,7 +428,7 @@ NonlinearResponse perturbed_step(const Trial& t, const j1::TransientInput& x,
     FAIL("Nonlinear fixed-age reference did not converge");
 }
 template <class F>
-void loaded_window(F run) {
+void loaded_window(F run, unsigned rows = 2) {
     TestStep s(flow::Transport::Free);
     auto& t = s.t;
     auto& model = t.model;
@@ -448,15 +448,15 @@ void loaded_window(F run) {
                                1e-10,
                                1e-11,
                                1e-10};
-    const j1::Conditions a{model.grid.key,      1,    1, model.plate.step, {0, -2, 0}, t.wind, {},
-                           model.growth.radius, 1.25, 2};
+    const j1::Conditions a{model.grid.key,      1,    1,   model.plate.step, {0, -2, 0}, t.wind, {},
+                           model.growth.radius, 1.25, rows};
     const auto& trial = model.plate.trial;
     const PgChartInput seed{t.id, t.r};
     const auto flat = take(j1::evaluate(trial, seed, a, limits));
     const auto points = flat.wing.geometry->topology().input().points;
-    REQUIRE(points.size() == 8);
+    REQUIRE(points.size() == 4 + 2 * rows);
     std::vector<j1::AgePoint> tail;
-    for (const auto& p : points.last(4))
+    for (const auto& p : points.last(2 * rows))
         tail.push_back({p.id, p.current});
     const Q tol(1, 1000000000000LL);
     const auto eq =
@@ -469,7 +469,7 @@ void loaded_window(F run) {
     e.plate.integration.integer_bits = 131072;
     e.plate.integration.bytes = 24ULL << 30;
     e.projection = e.plate.integration;
-    e.flow.growth.material_points = 4;
+    e.flow.growth.material_points = 2 * rows;
     auto make = [&](std::stop_token stop = {}) {
         return j1::steady_free_parent(model, eq, cfg, e, stop);
     };
@@ -485,13 +485,14 @@ void loaded_window(F run) {
     const auto parent = take(make());
     const auto& w = *parent->wake();
     REQUIRE(w.transport_converged());
-    REQUIRE(w.epoch().value == 2);
-    REQUIRE(w.rows().size() == 4);
+    REQUIRE(w.epoch().value == rows);
+    REQUIRE(w.rows().size() == 2 * rows);
     REQUIRE(w.rows()[0].stencil == flow::Stencil::Bdf2);
-    REQUIRE(w.rows()[2].stencil == flow::Stencil::Birth);
+    REQUIRE(w.rows()[2 * rows - 2].stencil == flow::Stencil::Birth);
     REQUIRE(w.rows()[0].previous);
-    REQUIRE(w.rows()[0].parent[1].hi == eq.wake[0].current[1].hi);
-    REQUIRE((*w.rows()[0].previous)[1].hi == w.front()[0].position[1].hi);
+    REQUIRE(w.rows()[0].parent[1].hi == eq.wake[2 * rows - 4].current[1].hi);
+    REQUIRE((*w.rows()[0].previous)[1].hi ==
+            (rows == 2 ? w.front()[0].position[1].hi : eq.wake[2 * rows - 6].current[1].hi));
     const auto fixed = w.circulation().front().gamma.hi;
     REQUIRE(std::abs(fixed - gamma) < 1e-12);
     REQUIRE(w.prior_circulation().front().gamma.hi == fixed);
@@ -518,8 +519,9 @@ void loaded_window(F run) {
 }
 TEST_CASE("Mapping radii cover both endpoints of a loaded fixed-age birth",
           "[.mapping-parent][J1-D05][N4-07]") {
-    loaded_window([](const Trial& t, const auto& model, const auto& parent, const auto& x,
-                     const auto& c, const auto&, const auto& e) {
+    const auto rows = GENERATE(2U, 4U);
+    auto check = [rows](const Trial& t, const auto& model, const auto& parent, const auto& x,
+                        const auto& c, const auto&, const auto& e) {
         const auto& w = *parent->wake();
         j1::StepVariation history{};
         history.owner = parent;
@@ -536,7 +538,7 @@ TEST_CASE("Mapping radii cover both endpoints of a loaded fixed-age birth",
                 history.released.push_back({b.trailing, b.epoch, {0x1p-8, 0x1p-90}});
         for (auto& r : history.current.position)
             r[2] = Q(1, 32768);
-        const auto step = take(j1::apply_fixed_age_linearization(model, x, history, {2}, c));
+        const auto step = take(j1::apply_fixed_age_linearization(model, x, history, {rows}, c));
         const auto& trial = model.plate.trial;
         auto grid = model.grid;
         grid.key = x.key;
@@ -557,7 +559,7 @@ TEST_CASE("Mapping radii cover both endpoints of a loaded fixed-age birth",
         REQUIRE(result.vertex_force.size() == 4);
         REQUIRE(result.moment > 0);
         REQUIRE(result.normal_speed.size() == 1);
-        REQUIRE(result.transport.size() == 4);
+        REQUIRE(result.transport.size() == 2 * rows);
         for (const auto* group : {&result.vertex_force, &result.normal_speed, &result.transport})
             for (const auto& radius : *group)
                 REQUIRE(radius > 0);
@@ -581,10 +583,10 @@ TEST_CASE("Mapping radii cover both endpoints of a loaded fixed-age birth",
         REQUIRE(amplified.vertex_force == result.vertex_force);
         REQUIRE(amplified.moment == result.moment);
         REQUIRE(amplified.normal_speed == result.normal_speed);
-        for (std::size_t i = 0; i < 2; ++i) {
+        for (std::size_t i = 0; i < 2 * rows - 2; ++i)
             REQUIRE(amplified.transport[i] == result.transport[i]);
-            REQUIRE(amplified.transport[i + 2] > result.transport[i + 2]);
-        }
+        for (std::size_t i = 2 * rows - 2; i < 2 * rows; ++i)
+            REQUIRE(amplified.transport[i] > result.transport[i]);
         history.released.front().mu = saved;
         std::stop_source source;
         source.request_stop();
@@ -597,7 +599,8 @@ TEST_CASE("Mapping radii cover both endpoints of a loaded fixed-age birth",
         --measured.motion.value.key.generation;
         positions.pop_back();
         reject(radii(result.actions), Code::InvalidInput);
-    });
+    };
+    loaded_window(check, rows);
 }
 using j1::column_test::original_column;
 // Extended diagnostic only. Redirect stdout to preserve exact rationals.

@@ -81,19 +81,20 @@ Radii apply(const MeasuredWing& m, const flow::WakeGrowth& wake,
             const flow::UnsteadySolution& value, std::span<const aero::Position> material,
             Trace trace, bool parent, Work& work) {
     const auto p = value.rows.size(), n = 2 * (p + 1);
+    const auto count = material.size();
     const auto& top = wake.geometry()->topology();
     const auto points = top.input().points;
     require(m.points.size() == n && m.surface_velocity.size() == n && m.stations.size() == p &&
-            points.size() == 2 * n && top.facets().size() == 6 * p &&
-            value.edges.size() == 2 * p + 1 && wake.rows().size() == n && material.size() == n &&
+            points.size() == n + count && top.facets().size() == 2 * p * (1 + count / (p + 1)) &&
+            value.edges.size() == 2 * p + 1 && wake.rows().size() == count &&
             wake.front().size() == p + 1);
     auto nodes = m.points;
-    nodes.reserve(2 * n);
+    nodes.reserve(n + count);
     for (std::size_t i = 0; i < n; ++i) {
         work.charge();
         require(points[i].id.value == i && real(points[i].current) == m.points[i].value);
     }
-    for (std::size_t i = 0; i < n; ++i) {
+    for (std::size_t i = 0; i < count; ++i) {
         work.charge();
         const auto& r = wake.rows()[i];
         require(r.vertex.value == n + i && points[n + i].id == r.vertex &&
@@ -159,13 +160,14 @@ endpoint_radii(const TransientModel& model, const TransientInput& x, const Trans
     const auto& old = *value.parent;
     const auto& now = *value.candidate;
     const auto p = value.rows.size();
-    require(p <= cap.panels && p <= (std::numeric_limits<std::size_t>::max() - 4) / 6,
+    require(p <= cap.panels && p <= (std::numeric_limits<std::size_t>::max() - 6) / 10,
             Code::ResourceExceeded);
-    const auto n = 2 * (p + 1);
+    const auto rows = old.material_epoch().value;
     require(p && model.grid.chordwise == 1 && model.grid.spanwise == p && now.shifted_window() &&
-                old.material_epoch().value == 2 && now.model().transport == flow::Transport::Free &&
+                (rows == 2 || rows == 4) && now.model().transport == flow::Transport::Free &&
                 old.model().transport == flow::Transport::Free && old.epoch().value != 0,
             Code::Unsupported);
+    const auto n = static_cast<std::size_t>(rows) * (p + 1);
     const Q h = exact(old.model().step);
     require(h > 0 && h == model.plate.step && h == exact(now.model().step) &&
             exact(old.model().radius) == exact(now.model().radius) &&
@@ -257,12 +259,12 @@ endpoint_radii(const TransientModel& model, const TransientInput& x, const Trans
         work.charge();
         const auto& row = now.rows()[i];
         require(air.transport[i].id == row.id);
-        if (i < p + 1) {
+        if (i < n - (p + 1)) {
             require(row.stencil == flow::Stencil::Bdf2, Code::Unsupported);
         } else {
             require(row.stencil == flow::Stencil::Birth, Code::Unsupported);
             const auto point = row.id.point.value;
-            require(point >= p + 1 && point < n);
+            require(point >= p + 1 && point < 2 * (p + 1));
             out.transport[i] = h * out.transport[i] / 2 + birth[point - p - 1];
         }
     }

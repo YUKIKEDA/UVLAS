@@ -102,6 +102,8 @@ class Prepare(unittest.TestCase):
     def test_flutter_closed_window_prepares_endpoints_without_solving(self):
         for label, code, operation in (
             ("wide-search", 0, None),
+            ("refined-free-plus", 0, None),
+            ("duration-free-plus", 2, "j1.static.rank"),
             ("archive-free-zero", 0, None),
             ("visit-global-free-zero", 5, "flutter.maximum_points"),
             ("visit-local-free-zero", 5, "flutter.branch_points"),
@@ -124,6 +126,31 @@ class Prepare(unittest.TestCase):
                         self.assertEqual(error.operation, operation)
                 self.assertEqual(set(self.root.iterdir()), {self.model.parent, self.si})
                 self.assertEqual(set(self.model.parent.iterdir()), {self.model})
+
+    def test_unsupported_rank_stops_before_extraction(self):
+        self.install("solve-flutter-duration-free-plus")
+        answer = subprocess.run(
+            [cli, "run", self.model, "--si-requirements", self.si],
+            cwd=self.root,
+            capture_output=True,
+            check=False,
+            timeout=60,
+        )
+        self.assertEqual(answer.returncode, 2, answer)
+        self.assertEqual(answer.stderr.decode().strip(), "run: j1.static.rank")
+        folder = self.model.parent / "results"
+        raw = (folder / "status.json").read_bytes()
+        status = json.loads(raw)
+        self.assertIsNone(status["last_accepted"])
+        self.assertEqual(status["operation"], "j1.static.rank")
+        self.assertNotIn("accepted_spectra", status)
+        folder.rename(self.root / "cli-rank")
+        if binding:
+            error = uvlas.run(self.model, si_requirements=self.si).failure
+            self.assertEqual(error.code, uvlas.FailureCode.Unsupported)
+            self.assertEqual(error.operation, "j1.static.rank")
+            self.assertEqual(raw, (folder / "status.json").read_bytes())
+            folder.rename(self.root / "python-rank")
 
     def test_flutter_search_has_no_execution_claim(self):
         template = (inputs.parent / "schema-inputs" / "coupled_flutter.json").read_bytes()
