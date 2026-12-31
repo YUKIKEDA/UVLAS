@@ -397,7 +397,10 @@ Linux、GCC 14、Releaseで、3条件を復元する試験は両系列で計1,28
 ### 6 m/sで時間刻みを2回半減した結果
 
 迎角+1度、保持時間0.5秒を固定した。8行のCLIは第1世代の保存までに5反復、
-7,648.633秒を使った。残りは3,151.367秒で、上端8 m/sにはまだ達していない。
+7,648.633秒を使った。残り3,151.367秒で7 m/sを試みたが、通算10,800秒の上限に達し、
+`execution.budget` で停止した。終了値は5、プロセスの経過は3時間2秒、最大常駐量は131,424 KiBだった。
+保存済みは第1世代だけで、処理中の第2試行を受理済みの固有対に含めていない。
+未解決域は6〜8 m/s全体である。
 この実行は[単点試験](../quarter-history.md)とは別である。
 
 | 後流の行数 | 刻み、秒 | 主値の周波数の絶対値、Hz | 成長率、毎秒 | 物理残差の上界 |
@@ -429,4 +432,51 @@ Linux、GCC 14、Releaseで、3条件を復元する試験は両系列で計1,28
 cmp restored-1.json pairs-1.json
 python3 -B "$scripts/check_paths.py" "$earlier/normal-1.json" "$earlier/half-1.json" \
     fine-1.json "$earlier/pairs-1.json" pairs-1.json --repeat-middle coarse-1.json
+~~~
+
+
+[停止出力の検査](check_terminal.py)では、保存記録から取り出した2乗数と成長率・角周波数の4区間、
+受理済みの試行1、未処理の試行2と未解決域を照合した。
+`status.json` のSHA-256は `efe99610e79c2375df50f2a49c176d116010554514b29126889cd7a9c76d32c8`。
+[改変試験](test_terminal.py)は24通りの改変を検出した。
+`--budget-after` を省くと従来どおり3点の受理を求める。
+
+~~~sh
+python3 -B "$scripts/check_terminal.py" fine-1.json fine/results/status.json --legacy --budget-after 1
+python3 -B "$scripts/test_terminal.py" fine-1.json fine/results/status.json --legacy --budget-after 1
+~~~
+
+### 抽出数と探索空間を変えたときの比較
+
+[J1-D07](../../../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md)。
+[単点診断](../extraction-range.md)と同じ入力を使い、今度はCLIで保存した各点を
+[復元処理](../../../../core/app/prepare.cpp)から比較する。抽出数を1から4に増やす場合は
+`nev`、探索空間の次元を16から24に増やす場合は `ncv` だけを比較用の方式指紋から除く。
+増加の向き、時間刻み、後流の保持時間と行数、風速、枝、親と試行番号を検査する。
+再開用の指紋には両方の値が入る。再開時は抽出条件が異なる保存点を拒否する。
+
+[比較処理](../../../../core/io/flutter_refinement.cpp)は左右同数の候補を選び、質量内積のMACで群を作る。
+群ごとに最大主角を判定し、群内の全組について同じ時間刻みでの位相差と成長率差を求める。
+荷重を照合する際は元の候補番号と、比較の種類を含めて計算した固有対の指紋を照合する。
+抽出数が異なる場合は選択が必須で、未選択の根に対応を与えない。
+
+[照合用の実行ファイル](restore.cpp)は2候補と4候補を比較するとき、後者から2候補を選ぶ全6通りを出力する。
+`reference_conjugacy` と `observed_conjugacy` はそれぞれの組について、固有値と方向の共役を確認した
+`exact`、固有値だけの `multiplier_only`、一意な共役対を確認できない `unconfirmed` を区別する。
+異なる共役対から1個ずつ選んだ組も含む。主角や荷重の一致だけで物理モードを認定しない。
+
+~~~sh
+./restore reference checkpoint-1 count --count >subsets-1.json
+./restore reference checkpoint-1 space --space >space-1-sets.json
+~~~
+
+作成した既知のモードを保存し、7 m/sの保存点から復元して全6通りを調べた。
+4候補のうち共役を確認できた組は番号0と1、番号2と3の2組で、主角が許容範囲に入ったのは後者だけだった。
+実際の翼の物理モードを調べる際は、次のように各候補の右固有ベクトルも取り出す。
+各成分について実部と虚部をそれぞれ上位と下位に分けて記録する。
+
+~~~sh
+./export reference checkpoint-1 --extraction >reference-1.json
+./export count checkpoint-1 --extraction >count-1.json
+./export space checkpoint-1 --extraction >space-1.json
 ~~~

@@ -30,7 +30,8 @@ J speed_links(const io::TrackedSpectrum& parent, const io::TrackedSpectrum& chil
 }
 int main(int argc, char** argv) try {
     const bool duration = argc == 4 && std::string_view(argv[3]) == "--duration";
-    if (argc != 3 && !duration)
+    const bool extraction = argc == 4 && std::string_view(argv[3]) == "--extraction";
+    if (argc != 3 && !duration && !extraction)
         return 2;
     const std::string_view name(argv[2]);
     if (name != "checkpoint-1" && name != "checkpoint-2" && name != "checkpoint-3")
@@ -45,7 +46,7 @@ int main(int argc, char** argv) try {
     J out;
     out["environment"] = J::parse(take(app::build_info()).json);
     out["step"] = search.step.str();
-    if (duration) {
+    if (duration || extraction) {
         out["case_digest"] = search.source.digest;
         out["si_digest"] = search.requirements.digest;
     }
@@ -74,6 +75,9 @@ int main(int argc, char** argv) try {
             r["stamp"] = {s.model,  s.trial,     s.generation, s.layout,
                           s.scales, s.precision, s.transform,  s.backend};
             r["residual_upper"] = root.pair.residual_upper;
+            if (extraction)
+                for (const auto& x : root.pair.vector)
+                    r["vector"].push_back({x.real.hi, x.real.lo, x.imag.hi, x.imag.lo});
             for (const auto& part : {field.real, field.imag, field.mass_real, field.mass_imag}) {
                 J rows = J::array();
                 for (const auto& row : part)

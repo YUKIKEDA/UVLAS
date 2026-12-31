@@ -8,25 +8,27 @@ from fractions import Fraction
 from check_refinement import D, arg, atan, dec, energy, read_json, require, z
 
 
-def check(data, status, *, legacy=False):
-    require(data["generation"] == len(data["points"]) == 3, "three points")
-    require(status["ok"] is False and status["operation"] == "flutter.coverage_unresolved", "stop")
-    require(status["last_accepted"] == 3 and status["pending_trial"] is None, "queue")
-    require(status["code"] == 9, "failure code")
+def check(data, status, *, legacy=False, budget_after=None):
+    require(budget_after in (None, 1, 2), "expected budget boundary")
+    size = budget_after or 3
+    require(data["generation"] == len(data["points"]) == size, "saved prefix")
+    operation = "execution.budget" if budget_after else "flutter.coverage_unresolved"
+    require(status["ok"] is False and status["operation"] == operation, "stop")
+    pending = None
+    if budget_after:
+        pending = {"attempt": size + 1, "parent": size, "branch": 1, "speed_m_s": str(size + 6)}
+    require(status["last_accepted"] == size and status["pending_trial"] == pending, "queue")
+    require(status["code"] == (12 if budget_after else 9), "failure code")
     require(status["coverage"] == "unresolved", "coverage")
-    interval = {"branch": 1, "lower_m_s": "6", "upper_m_s": "8", "last_accepted_m_s": "8"}
+    interval = {"branch": 1, "lower_m_s": "6", "upper_m_s": "8", "last_accepted_m_s": str(size + 5)}
     if not legacy:
-        interval["continuation"] = "reached_upper"
-        require(
-            status.get("coverage_gaps")
-            == [
-                "spectral_range",
-                "physical_eligibility",
-                "growth_uncertainty",
-                "mode_correspondence",
-            ],
-            "coverage gaps",
-        )
+        interval["continuation"] = "pending" if budget_after else "reached_upper"
+        gaps = ["spectral_range", "physical_eligibility", "growth_uncertainty"]
+        if size > 1:
+            gaps.append("mode_correspondence")
+        if budget_after:
+            gaps.append("continuation")
+        require(status.get("coverage_gaps") == gaps, "coverage gaps")
     require(status["unresolved_ranges"] == [interval], "range")
     with localcontext() as ctx:
         ctx.prec = 200
@@ -38,7 +40,7 @@ def check(data, status, *, legacy=False):
                 (p["attempt"], p["parent"], p["branch"], p["speed"]) == (i + 1, i, 1, str(i + 6)),
                 "saved trial",
             )
-            if i == 2:
+            if i + 1 == size:
                 require(status["accepted_trial"] == trial, "accepted")
             require(s["step_s"] == data["step"] and data["step"] in ("1/4", "1/8", "1/16"), "step")
             h = dec(Fraction(data["step"]))
@@ -80,11 +82,15 @@ def inputs():
     parser.add_argument(
         "--legacy", action="store_true", help="read the pre-diagnostic status format"
     )
+    parser.add_argument("--budget-after", type=int, choices=(1, 2))
     args = parser.parse_args()
-    return read_json(args.export), read_json(args.status), args.legacy
+    return read_json(args.export), read_json(args.status), args.legacy, args.budget_after
 
 
 if __name__ == "__main__":
-    data, result, legacy = inputs()
-    check(data, result, legacy=legacy)
-    print("verified 3 trials, 6 multipliers, 12 rate intervals and unresolved coverage")
+    data, result, legacy, boundary = inputs()
+    check(data, result, legacy=legacy, budget_after=boundary)
+    size = len(data["points"])
+    print(
+        f"verified {size} trials, {2 * size} multipliers, {4 * size} rate intervals and unresolved coverage"
+    )
