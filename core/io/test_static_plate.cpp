@@ -1987,6 +1987,49 @@ TEST_CASE("Flutter checked modes preserve a conjugate pair and reject a mismatch
                               point->history().endpoint().origin};
     point.reset();
     auto roots = manufactured_modes(binding);
+    { // Synthetic regularity metadata accompanies the manufactured pair.
+        using Kind = uvlas::numeric::BranchKind;
+        constexpr std::size_t n = 236;
+        const Rational ratio(17, 31);
+        CaseHistory::Regularity proof{{Kind::Regular, {n, n}, {n, n}, ratio}, 4096, 321};
+        auto save = [&] {
+            return regular_spectrum_chunk(binding, roots, proof, n, trace, trace.bytes);
+        };
+        auto saved = save();
+        REQUIRE(saved);
+        const auto capacity = saved->bytes.size();
+        REQUIRE_FALSE(restore_mode_chunk(*saved, binding, 2, trace, capacity));
+        REQUIRE_FALSE(restore_regular_spectrum(*saved, binding, 2, n - 1, trace, capacity));
+        REQUIRE_FALSE(restore_regular_spectrum(*saved, binding, 2, n, trace, capacity - 1));
+        auto loaded = restore_regular_spectrum(*saved, binding, 2, n, trace, capacity);
+        REQUIRE(loaded);
+        REQUIRE(loaded->roots.size() == 2);
+        REQUIRE(loaded->proof.rank.contraction == ratio);
+        REQUIRE(loaded->proof.comparison_bytes == 4096);
+        REQUIRE(loaded->proof.comparison_actions == 321);
+        auto again =
+            regular_spectrum_chunk(binding, loaded->roots, loaded->proof, n, trace, capacity);
+        REQUIRE(again);
+        REQUIRE(again->bytes == saved->bytes);
+        proof.rank.state.lower = n - 1;
+        REQUIRE_FALSE(save());
+        proof.rank.state.lower = n;
+        proof.rank.augmented.upper = n + 1;
+        REQUIRE_FALSE(save());
+        proof.rank.augmented.upper = n;
+        proof.rank.kind = Kind::Unresolved;
+        REQUIRE_FALSE(save());
+        proof.rank.kind = Kind::Regular;
+        proof.rank.contraction.reset();
+        REQUIRE_FALSE(save());
+        for (int bad : {-1, 1, 2}) {
+            proof.rank.contraction = bad;
+            REQUIRE_FALSE(save());
+        }
+        proof.rank.contraction = ratio;
+        proof.comparison_actions = 0;
+        REQUIRE_FALSE(save());
+    }
     const auto block = mode_chunk(binding, roots, trace, trace.bytes);
     REQUIRE(block);
     REQUIRE(block->name == "flutter_modes_v1_4");

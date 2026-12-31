@@ -23,4 +23,19 @@ mode_chunk(const ModeBinding&, std::span<const CheckedMode>, structure::PgTraceL
 restore_mode_chunk(const CheckpointChunk&, const ModeBinding&, std::size_t count,
                    structure::PgTraceLimits, std::uint64_t chunk_bytes,
                    const std::stop_token& = {}) noexcept;
+// Only the fixed-window J1 comparison proof is admitted here. The owner
+// derives the order of the original static equations from the current Case.
+struct RegularSpectrum {
+    std::vector<CheckedMode> roots;
+    CaseHistory::Regularity proof;
+};
+[[nodiscard]] numeric::Result<CheckpointChunk>
+regular_spectrum_chunk(const ModeBinding&, std::span<const CheckedMode>,
+                       const CaseHistory::Regularity&, std::size_t static_order,
+                       structure::PgTraceLimits, std::uint64_t chunk_bytes,
+                       const std::stop_token& = {}) noexcept;
+[[nodiscard]] numeric::Result<RegularSpectrum>
+restore_regular_spectrum(const CheckpointChunk&, const ModeBinding&, std::size_t count,
+                         std::size_t static_order, structure::PgTraceLimits,
+                         std::uint64_t chunk_bytes, const std::stop_token& = {}) noexcept;
 } // namespace uvlas::io

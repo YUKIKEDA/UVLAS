@@ -231,20 +231,42 @@ auto run(const F& f) noexcept -> numeric::Result<decltype(f())> {
         return std::unexpected(Failure(corrupt, "flutter.mode_chunk"));
     }
 }
-} // namespace
-numeric::Result<CheckpointChunk> mode_chunk(const ModeBinding& b,
-                                            std::span<const CheckedMode> roots,
-                                            structure::PgTraceLimits cap, U chunk_bytes,
-                                            const std::stop_token& stop) noexcept {
+using Proof = CaseHistory::Regularity;
+void validate_proof(const Proof& proof, std::size_t order, Code error) {
+    const auto& r = proof.rank;
+    require(order && r.kind == numeric::BranchKind::Regular && r.state.lower == order &&
+                r.state.upper == order && r.augmented.lower == order &&
+                r.augmented.upper == order && r.contraction && *r.contraction >= 0 &&
+                *r.contraction < 1 && proof.comparison_bytes && proof.comparison_actions,
+            error);
+}
+void write_proof(Save& out, const Proof& proof) {
+    out.expect(proof.rank.state.lower);
+    out.expect(proof.comparison_bytes);
+    out.expect(proof.comparison_actions);
+    out.exact(*proof.rank.contraction);
+}
+std::string regular_name(U attempt) {
+    return "flutter_regular_v1_" + std::to_string(attempt);
+}
+numeric::Result<CheckpointChunk> encode_modes(const Proof* proof, std::size_t order,
+                                              const ModeBinding& b,
+                                              std::span<const CheckedMode> roots,
+                                              structure::PgTraceLimits cap, U chunk_bytes,
+                                              const std::stop_token& stop) noexcept {
     return run([&] {
         Work work{cap, stop};
         const auto a = admit(b, roots.size(), work);
-        const auto label = name(b.trial.attempt);
+        if (proof)
+            validate_proof(*proof, order, Code::InvalidInput);
+        const auto label = proof ? regular_name(b.trial.attempt) : name(b.trial.attempt);
         work.reserve<char>(label.size() + 1);
         work.reserve<std::int64_t>(1);
         const U budget = std::min(chunk_bytes, cap.bytes - work.bytes);
         Save size{{work, budget, nullptr}};
         header(size, b, a, roots.size());
+        if (proof)
+            write_proof(size, *proof);
         for (const auto& root : roots) {
             auto rates = validate(root, b, a, work, Code::InvalidInput);
             const auto& v = root.rates;
@@ -264,6 +286,8 @@ numeric::Result<CheckpointChunk> mode_chunk(const ModeBinding& b,
         block.bytes.reserve(n);
         Save out{{work, used, &block.bytes}};
         header(out, b, a, roots.size());
+        if (proof)
+            write_proof(out, *proof);
         for (const auto& root : roots)
             payload(out, root);
         require(!out.writer.remaining);
@@ -272,22 +296,34 @@ numeric::Result<CheckpointChunk> mode_chunk(const ModeBinding& b,
         return block;
     });
 }
-numeric::Result<std::vector<CheckedMode>>
-restore_mode_chunk(const CheckpointChunk& chunk, const ModeBinding& b, std::size_t count,
-                   structure::PgTraceLimits cap, U chunk_bytes,
-                   const std::stop_token& stop) noexcept {
+numeric::Result<std::vector<CheckedMode>> decode_modes(Proof* proof, std::size_t order,
+                                                       const CheckpointChunk& chunk,
+                                                       const ModeBinding& b, std::size_t count,
+                                                       structure::PgTraceLimits cap, U chunk_bytes,
+                                                       const std::stop_token& stop) noexcept {
     return run([&] {
         Work work{cap, stop};
         const auto a = admit(b, count, work);
         require(chunk.bytes.size() <= chunk_bytes, limit);
         work.reserve<unsigned char>(chunk.bytes.size());
-        require(chunk.name == name(b.trial.attempt), incompatible);
+        require(chunk.name == (proof ? regular_name(b.trial.attempt) : name(b.trial.attempt)),
+                incompatible);
         require(chunk.dtype == ChunkType::U64 && chunk.shape.size() == 1 &&
                 chunk.bytes.size() % 8 == 0 &&
                 chunk.shape[0] == static_cast<std::int64_t>(chunk.bytes.size() / 8));
         require(checksum(chunk.bytes, work) == chunk.sha256);
         Load in{{work, chunk.bytes}};
         header(in, b, a, count);
+        if (proof) {
+            in.expect(order);
+            const auto bytes = in.reader.word();
+            const auto actions = in.reader.word();
+            *proof = {
+                {numeric::BranchKind::Regular, {order, order}, {order, order}, in.reader.scalar()},
+                bytes,
+                actions};
+            validate_proof(*proof, order, corrupt);
+        }
         storage<CheckedMode>(work, count, 4);
         std::vector<CheckedMode> roots;
         roots.reserve(count);
@@ -316,5 +352,36 @@ restore_mode_chunk(const CheckpointChunk& chunk, const ModeBinding& b, std::size
         require(tail.size() < 8 && std::ranges::all_of(tail, [](auto x) { return !x; }));
         return roots;
     });
+}
+} // namespace
+numeric::Result<CheckpointChunk> mode_chunk(const ModeBinding& b,
+                                            std::span<const CheckedMode> roots,
+                                            structure::PgTraceLimits cap, U bytes,
+                                            const std::stop_token& stop) noexcept {
+    return encode_modes(nullptr, 0, b, roots, cap, bytes, stop);
+}
+numeric::Result<std::vector<CheckedMode>>
+restore_mode_chunk(const CheckpointChunk& chunk, const ModeBinding& b, std::size_t count,
+                   structure::PgTraceLimits cap, U bytes, const std::stop_token& stop) noexcept {
+    return decode_modes(nullptr, 0, chunk, b, count, cap, bytes, stop);
+}
+numeric::Result<CheckpointChunk> regular_spectrum_chunk(const ModeBinding& b,
+                                                        std::span<const CheckedMode> roots,
+                                                        const CaseHistory::Regularity& proof,
+                                                        std::size_t order,
+                                                        structure::PgTraceLimits cap, U bytes,
+                                                        const std::stop_token& stop) noexcept {
+    return encode_modes(&proof, order, b, roots, cap, bytes, stop);
+}
+numeric::Result<RegularSpectrum> restore_regular_spectrum(const CheckpointChunk& chunk,
+                                                          const ModeBinding& b, std::size_t count,
+                                                          std::size_t order,
+                                                          structure::PgTraceLimits cap, U bytes,
+                                                          const std::stop_token& stop) noexcept {
+    CaseHistory::Regularity proof{};
+    auto roots = decode_modes(&proof, order, chunk, b, count, cap, bytes, stop);
+    if (!roots)
+        return std::unexpected(roots.error());
+    return RegularSpectrum{std::move(*roots), std::move(proof)};
 }
 } // namespace uvlas::io
