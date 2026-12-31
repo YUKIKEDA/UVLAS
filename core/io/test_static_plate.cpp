@@ -8,6 +8,7 @@
 #include "io/branch_plane.hpp"
 #include "io/case_history.hpp"
 #include "io/checkpoint_directory.hpp"
+#include "io/critical_chunk.hpp"
 #include "io/flutter_accuracy_detail.hpp"
 #include "io/flutter_arnoldi.hpp"
 #include "io/flutter_directory.hpp"
@@ -2359,7 +2360,7 @@ TEST_CASE("Flutter restored track replays parent groups and visits only the pend
         {num::BranchKind::Regular, {236, 236}, {236, 236}, Rational(17, 31)}, 4096, 321};
     FlutterProgress progress;
     CaseHistory::Parent parent;
-    std::vector<CheckpointChunk> chunks;
+    std::vector<CheckpointChunk> chunks, equilibria;
     std::vector<uvlas::coupled::transfer::Key> keys;
     auto stamp = [](const uvlas::coupled::transfer::Key& k) {
         return num::EigenStamp{k.model, k.trial, k.generation, 1, 1, 1, 1, 1};
@@ -2388,6 +2389,10 @@ TEST_CASE("Flutter restored track replays parent groups and visits only the pend
         REQUIRE(record);
         progress.iterations += record->spent.iterations;
         parent = h.anchor();
+        auto trial_state = CaseHistory::save_anchor(*parent, trace, trace.bytes, {},
+                                                    CaseHistory::AnchorSlot::Trial);
+        REQUIRE(trial_state);
+        equilibria.push_back(std::move(*trial_state));
         keys.push_back(h.endpoint_key());
         auto diagonal = h.history_diagonal(admission.each, trace.bytes);
         REQUIRE(diagonal);
@@ -2481,6 +2486,51 @@ TEST_CASE("Flutter restored track replays parent groups and visits only the pend
     REQUIRE(disk_state->budget.window().origin == validated);
     REQUIRE(disk_state->budget.window().cumulative.spent.iterations == progress.iterations);
     REQUIRE(disk_state->budget.window().available_nanoseconds < current.nanoseconds);
+    constexpr auto contents = FlutterContents::AllPoints;
+    REQUIRE_FALSE(acquire_flutter(folder, *ids, plan, contents, validated, current));
+    const auto growth = [](const FlutterTrack& track) {
+        std::vector<GrowthPoint> result;
+        for (const auto& item : track.points()) {
+            GrowthPoint point{item.trial, {}, {}};
+            for (const auto& mode : item.roots)
+                point.roots.push_back({mode.rates, {}, false});
+            for (std::size_t j = 0; j < item.from_parent.size(); ++j)
+                point.from_parent.push_back({item.from_parent[j], item.angles[j], false});
+            result.push_back(std::move(point));
+        }
+        return result;
+    };
+    constexpr FlutterQueueLimits scan_cap{16384, 1000, 1000};
+    const auto intervals = live.scan(1, scan_cap, {}, {});
+    REQUIRE(intervals);
+    auto scan = critical_chunk(growth(live), *intervals, scan_cap, trace, capacity);
+    REQUIRE(scan);
+    scan->name = "flutter_scan_v1_1";
+    std::vector<CheckpointChunk> scans;
+    scans.push_back(std::move(*scan));
+    auto publish_all = [&] {
+        return commit_flutter(root, 8, *ids, *search, *schedule, equilibria, chunks, scans,
+                              *session, trace, plan);
+    };
+    scans.front().name = "flutter_scan_v1_2";
+    REQUIRE_FALSE(publish_all());
+    scans.front().name = "flutter_scan_v1_1";
+    equilibria[0].name = equilibria[1].name;
+    REQUIRE_FALSE(publish_all());
+    equilibria[0].name = "flutter_point_v1_1";
+    const auto complete = publish_all();
+    REQUIRE(complete);
+    REQUIRE_FALSE(publish_all());
+    REQUIRE_FALSE(acquire_flutter(root / "checkpoint-8", *ids, plan, validated, current));
+    auto archive = acquire_flutter(root / "checkpoint-8", *ids, plan, contents, validated, current);
+    REQUIRE(archive);
+    REQUIRE(archive->spectra == chunks);
+    REQUIRE(archive->critical == scans);
+    REQUIRE(archive->points == equilibria);
+    REQUIRE(archive->schedule == *saved_queue);
+    REQUIRE(archive->parents.empty());
+    REQUIRE(archive->points.size() == 2);
+    REQUIRE(archive->critical.size() == 1);
     parent.reset();
     const num::ExecutionLimit allowed{120000000000ULL, 200};
     const num::ExecutionRecord past{allowed, {1, 13}};
@@ -2604,6 +2654,31 @@ TEST_CASE("Flutter restored track replays parent groups and visits only the pend
     if (!recovered)
         FAIL(recovered.error().operation.data()
              << " code " << static_cast<int>(recovered.error().code));
+    auto restore_all = [&](std::span<const CheckpointChunk> points) {
+        return app::restore_sweep(*source, si, archive->schedule, archive->spectra, points,
+                                  archive->budget, capacity, {}, CaseHistory::AnchorSlot::Trial);
+    };
+    REQUIRE_FALSE(restore_all(std::span{archive->points}.subspan(1)));
+    // A valid checksum for the later equilibrium must not be sufficient
+    // when it is substituted for the earlier trial under its original name.
+    auto replaced = archive->points;
+    replaced[0] = replaced[1];
+    replaced[0].name = archive->points[0].name;
+    REQUIRE_FALSE(restore_all(replaced));
+    std::ranges::reverse(archive->points);
+    auto full = restore_all(archive->points);
+    REQUIRE(full);
+    REQUIRE(full->trials == recovered->trials);
+    REQUIRE(full->parents.size() == 1);
+    REQUIRE(full->parents.front());
+    REQUIRE(full->parents.front()->speed() == 7);
+    auto& restored_scan = archive->critical.front();
+    REQUIRE(restored_scan.name == "flutter_scan_v1_1");
+    restored_scan.name = "flutter_critical_v1";
+    const auto rechecked =
+        restore_critical_chunk(restored_scan, growth(full->track), scan_cap, trace, capacity);
+    REQUIRE(rechecked);
+    REQUIRE(*rechecked == *intervals);
     REQUIRE(recovered->trials.size() == 2);
     REQUIRE(recovered->trials.front().speed == 6);
     REQUIRE(recovered->trials.back().speed == 7);
@@ -2622,13 +2697,13 @@ TEST_CASE("Flutter restored track replays parent groups and visits only the pend
             return {};
         }
     } final_point;
-    app::FlutterRestart restart{disk_state->schedule, recovered->trials, recovered->parents,
-                                disk_state->budget, capacity};
+    app::FlutterRestart restart{archive->schedule, full->trials, full->parents, archive->budget,
+                                capacity};
     auto finish = app::visit_flutter(*source, si, final_point, {}, nullptr, &restart);
     if (!finish)
         FAIL(finish.error().operation.data() << " code " << static_cast<int>(finish.error().code));
     REQUIRE(final_point.calls == 1);
-    const auto spent = disk_state->budget.inspect({});
+    const auto spent = archive->budget.inspect({});
     REQUIRE(spent);
     REQUIRE(spent->spent.iterations == progress.iterations);
 }

@@ -376,5 +376,36 @@ TEST_CASE("Flutter directories bind the complete typed inventory before physical
     auto duplicate = saved;
     duplicate.push_back(saved.back());
     reject(std::move(duplicate));
+
+    constexpr auto all = FlutterContents::AllPoints;
+    auto two_seeds = state;
+    two_seeds[1] = block("flutter_point_v1_2");
+    two_seeds[4] = block("flutter_point_v1_9");
+    two_seeds.push_back(block("flutter_scan_v1_9"));
+    two_seeds.push_back(block("flutter_scan_v1_2"));
+    const auto full = bind(two_seeds);
+    REQUIRE(disk::commit(tmp.root, 11, ids, full, limits));
+    auto complete =
+        acquire_flutter(tmp.root / "checkpoint-11", ids, limits, all, Clock::now(), current);
+    REQUIRE(complete);
+    REQUIRE(complete->parents.empty());
+    REQUIRE(complete->critical.size() == 2);
+    REQUIRE(complete->spectra.size() == 2);
+    REQUIRE(complete->points.size() == 2);
+    reject(full);
+    auto reject_all = [&](std::vector<CheckpointChunk> data) {
+        fails(unpack_flutter({{}, bind(std::move(data))}, ids, m, all, Clock::now(), current));
+    };
+    auto extra_point = two_seeds;
+    extra_point[4] = block("flutter_point_v1_7");
+    reject_all(std::move(extra_point));
+    auto missing_point = two_seeds;
+    missing_point.erase(missing_point.begin() + 1);
+    reject_all(std::move(missing_point));
+    auto extra_scan = two_seeds;
+    extra_scan.back() = block("flutter_scan_v1_5");
+    reject_all(std::move(extra_scan));
+    two_seeds.resize(6);
+    reject_all(std::move(two_seeds));
 }
 } // namespace
