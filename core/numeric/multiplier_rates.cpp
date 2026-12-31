@@ -178,6 +178,43 @@ Result<StepPhase> compare_half_step(Multiplier coarse, Multiplier fine, const Q&
 } catch (...) {
     return std::unexpected(Failure(Code::PrecisionUnresolved, "j1.half_step"));
 }
+Result<PhaseLoop> compare_phase_loop(StepMultipliers parent, StepMultipliers child,
+                                     const std::stop_token& stop) noexcept try {
+    if (stop.stop_requested())
+        throw Code::Cancelled;
+    struct Point {
+        Q x, y;
+    };
+    const auto read = [](Multiplier z) { return Point{exact(z.real), exact(z.imag)}; };
+    const auto a = read(parent.coarse), b = read(parent.fine);
+    const auto c = read(child.coarse), d = read(child.fine);
+    // Shift the second principal argument to be nearest to the first.
+    // Only a crossing of the negative real axis can require a turn.
+    const auto lift = [](const Point& from, const Point& to) {
+        const Q cross = from.x * to.y - from.y * to.x;
+        if (cross == 0 && from.x * to.x + from.y * to.y <= 0)
+            throw Code::EigenCoverageUnresolved;
+        if (from.y >= 0 && to.y < 0 && cross > 0)
+            return 1;
+        if (from.y < 0 && to.y >= 0 && cross < 0)
+            return -1;
+        return 0;
+    };
+    const auto refine = [&](const Point& coarse, const Point& fine) {
+        // Twice the fine angle lies in (-2pi,2pi]. At -pi the
+        // principal representative is +pi and must be shifted down.
+        const int turns = fine.y < 0 ? (fine.x <= 0 ? -1 : 0) : (fine.x < 0 ? 1 : 0);
+        return turns + lift({fine.x * fine.x - fine.y * fine.y, 2 * fine.x * fine.y}, coarse);
+    };
+    const int kc = lift(a, c), kf = lift(b, d), p = refine(a, b), q = refine(c, d);
+    return PhaseLoop{kc, kf, p, q, q - p + 2 * kf - kc};
+} catch (Code code) {
+    return std::unexpected(Failure(code, "j1.phase_loop"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "j1.phase_loop"));
+} catch (...) {
+    return std::unexpected(Failure(Code::PrecisionUnresolved, "j1.phase_loop"));
+}
 Result<CheckedRates> with_rates(Result<PairCheck>&& checked,
                                 const boost::multiprecision::cpp_rational& step,
                                 const std::stop_token& stop) noexcept {

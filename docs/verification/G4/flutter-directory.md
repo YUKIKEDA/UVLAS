@@ -149,5 +149,8 @@ python3 sweep_replay.py "$cli" "$python" --independent --through 1
 両方の `status.json` のSHA-256は `054d3807481387a8181ab14075eab261d5355397e9c65b673e0456e3ef05a1e2` で、
 ファイルはバイト単位で一致した。第2世代は作られず、7 m/sの数値データは比較できなかった。
 
-[行列の上下限を使う検査](subspace-angle.md)を加えた `512bd295` で同じCaseとSI条件を使い、
-CLIの先頭からの探索と第1世代からのPython再開を別に検証する。以前の実行の保存点を別ビルドには渡さない。
+[行列の上下限を使う検査](subspace-angle.md)を加えた `512bd295` のCLIで、同じCaseとSI条件を使った。
+6 m/sまで1,043.247921930秒、5反復で、以前のCLIと数値4ファイルおよび7指紋が一致した。
+同じビルドのPythonでこの第1世代から再開した。7 m/s以降の比較には第2世代以降の保存結果が必要になる。
+CLIのSHA-256は `986e33e0ca3d0152f3fa27408bb8906a61b9966fcc99454e06e07bb24b84f288`、
+第1世代のマニフェストは `4d6b16ddba33c900fba74bac67f5052ff4f64b7ff854a12eebba1cefe0662f18` である。

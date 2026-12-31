@@ -68,7 +68,9 @@ struct SpeedLink {
 };
 struct RefinementEdge {
     ModeGroupEvidence parent, child;
-    std::optional<SpeedLink> coarse, fine;
+    // Absent for a missing speed group, a zero or equally close aliases.
+    std::optional<numeric::PhaseLoop> phase{};
+    std::optional<SpeedLink> coarse{}, fine{};
 };
 struct AcceptedPair {
     const TrackedSpectrum& coarse;

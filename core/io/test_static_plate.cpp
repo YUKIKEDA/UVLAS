@@ -2920,6 +2920,15 @@ TEST_CASE("Restored sessions compare only the same accepted trial in both window
                 REQUIRE(edge);
                 REQUIRE(edge->coarse);
                 REQUIRE(edge->fine);
+                // The manufactured roots are antipodes. Changing either
+                // conjugate makes that speed lift ambiguous.
+                const auto& from_pair = first->pairs[i];
+                const auto& to_pair = steps->pairs[j];
+                const bool same =
+                    from_pair.coarse == to_pair.coarse && from_pair.fine == to_pair.fine;
+                REQUIRE(edge->phase.has_value() == same);
+                if (same)
+                    REQUIRE(edge->phase->mismatch == 0);
                 for (const auto* group : {&edge->parent, &edge->child, &edge->coarse->displacement,
                                           &edge->fine->displacement}) {
                     REQUIRE(group->reference_count == 2);

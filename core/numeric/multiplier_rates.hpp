@@ -38,6 +38,19 @@ struct StepPhase {
 [[nodiscard]] Result<StepPhase> compare_half_step(Multiplier coarse, Multiplier fine,
                                                   const boost::multiprecision::cpp_rational& step,
                                                   const std::stop_token& = {}) noexcept;
+// Nearest lifts on the two speed edges and the two step refinements.
+// A zero mismatch is necessary for these lifts to agree, never sufficient
+// to select an absolute frequency or identify a physical mode.
+struct PhaseLoop {
+    int coarse_speed, fine_speed;
+    int parent_refinement, child_refinement;
+    int mismatch;
+};
+struct StepMultipliers {
+    Multiplier coarse, fine;
+};
+[[nodiscard]] Result<PhaseLoop> compare_phase_loop(StepMultipliers parent, StepMultipliers child,
+                                                   const std::stop_token& = {}) noexcept;
 // Only the restored physical multiplier may be used with the Case step.
 struct CheckedRates {
     PairCheck pair;

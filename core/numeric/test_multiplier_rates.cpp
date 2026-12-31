@@ -222,4 +222,91 @@ TEST_CASE("Half-step growth is resolved independently of the phase cut", "[J1-D0
     REQUIRE_FALSE(stopped);
     REQUIRE(stopped.error().code == Code::Cancelled);
 }
+TEST_CASE("Nearest phase lifts commute only for compatible speed and step choices",
+          "[J1-D07][N4-08]") {
+    // Eighth turns: exact integer angles independent of the Cartesian algorithm.
+    const std::array<Multiplier, 8> z{{{{-1, 0}, {-1, 0}},
+                                       {{}, {-1, 0}},
+                                       {{1, 0}, {-1, 0}},
+                                       {{1, 0}, {}},
+                                       {{1, 0}, {1, 0}},
+                                       {{}, {1, 0}},
+                                       {{-1, 0}, {1, 0}},
+                                       {{-1, 0}, {}}}};
+    const auto nearest = [](int delta) -> std::optional<int> {
+        for (int k = -1; k <= 1; ++k)
+            if (std::abs(delta - 8 * k) < 4)
+                return k;
+        return std::nullopt;
+    };
+    std::array<bool, 5> seen{};
+    for (int a = -3; a <= 4; ++a)
+        for (int b = -3; b <= 4; ++b)
+            for (int c = -3; c <= 4; ++c)
+                for (int d = -3; d <= 4; ++d) {
+                    CAPTURE(a, b, c, d);
+                    auto at = [&](int t) { return z.at(static_cast<std::size_t>(t + 3)); };
+                    const auto loop = compare_phase_loop({at(a), at(b)}, {at(c), at(d)});
+                    auto kc = nearest(a - c), kf = nearest(b - d), p = nearest(2 * b - a),
+                         q = nearest(2 * d - c);
+                    if (!kc || !kf || !p || !q) {
+                        REQUIRE_FALSE(loop);
+                        REQUIRE(loop.error().code == Code::EigenCoverageUnresolved);
+                        continue;
+                    }
+                    REQUIRE(loop);
+                    REQUIRE(loop->coarse_speed == *kc);
+                    REQUIRE(loop->fine_speed == *kf);
+                    REQUIRE(loop->parent_refinement == *p);
+                    REQUIRE(loop->child_refinement == *q);
+                    const int direct = c + 8 * (*p + *kc);
+                    const int refined = c + 8 * (*q + 2 * *kf);
+                    REQUIRE(8 * loop->mismatch == refined - direct);
+                    seen.at(static_cast<std::size_t>(loop->mismatch + 2)) = true;
+                }
+    // Eighth turns cannot reach either extreme without an antipodal tie.
+    // The angle of 1+2i lies strictly between pi/4 and pi/2.
+    for (int sign : {-1, 1}) {
+        const double t = sign;
+        const Multiplier a{{-1, 0}, {-t, 0}}, b{{1, 0}, {}}, c{{1, 0}, {2 * t, 0}},
+            d{{-1, 0}, {t, 0}};
+        const auto loop = compare_phase_loop({a, b}, {c, d});
+        REQUIRE(loop);
+        REQUIRE(loop->coarse_speed == -sign);
+        REQUIRE(loop->fine_speed == 0);
+        REQUIRE(loop->parent_refinement == 0);
+        REQUIRE(loop->child_refinement == sign);
+        REQUIRE(loop->mismatch == 2 * sign);
+        seen.at(static_cast<std::size_t>(loop->mismatch + 2)) = true;
+    }
+    for (bool hit : seen)
+        REQUIRE(hit);
+}
+TEST_CASE("Phase lift across speed retains the low word at an antipode", "[J1-D07][N4-08]") {
+    const Multiplier cut{{-1, 0}, {}}, up{{}, {1, 0}}, down{{}, {-1, 0}};
+    const StepMultipliers parent{cut, up};
+    for (double sign : {-1., 1.}) {
+        const Multiplier child{{0, sign * 0x1p-90}, {-1, 0}};
+        const auto loop = compare_phase_loop(parent, {cut, child});
+        REQUIRE(loop);
+        REQUIRE(loop->fine_speed == (sign > 0 ? 0 : 1));
+        REQUIRE(loop->mismatch == (sign > 0 ? -1 : 1));
+    }
+    for (auto point :
+         {StepMultipliers{cut, down}, StepMultipliers{{}, up}, StepMultipliers{cut, {}}}) {
+        const auto r = compare_phase_loop(parent, point);
+        REQUIRE_FALSE(r);
+        REQUIRE(r.error().code == Code::EigenCoverageUnresolved);
+    }
+    auto invalid = parent;
+    invalid.coarse.imag.lo = std::numeric_limits<double>::infinity();
+    const auto bad = compare_phase_loop(invalid, parent);
+    REQUIRE_FALSE(bad);
+    REQUIRE(bad.error().code == Code::Nonfinite);
+    std::stop_source stop;
+    stop.request_stop();
+    const auto cancelled = compare_phase_loop(parent, parent, stop.get_token());
+    REQUIRE_FALSE(cancelled);
+    REQUIRE(cancelled.error().code == Code::Cancelled);
+}
 } // namespace

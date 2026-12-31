@@ -289,10 +289,24 @@ numeric::Result<RefinementEdge> compare_speed_edge(StepChoice parent, AcceptedPa
         const auto& y = check(child, to);
         const auto& u = parent.comparison.displacement;
         const auto& v = child.comparison.displacement;
-        RefinementEdge result{
-            evidence(u.groups, u.angles, x.group), evidence(v.groups, v.angles, y.group), {}, {}};
+        RefinementEdge result{evidence(u.groups, u.angles, x.group),
+                              evidence(v.groups, v.angles, y.group)};
         const auto a = speed_group(from.coarse, x.coarse, to.coarse, y.coarse, work);
         const auto b = speed_group(from.fine, x.fine, to.fine, y.fine, work);
+        if (a && b) {
+            const auto roots = [](AcceptedPair point, const RelativePhase& r) {
+                return numeric::StepMultipliers{point.coarse.roots.at(r.coarse).pair.eigenvalue,
+                                                point.fine.roots.at(r.fine).pair.eigenvalue};
+            };
+            auto phase = numeric::compare_phase_loop(roots(from, x), roots(to, y), stop);
+            if (phase) {
+                if (!x.phase || !y.phase || x.phase->coarse_turns != phase->parent_refinement ||
+                    y.phase->coarse_turns != phase->child_refinement)
+                    throw Code::StaleGeneration;
+                result.phase = *phase;
+            } else if (phase.error().code != Code::EigenCoverageUnresolved)
+                throw phase.error();
+        }
         // Both load results survive the call. Bound the combined workspace.
         const auto count = unsigned(a.has_value()) + unsigned(b.has_value());
         if (count) {
