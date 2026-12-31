@@ -101,6 +101,20 @@ def verify(model, offset_case, terminal):
         or (model.parent / "history").exists()
     ):
         raise AssertionError(status)
+    if terminal:
+        if "failed_extraction" in status:
+            raise AssertionError("terminal sweep has no failed extraction")
+    else:
+        diagnostic = status["failed_extraction"]
+        if (
+            diagnostic["attempts"] != 1
+            or diagnostic["forward_limit"] != 1
+            or diagnostic["forward_calls"] != 1
+            or diagnostic["backend_actions"] != 2
+            or diagnostic["backend_iterations"] is not None
+            or diagnostic["converged"] is not None
+        ):
+            raise AssertionError(diagnostic)
     if status["unresolved_ranges"] != [
         {
             "branch": 1,

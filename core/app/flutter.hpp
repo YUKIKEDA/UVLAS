@@ -3,12 +3,18 @@
 #include "io/case_history.hpp"
 #include "io/flutter_queue.hpp"
 #include "io/flutter_track.hpp"
+#include "numeric/arnoldi.hpp"
 
 namespace uvlas::app {
 // Diagnostic state only. A visit becomes accepted after queue submission.
 struct FlutterStatus {
     std::optional<io::SourceDigest> requirements;
     std::optional<io::FlutterTrial> accepted, pending;
+    struct ExtractionFailure {
+        numeric::ArnoldiDiagnostics diagnostics;
+        std::uint64_t forward_limit, iteration_limit;
+    };
+    std::optional<ExtractionFailure> extraction_failure;
     struct Rejection {
         std::size_t candidate;
         numeric::ResidualCheck bound;

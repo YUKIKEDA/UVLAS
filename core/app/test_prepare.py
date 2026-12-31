@@ -298,7 +298,18 @@ class Prepare(unittest.TestCase):
                     self.assertEqual(pending["attempt"], 1)
                     self.assertEqual(pending["parent"], 0)
                     self.assertEqual(pending["branch"], 1)
+                    diagnostic = record["failed_extraction"]
+                    self.assertEqual(diagnostic["nev"], 1)
+                    self.assertEqual(diagnostic["ncv"], 3)
+                    self.assertEqual(diagnostic["attempts"], 1)
+                    self.assertEqual(diagnostic["forward_limit"], 1)
+                    self.assertEqual(diagnostic["forward_calls"], 1)
+                    self.assertEqual(diagnostic["iteration_limit"], 100)
+                    self.assertEqual(diagnostic["backend_actions"], 2)
+                    self.assertIsNone(diagnostic["backend_iterations"])
+                    self.assertIsNone(diagnostic["converged"])
                 else:
+                    self.assertNotIn("failed_extraction", record)
                     self.assertIsNone(record["pending_trial"])
                 self.assertNotIn("residual", record)
                 folder.rename(self.root / f"{entry}-{label}")

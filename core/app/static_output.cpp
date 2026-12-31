@@ -292,6 +292,26 @@ void flutter_json(std::ostream& out, const FlutterStatus& status) {
         out << ']';
     }
     spectra_json(out, status);
+    if (status.extraction_failure) {
+        const auto& failure = *status.extraction_failure;
+        const auto& d = failure.diagnostics;
+        const auto counter = [&](const auto& value) {
+            if (value)
+                out << *value;
+            else
+                out << "null";
+        };
+        out << R"(,"failed_extraction":{"nev":)" << d.requested << R"(,"ncv":)" << d.subspace
+            << R"(,"attempts":)" << d.attempts << R"(,"forward_limit":)" << failure.forward_limit
+            << R"(,"forward_calls":)" << d.actions << R"(,"iteration_limit":)"
+            << failure.iteration_limit << R"(,"backend_iterations":)";
+        counter(d.backend_iterations);
+        out << R"(,"backend_actions":)";
+        counter(d.backend_actions);
+        out << R"(,"converged":)";
+        counter(d.converged);
+        out << '}';
+    }
     if (status.residual) {
         const auto& r = status.residual->bound;
         out << std::setprecision(std::numeric_limits<double>::max_digits10)

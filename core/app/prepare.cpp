@@ -1037,8 +1037,14 @@ track_flutter(const io::CheckedCase& checked, const std::filesystem::path& si,
             if (!point)
                 return std::unexpected(point.error());
             auto batch = (*point)->extract(token);
-            if (!batch)
+            if (!batch) {
+                if (report) {
+                    const auto& policy = (*point)->policy();
+                    report->extraction_failure = FlutterStatus::ExtractionFailure{
+                        batch.error().diagnostics, policy.forward, policy.limits.iterations};
+                }
                 return std::unexpected(batch.error().cause);
+            }
             const auto& limits = (*point)->policy().limits;
             if (batch->diagnostics.bytes > limits.bytes)
                 return std::unexpected(

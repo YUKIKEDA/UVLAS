@@ -19,10 +19,28 @@ GCC 14、Release。試験名は [C++の試験](../../../core/io/test_static_plat
 |---|---|
 | `Native flutter respects*` | 中断前後の処理と、上限1回を消費した後の再試行を19項目で検査。88.138秒 |
 | `Native physical recheck*` | 世代の不一致は作用前に拒否。全908成分のうち添字889だけを1とした検査用ベクトルでは1作用後に `j1.history.error` で停止。11項目、95.525秒 |
-| `prepare_cli` と `prepare_parity` | 6 m/sで `solve-flutter-limited` を実行し、両入口で `arnoldi.actions` を確認。点数上限は全体と枝ごとに検査。いずれも結果を出力しない |
+| `prepare_cli` と `prepare_parity` | 6 m/sで `solve-flutter-limited` を実行し、両入口で `arnoldi.actions` を確認。点数上限は全体と枝ごとに検査。受理した固有対はない |
 | `arnoldi` | 合算した配列の推定量と等しい上限で受理し、1バイト不足なら作用前に拒否。5ケース194項目 |
 
 候補とモードの対応、臨界区間の探索、再開、全成分の誤差上限は未認定である。
+
+## 抽出が止まったときの作用回数
+
+[探索処理](../../../core/app/prepare.cpp)は固有値の抽出に失敗したとき、
+処理中の試行について `status.json` に `failed_extraction` を記録する。
+`nev` は要求した候補数、`ncv` は探索空間の次元、`attempts` は抽出を開始した回数である。
+`forward_limit` は物理検査と共通の順方向作用の上限、`forward_calls` は今回の抽出で
+実際に作用を呼んだ回数である。抽出後の物理検査はこの回数に含めない。
+
+`iteration_limit` は設定した反復上限である。Spectraが報告した反復数と作用回数を
+`backend_iterations`、`backend_actions` に分け、収束数を `converged` に記録する。
+値を取得できなかった項目は `null` とする。収束数だけでは物理検査に合格した数は分からない。
+
+Linuxの `solve-flutter-limited` は6 m/sで1候補を要求した。探索空間の次元は3、
+反復上限は100、順方向作用の上限は1だった。1回目の抽出の初期化中にSpectraが2回の作用を報告した。
+2回目は上限検査で止まり、実際の呼出しは1回だった。反復数と収束数はともに `null` だった。
+点数の上限で試行を始められない場合と、[上端まで保存した探索の再開](flutter-directory.md)では
+`failed_extraction` を出力しない。
 
 ## 専用Caseでの抽出
 
