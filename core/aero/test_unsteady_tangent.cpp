@@ -688,6 +688,107 @@ TEST_CASE("Explicit fixed-window columns share only a matching primal reservatio
     REQUIRE(resumed->value.usage.steps == implicit->value.usage.steps);
     REQUIRE(Samples(*resumed).data == Samples(*implicit).data);
 }
+// Independently integrate the doublet density in a frame rotated by t
+// about -y. The normal component of its field is invariant under rotation.
+// The free-stream term contributes -(2-.5) and the station rate contributes
+// -.25 to the derivative. Only the field needs numerical differentiation.
+template <unsigned N>
+double normal_reference(double h) {
+    const auto field = [](double t) {
+        const auto chord = 1 + .5 * t, tail = 2 - .25 * t;
+        const Vec p(.625 * chord, .375, 0);
+        auto strip = [&](double x, double y, double front, double rear) {
+            const Vec a(x, 0, 0), b(x, 1, 0), c(y, 1, 0), d(y, 0, 0);
+            return (integral<N>(p, a, c, b, front, rear, front) +
+                    integral<N>(p, a, d, c, front, rear, rear))
+                .z();
+        };
+        const auto g = .5 - .125 * t;
+        return strip(0, chord, g, g) + strip(chord, tail, g, .25 + .375 * t);
+    };
+    return -1.75 + (8 * (field(h) - field(-h)) - (field(2 * h) - field(-2 * h))) / (12 * h);
+}
+TEST_CASE("Stored normal rows keep bound and released strengths without another solve",
+          "[aero][UW-D03][UW-D06][J1-D05]") {
+    const Problem p(0., 2, Transport::Free, true);
+    const auto& w = p.parent;
+    const Station s{face, xyz(.625, .375, 0), xyz(1, 0, 0), xyz(0, 1, 0), xyz(.5, 0, 0)};
+    Station ds{face, xyz(.3125, 0, .625), xyz(.5, 0, 1), {}, xyz(0, 0, .25)};
+    auto bound = p.old_points;
+    for (auto& x : bound)
+        x.direction = x.point.value < 2 ? Position{} : xyz(.5, 0, 1);
+    std::vector<MaterialPosition> material;
+    for (const auto& r : w->rows())
+        material.push_back({r.id, xyz(-.25, 0, 2)});
+    std::ranges::reverse(material);
+    auto released = p.old_bands;
+    released.at(0).mu = {.375, 0};
+    auto gamma = p.gamma;
+    const NormalDirection d{bound, material, released, gamma, {&ds, 1}};
+    const auto run = [&](UnsteadyLimits l = cap, std::stop_token token = {}) {
+        return normal_tangent(w, w->wind(), {&s, 1}, d, l, token);
+    };
+    const auto check = run();
+    if (!check)
+        FAIL(check.error().operation.data() << " " << static_cast<int>(check.error().code));
+    REQUIRE(check->rows.size() == 1);
+    const auto& row = check->rows[0];
+    REQUIRE(row.face == face);
+    REQUIRE(row.circulation.hi == -.125);
+    REQUIRE(center(row.normal[0]) == -1);
+    const auto reference = normal_reference<48>(0x1p-11);
+    REQUIRE(std::abs(reference - normal_reference<32>(0x1p-10)) < 1e-11);
+    REQUIRE(std::abs(reference) > 1.);
+    REQUIRE(std::abs(center(row.residual) - reference) < 1e-10);
+    REQUIRE(row.residual.radius > 0);
+    REQUIRE(check->usage.steps > 0);
+    REQUIRE(check->usage.steps <= check->usage.reservation.steps);
+    const auto expected = plan_p1(2, 2, 1);
+    REQUIRE(expected);
+    REQUIRE(check->usage.reservation == *expected);
+    auto reject = [](const auto& r, Code c) {
+        REQUIRE_FALSE(r);
+        REQUIRE(r.error().code == c);
+    };
+    auto limited = cap;
+    limited.growth.scatter.local.budget = P1Limits{*expected, Admission::Estimate};
+    --limited.growth.scatter.local.budget->capacity.steps;
+    reject(run(limited), Code::ResourceExceeded);
+    limited = cap;
+    limited.output_width = 0;
+    reject(run(limited), Code::PrecisionUnresolved);
+    limited = cap;
+    limited.growth.material_points = 1;
+    reject(run(limited), Code::ResourceExceeded);
+    std::stop_source stop;
+    stop.request_stop();
+    reject(run(cap, stop.get_token()), Code::Cancelled);
+    reject(normal_tangent(w, {}, {&s, 1}, d, cap), Code::StaleGeneration);
+    ++material.front().id.epoch.value;
+    reject(run(), Code::InvalidInput);
+    --material.front().id.epoch.value;
+    ++released.front().epoch.value;
+    reject(run(), Code::InvalidInput);
+    --released.front().epoch.value;
+    ds.face = {7};
+    reject(run(), Code::InvalidInput);
+    ds.face = face;
+    // With zero geometry motion isolate a low-word dGamma: its influence
+    // includes the attached trace but no released strength.
+    for (auto& x : bound)
+        x.direction = {};
+    for (auto& x : material)
+        x.position = {};
+    released.front().mu = {};
+    ds = {face, {}, {}, {}, {}};
+    gamma.front().delta = {0, 0x1p-65};
+    const auto small = run();
+    REQUIRE(small);
+    const auto loc = to_vec(s.location);
+    const auto unit = (panel<48>(loc, 0, 1, 1) + panel<48>(loc, 1, 1, 0)).z();
+    REQUIRE(std::abs(unit) > 1e-4);
+    REQUIRE(std::abs(center(small->rows[0].residual) * 0x1p65 - unit) < 1e-10);
+}
 TEST_CASE("A reversed trailing column induces the other wing through the same P1 trace",
           "[aero][UW-D03][UW-D06][J1-D04]") {
     Wing w;
@@ -750,6 +851,19 @@ TEST_CASE("A reversed trailing column induces the other wing through the same P1
     const auto result = linearize_unsteady(input, d, settings, 10.);
     REQUIRE(result);
     REQUIRE(result->bands.size() == 4);
+    std::vector<Motion> motion;
+    for (const auto& node : dx)
+        motion.push_back({node.point, {}});
+    std::vector<BandVariation> released;
+    for (const auto& band : result->value.candidate->bands())
+        if (band.epoch != result->value.candidate->material_epoch())
+            released.push_back({band.trailing, band.epoch, {}});
+    std::ranges::reverse(stations);
+    const auto stored = normal_tangent(result->value.candidate, u, stations,
+                                       {motion, dp, released, dg, ds}, settings);
+    REQUIRE(stored);
+    REQUIRE(stored->rows.size() == 2);
+    std::ranges::reverse(stations);
     REQUIRE(result->bands.at(2).mu.hi == -1.);
     REQUIRE(result->rows.size() == 2);
     for (Ord i : {0u, 1u}) {
@@ -758,6 +872,8 @@ TEST_CASE("A reversed trailing column induces the other wing through the same P1
         const Vec refined = panel<48>(p, 0, 1, 1) + panel<48>(p, 1, 1, 0);
         REQUIRE((refined - influence).norm() < 1e-12);
         REQUIRE(std::abs(influence.z()) > 1e-4);
+        REQUIRE(stored->rows[1 - i].face == stations[i].face);
+        REQUIRE(std::abs(center(stored->rows[1 - i].residual) - influence.z()) < 1e-10);
         REQUIRE(std::abs(center(result->rows[i].equation.residual) - influence.z()) < 1e-10);
     }
 }
