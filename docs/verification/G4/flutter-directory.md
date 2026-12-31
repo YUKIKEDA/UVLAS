@@ -166,3 +166,23 @@ python3 sweep_replay.py "$cli" "$python" --independent --through 1
 同じビルドのPythonでこの第1世代から再開した。7 m/s以降の比較には第2世代以降の保存結果が必要になる。
 CLIのSHA-256は `986e33e0ca3d0152f3fa27408bb8906a61b9966fcc99454e06e07bb24b84f288`、
 第1世代のマニフェストは `4d6b16ddba33c900fba74bac67f5052ff4f64b7ff854a12eebba1cefe0662f18` である。
+
+### 7 m/sの受理と第2世代の照合
+
+修正前の `f96d0659` でも通常刻みのPythonは7 m/sの `eigen.subspace_angle` で停止した。
+[6 m/sの粗密比較](refinement/README.md)には停止前の第1世代を使った。
+
+修正後の `512bd295` でCLIの連続実行と、6 m/sの保存結果から別プロセスで再開したPythonを比べた。
+どちらも7 m/sを受理して第2世代を保存した。消費時間はそれぞれ2,097.243186291秒と2,089.269323029秒、
+通算反復数はどちらも9だった。平衡点と固有対が各2件、探索キューと枝の記録が各1件で、
+計6ファイルと実行環境、7指紋が一致した。7 m/sの固有対のチャンクのSHA-256は
+`eee7a8dce5acca2147017aa49d27d25185d1a60beff1ab8d79dbba3181b502e3` だった。
+第1世代で保存した平衡と固有対は変わらなかった。
+
+~~~sh
+python3 sweep_replay.py "$cli" "$python" --through 2
+~~~
+
+第2世代を使ってCLIから再開する場合は、別の出力先に同じCaseとSI条件を置く。
+第3世代が保存された後で `python3 sweep_replay.py "$cli" "$after_two" --resume-after 2` を使う。
+再開先で親世代を再出力していないことも検査する。

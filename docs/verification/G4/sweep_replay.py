@@ -1,4 +1,4 @@
-"""Check the retained 6/7/8 m/s sweep and its restart after the first point."""
+"""Check the retained 6/7/8 m/s sweep and its restart after either interior checkpoint."""
 
 import argparse
 import hashlib
@@ -82,15 +82,20 @@ def read(root, n, limits, previous=None):
     return data, budget, identity
 
 
-def compare(a, b, through, independent=False):
+def compare(a, b, through, independent=False, *, resume_after=1):
+    require(1 <= resume_after <= through <= 3 and resume_after <= 2, "checkpoint range")
+    require(not independent or resume_after == 1, "independent comparison has no restart")
     config = inputs(a)
     require(config == inputs(b), "different Case or SI")
     limits = config[2:]
     left = right = None
     if not independent:
-        left = right = read(a, 1, limits)
-        print("saved", 1, left[1])
-    for n in range(1 if independent else 2, through + 1):
+        for n in range(1, resume_after + 1):
+            left = right = read(a, n, limits, left)
+            print("saved", n, left[1])
+        for n in range(1, resume_after + 1):
+            require(not (b / "history" / f"checkpoint-{n}").exists(), "republished parent")
+    for n in range(1 if independent else resume_after + 1, through + 1):
         left = read(a, n, limits, left)
         right = read(b, n, limits, right)
         skip = {"execution_environment_v1"} if independent else set()
@@ -121,5 +126,8 @@ if __name__ == "__main__":
         action="store_true",
         help="compare two continuous runs across builds, excluding environment identity",
     )
+    parser.add_argument("--resume-after", type=int, choices=(1, 2), default=1)
     args = parser.parse_args()
-    compare(args.continuous, args.other, args.through, args.independent)
+    compare(
+        args.continuous, args.other, args.through, args.independent, resume_after=args.resume_after
+    )

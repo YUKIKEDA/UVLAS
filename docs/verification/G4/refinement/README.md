@@ -1,0 +1,65 @@
+# 6 m/sで後流の保持時間を固定して時間刻みを半分にする
+
+J1-D07、N4-08。Linux、GCC 14、Release。迎角+1度、自由移流、保持時間0.5秒。
+[同じ入力条件](inputs.py)で刻みと後流の段数を変えた。両方とも `f96d0659` で第1世代を保存した。
+各1回、並行して実行したときの保存時点までの消費時間である。
+
+| 実行 | 刻み（秒） | 段数 | 全履歴の次数 | 消費時間（秒） | 通算反復 | 成長率（毎秒） | 主値の周波数の絶対値（Hz） |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Python | 0.25 | 2 | 908 | 1,792.863 | 5 | −0.09034709 | 0.35837159 |
+| CLI | 0.125 | 4 | 948 | 2,808.076 | 5 | −0.03288288 | 0.38308647 |
+
+各点に共役な2候補がある。各候補の主値の符号をそろえた2組では、力のMACは約0.99999985、モーメントは約0.99999986だった。
+符号が逆の2組ではそれぞれ約0.949532、0.950553だった。変位のMACは前者が約0.999999999979、後者が約0.999990076。
+最大主角は約0.00015261 radで、Caseの上限1 rad以内だった。変位MACの下限は0で、4組全てが同じ群に残る。
+細かい側から粗い側を引いた成長率差は約+0.05746420毎秒で、周波数の絶対値の差は約0.02471488 Hzである。
+この差を総誤差の上限としては使わない。モードの同一性、絶対周波数、安定性は未認定である。
+
+## 何を照合したか
+
+[取り出し](export.cpp)には保存時と同じライブラリを使う。別ビルドでの再開は行わない。
+復元した変位、整合質量の作用、乗数、端点の荷重微分を[照合](compare.cpp)に渡した。
+最初の診断では整数上限16,384ビットで `eigen.consistent_mac` が停止した。
+二乗内積には最大31,605ビットを使う。行列の上下限で角度を判定する `512bd295` の比較処理に、
+製品側と同じ32,768ビットを指定すると計算できた。これは抽出と比較を分けた診断である。
+
+[独立計算](check_refinement.py)は同じ変位と質量作用を使い、荷重相関と複素伝達の48端点を有理数で照合した。
+周波数、角周波数差、成長率差は十進200桁の計算値が全16区間に入った。
+主角は実部と虚部の2列から求め、1 rad以内であることを有理数の正定値検査でも調べた。
+[変異試験](test_refinement.py)は荷重の端点、周回数、角度、原点など72通りの変更を検出した。
+
+## 再現手順
+
+`inputs.py` には `static_plate_fixtures` の出力先と新しい作業先を渡す。
+`coarse` でPythonの `uvlas.run`、`fine` でCLIの `uvlas run case.json --si-requirements source.si` を実行する。
+いずれもCaseは `case.json`、SI条件は `source.si`。第1世代の確定後、[保存内容の検査](../sweep_replay.py)で両方のマニフェストを検査する。
+各版でCMakeが生成した `uvlas_operators` のC++23コンパイル条件とリンク先を使い、
+`export.cpp` を保存した版、`compare.cpp` を比較する版の静的ライブラリにリンクする。
+生成した実行ファイルを作業先に置き、そこで次の手順を実行する。`scripts` はこの文書のあるディレクトリの絶対パスとする。
+Pythonは3.11以上を使う。粗密でCaseとSI条件が異なるため、マニフェストは各入力で個別に検査する。
+
+~~~sh
+python3 -I -B - "$scripts" <<'CHECK'
+from pathlib import Path
+import runpy
+import sys
+
+api = runpy.run_path(str(Path(sys.argv[1]).parent / "sweep_replay.py"))
+for side in (Path("coarse"), Path("fine")):
+    api["read"](side, 1, api["inputs"](side)[2:])
+CHECK
+./export coarse checkpoint-1 >coarse-1.json
+./export fine checkpoint-1 >fine-1.json
+./compare coarse-1.json fine-1.json >bounded-pairs-1.json
+python3 -I -B "$scripts/check_refinement.py" coarse-1.json fine-1.json bounded-pairs-1.json
+python3 -B "$scripts/test_refinement.py" .
+~~~
+
+| 今回のファイル | SHA-256 |
+|---|---|
+| 4段の第1世代マニフェスト | `44f7ada4585a7f9ef051cc80f83e946d1626d5f86607ddfeee1a511606474655` |
+| coarse-1.json | `01c094c32077f9e6c51abc618b4cb617d0594db3142810db027309bea8326aa8` |
+| fine-1.json | `66d68c19e0e906335109d167a9a4f6c457de3b87fd93959cc8b3e8cc92ad55cb` |
+| bounded-pairs-1.json | `35e8e0865ac57115223cf1d6a1b024edac2cdcd637adc37cd243b23b69ea0b1e` |
+
+マニフェストは時間予算、取り出したJSONは実行環境を含むため、別の実行に同じハッシュを要求しない。
