@@ -62,14 +62,23 @@ def arg(z, pi):
     return atan(y / x) + (0 if x > 0 else (pi if y >= 0 else -pi))
 
 
-def rates(zc, zf, step, pi, *, duration=False):
+def rates(zc, zf, step, pi, *, duration=False, allow_antipodal=False):
     ratio = 1 if duration else 2
     c, f = arg(zc, pi), arg(zf, pi)
     turns = min((-1, 0, 1), key=lambda t: abs(ratio * f - c - 2 * t * pi))
     delta = ratio * f - c - 2 * turns * pi
-    require(abs(delta) < pi - D("1e-170"), "ambiguous refinement phase")
     coarse = dec(energy(zc)).ln() / (2 * step)
     fine = ratio * dec(energy(zf)).ln() / (2 * step)
+    if allow_antipodal and duration:
+        x, y = zc
+        p, q = zf
+        if x * q == y * p and x * p + y * q < 0:
+            return (
+                None,
+                {"growth_difference": fine - coarse},
+                {"coarse_growth": coarse, "fine_growth": fine},
+            )
+    require(abs(delta) < pi - D("1e-170"), "ambiguous refinement phase")
     hz = abs(c + 2 * turns * pi) / (2 * pi * step)
     fine_hz = ratio * abs(f) / (2 * pi * step)
     return (
@@ -211,8 +220,7 @@ def channel(left, right, offset, overlap):
     return {"mac": mac, "real": rx, "imag": ix}, bound
 
 
-def checked_fields(roots, origin):
-    require(len(roots) == 2, "expected conjugate pair")
+def validate_fields(roots, origin):
     for root in roots:
         stamp = root["stamp"]
         require(root["origins"] == [origin, origin], "moment origin")
@@ -231,6 +239,11 @@ def checked_fields(roots, origin):
             "field shape",
         )
         require(len({len(f) for f in fields}) == 1 and fields[0], "field size")
+
+
+def checked_fields(roots, origin):
+    require(len(roots) == 2, "expected conjugate pair")
+    validate_fields(roots, origin)
     a, b = map(z, roots)
     require(a[1] != 0 and b == (a[0], -a[1]), "conjugate multipliers")
     x, y = map(amplitudes, roots)
@@ -272,12 +285,21 @@ def compare_fields(left, right, step, *, refinement, duration=False):
     c, f = left["roots"], right["roots"]
     origin = c[0]["origins"][0]
     af, bf = checked_fields(c, origin), checked_fields(f, origin)
+    summary, pairs = pair_values(
+        c, f, af, bf, step, speed=left["speed"], refinement=refinement, duration=duration
+    )
+    with localcontext() as ctx:
+        ctx.prec = 200
+        summary["angle_rad"] = float(principal_angle(af[0], bf[0]))
+    return summary, pairs
+
+
+def pair_values(c, f, af, bf, step, *, speed, refinement, duration, allow_antipodal=False):
     pairs = {}
-    summary = {"speed": left["speed"], "pairs": []}
+    summary = {"speed": speed, "pairs": []}
     with localcontext() as ctx:
         ctx.prec = 200
         pi = 16 * atan(D(1) / 5) - 4 * atan(D(1) / 239)
-        summary["angle_rad"] = float(principal_angle(af[0], bf[0]))
         for i, u in enumerate(c):
             for j, v in enumerate(f):
                 x, y, h = prod(af[i], bf[j])
@@ -292,7 +314,9 @@ def compare_fields(left, right, step, *, refinement, duration=False):
                 b = ar * bi - ai * br
                 overlap = a * x - b * y, a * y + b * x
                 if refinement:
-                    turns, intervals, extra = rates(z(u), z(v), step, pi, duration=duration)
+                    turns, intervals, extra = rates(
+                        z(u), z(v), step, pi, duration=duration, allow_antipodal=allow_antipodal
+                    )
                 else:
                     turns, intervals, extra = None, {}, {}
                 record = {
@@ -331,13 +355,22 @@ def verify(expected, result, *, refinement=True):
         g[first] == g[second] == [0, 1] and g["angle"] == "within",
         "displacement group",
     )
+    verify_rows(pairs, g["pairs"], refinement=refinement)
+    return summary
+
+
+def verify_rows(pairs, rows, *, refinement=True):
     seen = set()
-    for row in g["pairs"]:
+    for row in rows:
         index = tuple(row["indices"])
         require(index in pairs and index not in seen, "pair index")
         seen.add(index)
         turns, intervals, channels = pairs[index]
-        if refinement:
+        if refinement and turns is None:
+            require(
+                {"turns", "coarse_hz", "fine_hz", "delta_rad_s"}.isdisjoint(row), "ambiguous phase"
+            )
+        elif refinement:
             require(row["turns"] == turns, "turns")
         for name, value in intervals.items():
             low, high = map(Q, row[name])
@@ -346,7 +379,6 @@ def verify(expected, result, *, refinement=True):
             for key, val in expected_channel.items():
                 require(tuple(map(Q, row[name][key])) == val, (index, name, key))
     require(seen == set(pairs), "missing pair")
-    return summary
 
 
 def main():

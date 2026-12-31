@@ -3459,8 +3459,8 @@ TEST_CASE("Prepare a completed continuation with no physical coverage proof",
     save_two_point_session(std::filesystem::current_path(),
                            "solve-flutter-archive-terminal-free-zero");
 }
-TEST_CASE("Restored sessions compare only the same accepted trial in both windows",
-          "[CS-02][IO4-06][J1-D07][N4-08]") {
+namespace {
+void compare_sessions(RefinementAxis axis) {
     namespace app = uvlas::app;
     namespace fs = std::filesystem;
     namespace num = uvlas::numeric;
@@ -3484,16 +3484,16 @@ TEST_CASE("Restored sessions compare only the same accepted trial in both window
         REQUIRE(fs::copy_file(fixture / (label + ".si"), dir / "source.si"));
         return dir;
     };
-    const auto axis =
-        GENERATE(RefinementAxis::Step, RefinementAxis::Duration, RefinementAxis::RequestedRoots);
     const bool count = axis == RefinementAxis::RequestedRoots;
+    const bool extraction = extraction_axis(axis);
     const bool step = axis == RefinementAxis::Step;
-    const std::string coarse = count  ? "solve-flutter-archive-base-free-zero"
-                               : step ? "solve-flutter-archive-two-free-zero"
-                                      : "solve-flutter-archive-free-zero",
-                      fine = count  ? "solve-flutter-archive-count-free-zero"
-                             : step ? "solve-flutter-archive-four-free-zero"
-                                    : "solve-flutter-archive-long-free-zero",
+    const std::string coarse = extraction ? "solve-flutter-archive-base-free-zero"
+                               : step     ? "solve-flutter-archive-two-free-zero"
+                                          : "solve-flutter-archive-free-zero",
+                      fine = count        ? "solve-flutter-archive-count-free-zero"
+                             : extraction ? "solve-flutter-archive-space-free-zero"
+                             : step       ? "solve-flutter-archive-four-free-zero"
+                                          : "solve-flutter-archive-long-free-zero",
                       last = step ? "solve-flutter-archive-eight-free-zero"
                                   : "solve-flutter-archive-double-free-zero";
     const auto left = make(coarse), right = make(fine);
@@ -3522,19 +3522,46 @@ TEST_CASE("Restored sessions compare only the same accepted trial in both window
     x->archive.reset();
     y->archive.reset();
     const app::FlutterComparisonInput v{*b, sb, *y};
-    if (count) {
+    if (extraction) {
         REQUIRE_FALSE(app::prepare_flutter_session(*a, sa, &cb, Clock::now()));
         REQUIRE_FALSE(app::prepare_flutter_session(*b, sb, &ca, Clock::now()));
         const num::RootGroup subset{{0, 1}, {2, 3}};
+        const auto other = count ? RefinementAxis::KrylovDimension : RefinementAxis::RequestedRoots;
+        std::optional<StepComparison> parent;
         for (auto attempt : {1U, 2U}) {
-            auto result = app::compare_restored_trials(u, v, attempt, {}, axis, &subset);
+            auto result =
+                app::compare_restored_trials(u, v, attempt, {}, axis, count ? &subset : nullptr);
             if (!result)
                 FAIL(result.error().operation.data()
                      << " " << static_cast<int>(result.error().code));
             REQUIRE(result->pairs.size() == 4);
             for (std::size_t i = 0; i < 4; ++i)
                 REQUIRE(app::compare_restored_loads(*result, *x, *y, i));
-            result->axis = RefinementAxis::KrylovDimension;
+            if (parent) {
+                for (std::size_t i = 0; i < 4; ++i) {
+                    for (std::size_t j = 0; j < 4; ++j) {
+                        const auto edge =
+                            app::compare_restored_edge({*parent, i}, {*result, j}, *x, *y);
+                        REQUIRE(edge);
+                        REQUIRE(edge->coarse);
+                        REQUIRE(edge->fine);
+                        // Pure imaginary multipliers. Opposite signs on any
+                        // side of the loop leave two equally close phase lifts.
+                        const bool unique = i == j && (i == 0 || i == 3);
+                        REQUIRE(edge->phase.has_value() == unique);
+                        if (unique)
+                            REQUIRE(edge->phase->mismatch == 0);
+                    }
+                }
+                REQUIRE_FALSE(app::compare_restored_edge({*result, 0}, {*parent, 0}, *x, *y));
+                parent->axis = other;
+                REQUIRE_FALSE(app::compare_restored_edge({*parent, 0}, {*result, 0}, *x, *y));
+                result->axis = other;
+                REQUIRE_FALSE(app::compare_restored_edge({*parent, 0}, {*result, 0}, *x, *y));
+            } else {
+                parent.emplace(*result);
+            }
+            result->axis = other;
             REQUIRE_FALSE(app::compare_restored_loads(*result, *x, *y, 0));
         }
         return;
@@ -3770,6 +3797,15 @@ TEST_CASE("Restored sessions compare only the same accepted trial in both window
     const auto late = app::compare_restored_trials(u, v, 1);
     REQUIRE_FALSE(late);
     REQUIRE(late.error().code == num::Code::ResourceExceeded);
+}
+} // namespace
+TEST_CASE("Restored sessions compare only the same accepted trial in both windows",
+          "[CS-02][IO4-06][J1-D07][N4-08]") {
+    compare_sessions(GENERATE(RefinementAxis::Step, RefinementAxis::Duration));
+}
+TEST_CASE("Restored sessions track extraction groups across speeds",
+          "[CS-02][IO4-06][J1-D05][J1-D07][N4-08]") {
+    compare_sessions(GENERATE(RefinementAxis::RequestedRoots, RefinementAxis::KrylovDimension));
 }
 TEST_CASE("Flutter restored track replays parent groups and visits only the pending speed",
           "[CS-02][IO4-06][J1-D05][J1-D07][J1-D08][N4-07]") {

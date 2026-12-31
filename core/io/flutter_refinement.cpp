@@ -432,7 +432,8 @@ numeric::Result<RefinementEdge> compare_speed_edge(StepChoice parent, AcceptedPa
         work.reserve<RefinementEdge>(1);
         const auto axis = parent.comparison.axis;
         if (axis != child.comparison.axis ||
-            (axis != RefinementAxis::Step && axis != RefinementAxis::Duration))
+            (axis != RefinementAxis::Step && axis != RefinementAxis::Duration &&
+             !extraction_axis(axis)))
             throw Code::StaleGeneration;
         const bool half = axis == RefinementAxis::Step;
         auto check = [&](StepChoice choice, AcceptedPair p) -> const RelativePhase& {

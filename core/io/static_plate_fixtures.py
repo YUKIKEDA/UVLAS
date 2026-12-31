@@ -413,6 +413,7 @@ def make(output, label):
             "solve-flutter-archive-free-zero",
             "solve-flutter-archive-base-free-zero",
             "solve-flutter-archive-count-free-zero",
+            "solve-flutter-archive-space-free-zero",
             "solve-flutter-visit-group-free-zero",
             "solve-flutter-archive-long-free-zero",
             "solve-flutter-archive-double-free-zero",
@@ -434,8 +435,9 @@ def make(output, label):
         if label in (
             "solve-flutter-archive-base-free-zero",
             "solve-flutter-archive-count-free-zero",
+            "solve-flutter-archive-space-free-zero",
         ):
-            eigen.update(ncv=8, nev=4 if "count" in label else 1)
+            eigen.update(ncv=16 if "space" in label else 8, nev=4 if "count" in label else 1)
         if label == "solve-flutter-archive-offset-free-zero":
             case["flow"]["reference"]["moment_origin"] = [1, -2, 0.5]
             eigen["requirements"]["backward"] = {
@@ -669,6 +671,7 @@ for name in [
     "solve-flutter-archive-free-zero",
     "solve-flutter-archive-base-free-zero",
     "solve-flutter-archive-count-free-zero",
+    "solve-flutter-archive-space-free-zero",
     "solve-flutter-archive-long-free-zero",
     "solve-flutter-archive-double-free-zero",
     "solve-flutter-archive-two-free-zero",
