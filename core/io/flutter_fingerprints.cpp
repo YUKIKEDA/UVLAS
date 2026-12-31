@@ -88,7 +88,7 @@ struct Policy {
     }
 };
 // Comparison-only digests cannot be passed to the restart interface.
-enum class Purpose { Restart, Refinement };
+enum class Purpose { Restart, Refinement, Duration };
 numeric::Result<Fingerprints>
 identify(Purpose purpose, const StaticInput& input, const StaticRunLimits& cfg,
          const j1::TransientControls& controls, const std::optional<BranchCorrection>& arc,
@@ -166,17 +166,27 @@ identify(Purpose purpose, const StaticInput& input, const StaticRunLimits& cfg,
                 f.word(i);
         });
         const bool refine = purpose == Purpose::Refinement;
-        const Text tag = refine ? "flutter-refinement-v1" : "flutter-fixed-algorithm-v2";
+        const bool duration = purpose == Purpose::Duration;
+        const Text tag = duration ? "flutter-duration-v1"
+                         : refine ? "flutter-refinement-v1"
+                                  : "flutter-fixed-algorithm-v2";
         ids[4] = group(work, Group::Algorithm, tag, [&](Fields& f) {
             for (auto name : {"kind", "physics", "intervals", "step", "search", "branches"})
                 if (!refine || Text(name) != "step")
                     policy.write(f, field(analysis, name));
             const auto wake = field(analysis, "wake");
-            for (auto name : {"model", "mapping", "convection", "retention"})
+            for (auto name : {"model", "mapping", "convection"})
                 policy.write(f, field(wake, name));
+            const auto retention = field(wake, "retention");
+            if (duration) {
+                for (auto name : {"kind", "distance", "error_budget"})
+                    policy.write(f, field(retention, name));
+            } else {
+                policy.write(f, retention);
+            }
             for (auto name : {"patch", "quadrature", "linear", "newton", "eigen", "wake_rows"})
                 policy.write(f, field(numerics, name));
-            if (!refine)
+            if (purpose == Purpose::Restart)
                 f.word(cfg.wake_intervals);
             f.word(cfg.flutter_rank ? 1 : 0);
             f.word(arc.has_value());
@@ -257,13 +267,14 @@ numeric::Result<Fingerprints> flutter_fingerprints(const StaticInput& input,
                                                    const std::stop_token& stop) noexcept {
     return identify(Purpose::Restart, input, cfg, controls, arc, limits, cap, stop);
 }
-numeric::Result<void>
-flutter_detail::same_refinement_problem(RefinementPoint a, RefinementPoint b, PgTraceLimits limits,
-                                        RequirementLimits cap,
-                                        const std::stop_token& stop) noexcept {
+numeric::Result<void> flutter_detail::same_refinement_problem(RefinementPoint a, RefinementPoint b,
+                                                              PgTraceLimits limits,
+                                                              RequirementLimits cap,
+                                                              const std::stop_token& stop,
+                                                              RefinementAxis axis) noexcept {
     const auto id = [&](const RefinementPoint& p) {
-        return identify(Purpose::Refinement, p.input, p.cfg, p.controls, std::nullopt, limits, cap,
-                        stop);
+        return identify(axis == RefinementAxis::Duration ? Purpose::Duration : Purpose::Refinement,
+                        p.input, p.cfg, p.controls, std::nullopt, limits, cap, stop);
     };
     const auto left = id(a);
     if (!left)

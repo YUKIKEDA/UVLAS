@@ -897,14 +897,16 @@ const io::TrackedSpectrum& restored_point(const FlutterSession& s, std::uint64_t
 template <class T, class F>
 numeric::Result<T> compare_saved(const FlutterSession& coarse, const FlutterSession& fine,
                                  std::uint64_t attempt, const std::stop_token& stop,
-                                 const F& evaluate) noexcept try {
+                                 io::RefinementAxis axis, const F& evaluate) noexcept try {
     if (stop.stop_requested())
         throw Code::Cancelled;
+    if (axis != io::RefinementAxis::Step && axis != io::RefinementAxis::Duration)
+        throw Code::StaleGeneration;
     const auto& a = restored_point(coarse, attempt, stop);
     const auto& b = restored_point(fine, attempt, stop);
     if (a.trial.branch != b.trial.branch || a.trial.speed != b.trial.speed ||
         a.trial.parent != b.trial.parent || a.trial.from != b.trial.from ||
-        a.trial.step != 2 * b.trial.step)
+        a.trial.step != (axis == io::RefinementAxis::Step ? 2 : 1) * b.trial.step)
         throw Code::StaleGeneration;
     auto cap = trace;
     cap.bytes = std::min({cap.bytes, coarse.storage_bytes, fine.storage_bytes});
@@ -925,9 +927,10 @@ numeric::Result<T> compare_saved(const FlutterSession& coarse, const FlutterSess
 numeric::Result<io::StepComparison> compare_restored_trials(FlutterComparisonInput coarse,
                                                             FlutterComparisonInput fine,
                                                             std::uint64_t attempt,
-                                                            const std::stop_token& stop) noexcept {
+                                                            const std::stop_token& stop,
+                                                            io::RefinementAxis axis) noexcept {
     return compare_saved<io::StepComparison>(
-        coarse.session, fine.session, attempt, stop,
+        coarse.session, fine.session, attempt, stop, axis,
         [&](const auto& a, const auto& b, const auto& cap) {
             struct Prepared {
                 io::StaticInput input;
@@ -958,7 +961,8 @@ numeric::Result<io::StepComparison> compare_restored_trials(FlutterComparisonInp
             const auto left = prepare_side(coarse, a.trial), right = prepare_side(fine, b.trial);
             return io::compare_steps(left.point(a), right.point(b), cap,
                                      {10000, 1ULL << 24, 10000000, sweep_admission.each},
-                                     {{cap.rows, cap.actions}, cap.integer_bits, cap.bytes}, stop);
+                                     {{cap.rows, cap.actions}, cap.integer_bits, cap.bytes}, stop,
+                                     axis);
         });
 }
 numeric::Result<io::LoadComparison> compare_restored_loads(const io::StepComparison& steps,
@@ -967,6 +971,7 @@ numeric::Result<io::LoadComparison> compare_restored_loads(const io::StepCompari
                                                            std::size_t pair,
                                                            const std::stop_token& stop) noexcept {
     return compare_saved<io::LoadComparison>(coarse, fine, steps.coarse_source.trial.attempt, stop,
+                                             steps.axis,
                                              [&](const auto& a, const auto& b, const auto& cap) {
                                                  return steps.loads(a, b, pair, cap, stop);
                                              });
@@ -975,7 +980,7 @@ numeric::Result<io::RefinementEdge>
 compare_restored_edge(io::StepChoice parent, io::StepChoice child, const FlutterSession& coarse,
                       const FlutterSession& fine, const std::stop_token& stop) noexcept {
     return compare_saved<io::RefinementEdge>(
-        coarse, fine, child.comparison.coarse_source.trial.attempt, stop,
+        coarse, fine, child.comparison.coarse_source.trial.attempt, stop, child.comparison.axis,
         [&](const auto& a, const auto& b, const auto& cap) {
             const auto id = parent.comparison.coarse_source.trial.attempt;
             const io::AcceptedPair from{restored_point(coarse, id, stop),

@@ -12,11 +12,15 @@ struct RefinementPoint {
     const StaticRunLimits& cfg;
     const coupled::j1::TransientControls& controls;
 };
+// The second input has either half the step or a longer retained wake.
+// Restart fingerprints always include both the step and the duration.
+enum class RefinementAxis { Step, Duration };
 namespace flutter_detail {
 [[nodiscard]] numeric::Result<void> same_refinement_problem(RefinementPoint, RefinementPoint,
                                                             structure::PgTraceLimits,
                                                             checkpoint_detail::RequirementLimits,
-                                                            const std::stop_token&) noexcept;
+                                                            const std::stop_token&,
+                                                            RefinementAxis) noexcept;
 }
 struct RefinementMatch {
     std::vector<numeric::RootGroup> groups; // reference = coarse, observed = fine
@@ -27,7 +31,7 @@ struct RefinementMatch {
 [[nodiscard]] numeric::Result<RefinementMatch>
 compare_displacements(RefinementPoint coarse, RefinementPoint fine, structure::PgTraceLimits,
                       checkpoint_detail::RequirementLimits, numeric::SubspaceLimits,
-                      const std::stop_token& = {}) noexcept;
+                      const std::stop_token& = {}, RefinementAxis = RefinementAxis::Step) noexcept;
 // All combinations inside each displacement group, including ambiguous
 // pairs. A missing phase means a zero multiplier or an equidistant alias.
 // No uniqueness or physical qualification follows from a relative turn.
@@ -44,6 +48,7 @@ struct StepComparison {
         numeric::EigenStamp stamp;
     };
     Source coarse_source, fine_source;
+    RefinementAxis axis;
     // Reuse the accepted point records only while evaluating this one
     // alternative. No load matrix or borrowed storage survives this call.
     [[nodiscard]] numeric::Result<LoadComparison>
@@ -82,5 +87,5 @@ compare_speed_edge(StepChoice parent, AcceptedPair from, StepChoice child, Accep
 [[nodiscard]] numeric::Result<StepComparison>
 compare_steps(RefinementPoint coarse, RefinementPoint fine, structure::PgTraceLimits,
               checkpoint_detail::RequirementLimits, numeric::SubspaceLimits,
-              const std::stop_token& = {}) noexcept;
+              const std::stop_token& = {}, RefinementAxis = RefinementAxis::Step) noexcept;
 } // namespace uvlas::io

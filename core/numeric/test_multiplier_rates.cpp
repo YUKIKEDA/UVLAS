@@ -16,6 +16,31 @@ void encloses(const RateInterval& r, const Ref& value) {
     REQUIRE(Ref(r.upper) >= value);
     REQUIRE(Ref(r.upper - r.lower) <= ldexp(abs(value), -190));
 }
+TEST_CASE("Wake duration comparison preserves the common sample rate", "[J1-D07][N4-06]") {
+    const Multiplier one{{1, 0}, {}}, y{{}, {2, 0}}, opposite{{-1, 0}, {}};
+    const Q h(1, 4);
+    const auto g = same_step_growth(one, y, h);
+    REQUIRE(g);
+    encloses(*g, 4 * log(Ref(2)));
+    const auto phase = compare_same_step(one, y, h);
+    REQUIRE(phase);
+    encloses(phase->angular_difference, 2 * acos(Ref(-1)));
+    encloses(phase->fine_hz, 1);
+    REQUIRE(phase->coarse_turns == 0);
+    const auto ties = same_step_growth(one, opposite, h);
+    REQUIRE(ties);
+    REQUIRE(ties->lower == 0);
+    REQUIRE(ties->upper == 0);
+    REQUIRE_FALSE(compare_same_step(one, opposite, h));
+    REQUIRE_FALSE(same_step_growth(one, {}, h));
+    const auto small = same_step_growth(one, {{1, 0x1p-90}, {}}, h);
+    REQUIRE(small);
+    encloses(*small, 4 * log(Ref(1) + ldexp(Ref(1), -90)));
+    const auto cut = compare_same_step({{-1, 0}, {0x1p-80, 0}}, {{-1, 0}, {-0x1p-80, 0}}, h);
+    REQUIRE(cut);
+    REQUIRE(cut->coarse_turns == -1);
+    encloses(cut->angular_difference, 8 * atan(ldexp(Ref(1), -80)));
+}
 TEST_CASE("Physical multipliers retain both words across all quadrants", "[J1-D07][N4-06]") {
     const Q step(7, 23);
     const Ref inverse = Ref(23) / 7;
@@ -246,6 +271,20 @@ TEST_CASE("Nearest phase lifts commute only for compatible speed and step choice
                 for (int d = -3; d <= 4; ++d) {
                     CAPTURE(a, b, c, d);
                     auto at = [&](int t) { return z.at(static_cast<std::size_t>(t + 3)); };
+                    const auto duration = compare_duration_loop({at(a), at(b)}, {at(c), at(d)});
+                    auto left = nearest(a - c), right = nearest(b - d), before = nearest(b - a),
+                         after = nearest(d - c);
+                    if (left && right && before && after) {
+                        REQUIRE(duration);
+                        REQUIRE(duration->coarse_speed == *left);
+                        REQUIRE(duration->fine_speed == *right);
+                        REQUIRE(duration->parent_refinement == *before);
+                        REQUIRE(duration->child_refinement == *after);
+                        REQUIRE(duration->mismatch == *after - *before + *right - *left);
+                    } else {
+                        REQUIRE_FALSE(duration);
+                        REQUIRE(duration.error().code == Code::EigenCoverageUnresolved);
+                    }
                     const auto loop = compare_phase_loop({at(a), at(b)}, {at(c), at(d)});
                     auto kc = nearest(a - c), kf = nearest(b - d), p = nearest(2 * b - a),
                          q = nearest(2 * d - c);

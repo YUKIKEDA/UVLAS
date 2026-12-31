@@ -49,7 +49,8 @@ struct FlutterComparisonInput {
 };
 [[nodiscard]] numeric::Result<io::StepComparison>
 compare_restored_trials(FlutterComparisonInput coarse, FlutterComparisonInput fine,
-                        std::uint64_t attempt, const std::stop_token& = {}) noexcept;
+                        std::uint64_t attempt, const std::stop_token& = {},
+                        io::RefinementAxis = io::RefinementAxis::Step) noexcept;
 [[nodiscard]] numeric::Result<io::LoadComparison>
 compare_restored_loads(const io::StepComparison&, const FlutterSession& coarse,
                        const FlutterSession& fine, std::size_t pair,

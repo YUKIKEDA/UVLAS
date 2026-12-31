@@ -78,11 +78,10 @@ struct RefinementAccess {
         return result;
     }
 };
-numeric::Result<RefinementMatch> compare_displacements(RefinementPoint coarse, RefinementPoint fine,
-                                                       structure::PgTraceLimits cap,
-                                                       checkpoint_detail::RequirementLimits rows,
-                                                       numeric::SubspaceLimits limits,
-                                                       const std::stop_token& stop) noexcept {
+numeric::Result<RefinementMatch>
+compare_displacements(RefinementPoint coarse, RefinementPoint fine, structure::PgTraceLimits cap,
+                      checkpoint_detail::RequirementLimits rows, numeric::SubspaceLimits limits,
+                      const std::stop_token& stop, RefinementAxis axis) noexcept {
     return structure::trace_detail::attempt([&] {
         structure::trace_detail::Work work{cap, stop};
         work.charge();
@@ -95,11 +94,20 @@ numeric::Result<RefinementMatch> compare_displacements(RefinementPoint coarse, R
         const auto& b = fine.point.trial;
         work.check(a.step);
         work.check(b.step);
-        if (a.step != 2 * b.step || b.step <= 0 || a.branch != b.branch || a.speed != b.speed)
+        if (b.step <= 0 || a.branch != b.branch || a.speed != b.speed)
             throw Code::StaleGeneration;
         const auto left = RefinementAccess::fields(coarse, work);
         const auto right = RefinementAccess::fields(fine, work);
-        auto same = flutter_detail::same_refinement_problem(coarse, fine, cap, rows, stop);
+        const auto& l = *coarse.input.plate().input().data().window;
+        const auto& r = *fine.input.plate().input().data().window;
+        if (axis == RefinementAxis::Duration) {
+            if (a.step != b.step || l.duration >= r.duration || l.intervals >= r.intervals)
+                throw Code::StaleGeneration;
+        } else if (axis != RefinementAxis::Step || a.step != 2 * b.step ||
+                   l.duration != r.duration) {
+            throw Code::StaleGeneration;
+        }
+        auto same = flutter_detail::same_refinement_problem(coarse, fine, cap, rows, stop, axis);
         if (!same)
             throw same.error();
         const auto threshold = thresholds(coarse, rows.each);
@@ -130,13 +138,12 @@ numeric::Result<RefinementMatch> compare_displacements(RefinementPoint coarse, R
         return result;
     });
 }
-numeric::Result<StepComparison> compare_steps(RefinementPoint coarse, RefinementPoint fine,
-                                              structure::PgTraceLimits cap,
-                                              checkpoint_detail::RequirementLimits rows,
-                                              numeric::SubspaceLimits limits,
-                                              const std::stop_token& stop) noexcept {
+numeric::Result<StepComparison>
+compare_steps(RefinementPoint coarse, RefinementPoint fine, structure::PgTraceLimits cap,
+              checkpoint_detail::RequirementLimits rows, numeric::SubspaceLimits limits,
+              const std::stop_token& stop, RefinementAxis axis) noexcept {
     return structure::trace_detail::attempt([&] {
-        auto match = take(compare_displacements(coarse, fine, cap, rows, limits, stop));
+        auto match = take(compare_displacements(coarse, fine, cap, rows, limits, stop, axis));
         structure::trace_detail::Work work{cap, stop};
         work.reserve<StepComparison::Source>(2);
         auto check = [&](const Rational& value) {
@@ -154,7 +161,11 @@ numeric::Result<StepComparison> compare_steps(RefinementPoint coarse, Refinement
             }
             return StepComparison::Source{p.trial, p.roots.front().pair.stamp};
         };
-        StepComparison out{std::move(match), {}, source(coarse.point), source(fine.point)};
+        StepComparison out{std::move(match), {}, source(coarse.point), source(fine.point), axis};
+        const auto growth_change =
+            axis == RefinementAxis::Step ? numeric::half_step_growth : numeric::same_step_growth;
+        const auto phase_change =
+            axis == RefinementAxis::Step ? numeric::compare_half_step : numeric::compare_same_step;
         std::size_t count = 0;
         for (const auto& g : out.displacement.groups) {
             work.charge();
@@ -172,9 +183,9 @@ numeric::Result<StepComparison> compare_steps(RefinementPoint coarse, Refinement
             for (auto i : g.reference)
                 for (auto j : g.observed) {
                     work.charge();
-                    auto growth = numeric::half_step_growth(
-                        coarse.point.roots.at(i).pair.eigenvalue,
-                        fine.point.roots.at(j).pair.eigenvalue, coarse.point.trial.step, stop);
+                    auto growth = growth_change(coarse.point.roots.at(i).pair.eigenvalue,
+                                                fine.point.roots.at(j).pair.eigenvalue,
+                                                coarse.point.trial.step, stop);
                     if (!growth && growth.error().code != Code::EigenCoverageUnresolved)
                         throw growth.error();
                     std::optional<numeric::RateInterval> delta;
@@ -183,9 +194,9 @@ numeric::Result<StepComparison> compare_steps(RefinementPoint coarse, Refinement
                         check(growth->upper);
                         delta.emplace(std::move(*growth));
                     }
-                    auto phase = numeric::compare_half_step(
-                        coarse.point.roots.at(i).pair.eigenvalue,
-                        fine.point.roots.at(j).pair.eigenvalue, coarse.point.trial.step, stop);
+                    auto phase = phase_change(coarse.point.roots.at(i).pair.eigenvalue,
+                                              fine.point.roots.at(j).pair.eigenvalue,
+                                              coarse.point.trial.step, stop);
                     if (!phase) {
                         if (phase.error().code != Code::EigenCoverageUnresolved)
                             throw phase.error();
@@ -277,11 +288,16 @@ numeric::Result<RefinementEdge> compare_speed_edge(StepChoice parent, AcceptedPa
     return structure::trace_detail::attempt([&] {
         Work work{cap, stop};
         work.reserve<RefinementEdge>(1);
+        const auto axis = parent.comparison.axis;
+        if (axis != child.comparison.axis ||
+            (axis != RefinementAxis::Step && axis != RefinementAxis::Duration))
+            throw Code::StaleGeneration;
+        const bool half = axis == RefinementAxis::Step;
         auto check = [&](StepChoice choice, AcceptedPair p) -> const RelativePhase& {
             const auto& a = p.coarse.trial;
             const auto& b = p.fine.trial;
             if (a.branch != b.branch || a.speed != b.speed || a.attempt != b.attempt ||
-                a.parent != b.parent || a.from != b.from || a.step != 2 * b.step)
+                a.parent != b.parent || a.from != b.from || a.step != (half ? 2 : 1) * b.step)
                 throw Code::StaleGeneration;
             return checked_pair(choice.comparison, p.coarse, p.fine, choice.pair, work);
         };
@@ -298,7 +314,8 @@ numeric::Result<RefinementEdge> compare_speed_edge(StepChoice parent, AcceptedPa
                 return numeric::StepMultipliers{point.coarse.roots.at(r.coarse).pair.eigenvalue,
                                                 point.fine.roots.at(r.fine).pair.eigenvalue};
             };
-            auto phase = numeric::compare_phase_loop(roots(from, x), roots(to, y), stop);
+            const auto loop = half ? numeric::compare_phase_loop : numeric::compare_duration_loop;
+            auto phase = loop(roots(from, x), roots(to, y), stop);
             if (phase) {
                 if (!x.phase || !y.phase || x.phase->coarse_turns != phase->parent_refinement ||
                     y.phase->coarse_turns != phase->child_refinement)

@@ -29,7 +29,8 @@ J speed_links(const io::TrackedSpectrum& parent, const io::TrackedSpectrum& chil
     return groups;
 }
 int main(int argc, char** argv) try {
-    if (argc != 3)
+    const bool duration = argc == 4 && std::string_view(argv[3]) == "--duration";
+    if (argc != 3 && !duration)
         return 2;
     const std::string_view name(argv[2]);
     if (name != "checkpoint-1" && name != "checkpoint-2" && name != "checkpoint-3")
@@ -44,6 +45,10 @@ int main(int argc, char** argv) try {
     J out;
     out["environment"] = J::parse(take(app::build_info()).json);
     out["step"] = search.step.str();
+    if (duration) {
+        out["case_digest"] = search.source.digest;
+        out["si_digest"] = search.requirements.digest;
+    }
     out["mac"] = search.mac_minimum.str();
     out["angle"] = search.angle_coefficient.str();
     out["generation"] = session.loaded->saved.number;

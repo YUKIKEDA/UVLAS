@@ -1,4 +1,4 @@
-# 6 m/sで後流の保持時間を固定して時間刻みを半分にする
+# 後流の時間刻みと保持時間の影響を分けて調べる
 
 J1-D07、N4-08。Linux、GCC 14、Release。迎角+1度、自由移流、保持時間0.5秒。
 [同じ入力条件](inputs.py)で刻みと後流の段数を変えた。両方とも `f96d0659` で第1世代を保存した。
@@ -183,3 +183,41 @@ python3 -B "$scripts/check_speeds.py" fine-2.json
 ~~~sh
 python3 -B "$scripts/../compare_four_rows.py" "$two_four/fine" "$four_eight/coarse" --through 1
 ~~~
+
+7 m/sまで（`--through 2`）でも、通算9反復で6ファイルが一致した。CLIの累計は3,362.957秒、Pythonは3,393.959秒だった。
+
+## 8 m/sまで刻みを半分にした結果
+
+上の7 m/sの手順で第3世代を比較した。2行と4行の記録から製品の復元処理を経て比較した結果と、
+個別に取り出して比較した結果は626,552バイト全てが一致した。SHA-256は
+`8845dd8f1be776633fd26545ab5ea98db021525c2594d5834344525999678b2a`。
+刻み間と風速間の独立検査も通った。[最終出力](check_terminal.py)では4行の3風速、乗数6個、成長率と角周波数の計12区間と未解決域を照合した。
+候補0どうしの変位MACは0.999999999972だった。
+周波数の主値の絶対値は0.35824841 Hzから0.38303196 Hz、成長率は毎秒−0.09555451から−0.03911920に変わった。
+6、7、8 m/sの全点で差が残る。候補の対応、周波数の折り返しと収束は未確定である。
+
+## 刻みを固定して後流の保持時間を変える
+
+[入力の作成](retention.py)では刻みを0.25秒に固定し、保持時間を0.5、0.75、1秒とする。
+[復元した試行の比較](../../../../core/app/prepare.cpp)で `RefinementAxis::Duration` を指定すると、
+同一の風速・枝・試行で、後者の保持時間と行数がともに増えた場合を比較できる。
+既定の刻み半減とは区別し、再開時は従来どおり刻みと保持時間を含む指紋全体を照合する。
+
+同じ刻み $h$ で保持時間が短い側の乗数を $a$、長い側を $b$ とする。
+成長率の差は $\log(|b|^2/|a|^2)/(2h)$ で、対数を取る前に比を有理数で求める。
+位相差は $b\overline a$ の偏角から求める。風速を変える経路と保持時間を変える経路で
+位相の周回数を照合するときも、両側の1周は同じ角周波数に対応する。
+
+~~~sh
+python3 -B "$scripts/retention.py" "$two_four/coarse" "$root"
+for i in 2 3 4; do
+    (cd "$root/$i" && "$cli" run case.json --si-requirements source.si) || test "$?" = 4
+    ./export "$root/$i" checkpoint-1 --duration >"$i.json"
+done
+./compare 2.json 3.json --duration >duration-23.json
+python3 -I -B "$scripts/check_refinement.py" 2.json 3.json duration-23.json --duration
+~~~
+
+`root` は作成前のディレクトリ、`cli` は実行ファイルの絶対パスとする。取り出しには実行時と同じビルドのライブラリを使う。
+`compare` は入力の指紋が異なることを調べる。固定したCaseとSI条件の組と保持時間の順序は
+`check_refinement.py` で検査する。両方を通して判定する。終了値4だけでは探索の停止理由は分からないため、最終出力も確認する。

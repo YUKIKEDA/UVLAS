@@ -2733,6 +2733,34 @@ TEST_CASE("Half-step comparison retains the common physical displacement space",
     const auto coarse = restore("", 6, 908);
     auto fine = restore("refined-", 6, 948);
     const auto a = coarse.view(), b = fine.view();
+    const auto longer = restore("long-", 6, 928);
+    const auto twice = restore("double-", 6, 948);
+    const auto duration = [&](RefinementPoint x, RefinementPoint y) {
+        return compare_steps(x, y, trace, rows, bounds, {}, RefinementAxis::Duration);
+    };
+    for (const auto& extended : {longer.view(), twice.view()}) {
+        const auto retained = duration(a, extended);
+        if (!retained)
+            FAIL(retained.error().operation.data()
+                 << " code " << static_cast<int>(retained.error().code));
+        REQUIRE(retained->pairs.size() == 4);
+        REQUIRE(retained->displacement.angles == std::vector{num::AngleDecision::Within});
+        for (const auto& pair : retained->pairs) {
+            REQUIRE(pair.growth_difference);
+            REQUIRE(pair.growth_difference->lower == 0);
+            REQUIRE(pair.growth_difference->upper == 0);
+        }
+        REQUIRE(retained->loads(a.point, extended.point, 0, trace));
+        REQUIRE_FALSE(compare_steps(a, extended, trace, rows, bounds));
+        REQUIRE_FALSE(duration(extended, a));
+    }
+    REQUIRE(duration(longer.view(), twice.view()));
+    REQUIRE_FALSE(duration(a, a));
+    REQUIRE_FALSE(duration(a, b));
+    REQUIRE_FALSE(duration(restore("window-", 6, 908).view(), longer.view()));
+    REQUIRE_FALSE(duration(restore("wind-", 6, 908).view(), longer.view()));
+    REQUIRE_FALSE(duration(restore("si-", 6, 908).view(), longer.view()));
+    REQUIRE_FALSE(duration(restore("search-", 6, 908).view(), longer.view()));
     const auto compared = compare_displacements(a, b, trace, rows, bounds);
     if (!compared)
         FAIL(compared.error().operation.data()
@@ -3028,8 +3056,10 @@ TEST_CASE("Restored sessions compare only the same accepted trial in both window
         REQUIRE(fs::copy_file(fixture / (label + ".si"), dir / "source.si"));
         return dir;
     };
+    const auto axis = GENERATE(RefinementAxis::Step, RefinementAxis::Duration);
     const std::string coarse = "solve-flutter-archive-free-zero",
-                      fine = "solve-flutter-archive-fine-free-zero";
+                      fine = axis == RefinementAxis::Step ? "solve-flutter-archive-fine-free-zero"
+                                                          : "solve-flutter-archive-long-free-zero";
     const auto left = make(coarse), right = make(fine);
     const auto a = app::load_case(left / "case.json"), b = app::load_case(right / "case.json");
     REQUIRE(a);
@@ -3055,6 +3085,33 @@ TEST_CASE("Restored sessions compare only the same accepted trial in both window
     x->archive.reset();
     y->archive.reset();
     const app::FlutterComparisonInput v{*b, sb, *y};
+    if (axis == RefinementAxis::Duration) {
+        std::optional<StepComparison> initial;
+        for (auto i : {1U, 2U}) {
+            auto compared = app::compare_restored_trials(u, v, i, {}, axis);
+            REQUIRE(compared);
+            REQUIRE(compared->pairs.size() == 4);
+            REQUIRE(compared->axis == axis);
+            REQUIRE_FALSE(app::compare_restored_trials(u, v, i));
+            REQUIRE_FALSE(app::compare_restored_trials(v, u, i, {}, axis));
+            for (std::size_t k = 0; k < 4; ++k)
+                REQUIRE(app::compare_restored_loads(*compared, *x, *y, k));
+            if (i == 1)
+                initial.emplace(std::move(*compared));
+            else {
+                REQUIRE(initial);
+                const auto edge = app::compare_restored_edge({*initial, 0}, {*compared, 0}, *x, *y);
+                REQUIRE(edge);
+                REQUIRE(edge->phase);
+                REQUIRE(edge->phase->mismatch == 0);
+                initial->axis = static_cast<RefinementAxis>(2);
+                REQUIRE_FALSE(app::compare_restored_loads(*initial, *x, *y, 0));
+                initial->axis = RefinementAxis::Step;
+                REQUIRE_FALSE(app::compare_restored_edge({*initial, 0}, {*compared, 0}, *x, *y));
+            }
+        }
+        return;
+    }
     std::stop_source stop;
     stop.request_stop();
     std::optional<StepComparison> first;

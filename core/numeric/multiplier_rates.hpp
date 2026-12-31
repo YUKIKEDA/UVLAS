@@ -38,7 +38,15 @@ struct StepPhase {
 [[nodiscard]] Result<StepPhase> compare_half_step(Multiplier coarse, Multiplier fine,
                                                   const boost::multiprecision::cpp_rational& step,
                                                   const std::stop_token& = {}) noexcept;
-// Nearest lifts on the two speed edges and the two step refinements.
+// Same sampling step, e.g. increasing wake duration at fixed h.
+// The first mode is lifted to the nearest branch of the second.
+[[nodiscard]] Result<RateInterval> same_step_growth(Multiplier first, Multiplier second,
+                                                    const boost::multiprecision::cpp_rational& step,
+                                                    const std::stop_token& = {}) noexcept;
+[[nodiscard]] Result<StepPhase> compare_same_step(Multiplier first, Multiplier second,
+                                                  const boost::multiprecision::cpp_rational& step,
+                                                  const std::stop_token& = {}) noexcept;
+// Nearest lifts on the two speed edges and the two step or duration comparisons.
 // A zero mismatch is necessary for these lifts to agree, never sufficient
 // to select an absolute frequency or identify a physical mode.
 struct PhaseLoop {
@@ -51,6 +59,8 @@ struct StepMultipliers {
 };
 [[nodiscard]] Result<PhaseLoop> compare_phase_loop(StepMultipliers parent, StepMultipliers child,
                                                    const std::stop_token& = {}) noexcept;
+[[nodiscard]] Result<PhaseLoop> compare_duration_loop(StepMultipliers parent, StepMultipliers child,
+                                                      const std::stop_token& = {}) noexcept;
 // Only the restored physical multiplier may be used with the Case step.
 struct CheckedRates {
     PairCheck pair;

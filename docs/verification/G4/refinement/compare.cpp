@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <string_view>
 #include <vector>
 using namespace uvlas::numeric;
 using J = nlohmann::json;
@@ -59,15 +60,22 @@ T take(Result<T> r) {
     return std::move(*r);
 }
 int main(int argc, char** argv) try {
-    if (argc != 3)
+    const bool duration = argc == 4 && std::string_view(argv[3]) == "--duration";
+    if (argc != 3 && !duration)
         return 2;
     const auto a = J::parse(std::ifstream(argv[1])), b = J::parse(std::ifstream(argv[2]));
     const bool first = a.at("step") == "1/4" && b.at("step") == "1/8";
     const bool next = a.at("step") == "1/8" && b.at("step") == "1/16";
-    if (a.at("environment") != b.at("environment") || (!first && !next) || a.at("mac") != "0" ||
+    const bool valid = duration ? a.at("step") == "1/4" && b.at("step") == "1/4" &&
+                                      a.at("case_digest") != b.at("case_digest") &&
+                                      a.at("si_digest") != b.at("si_digest")
+                                : first || next;
+    if (a.at("environment") != b.at("environment") || !valid || a.at("mac") != "0" ||
         b.at("mac") != "0" || a.at("angle") != "1" || b.at("angle") != "1")
         return 3;
-    const Q step(1, first ? 4 : 8);
+    const Q step(1, first || duration ? 4 : 8);
+    const auto growth_change = duration ? same_step_growth : half_step_growth;
+    const auto phase_change = duration ? compare_same_step : compare_half_step;
     auto& l = a.at("points").back();
     auto& r = b.at("points").back();
     for (const auto key : {"branch", "attempt", "parent", "speed"})
@@ -123,12 +131,12 @@ int main(int argc, char** argv) try {
                 };
                 one["force"] = channel(loads.force);
                 one["moment"] = channel(loads.moment);
-                auto growth = half_step_growth(c.at(i).z, f.at(j).z, step);
+                auto growth = growth_change(c.at(i).z, f.at(j).z, step, {});
                 if (growth)
                     one["growth_difference"] = J::array({growth->lower.str(), growth->upper.str()});
                 else if (growth.error().code != Code::EigenCoverageUnresolved)
                     throw growth.error();
-                auto phase = compare_half_step(c.at(i).z, f.at(j).z, step);
+                auto phase = phase_change(c.at(i).z, f.at(j).z, step, {});
                 if (phase) {
                     one["turns"] = phase->coarse_turns;
                     auto bounds = [](const RateInterval& x) {

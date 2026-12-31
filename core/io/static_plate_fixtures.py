@@ -412,6 +412,7 @@ def make(output, label):
         archive_case = label in (
             "solve-flutter-archive-free-zero",
             "solve-flutter-archive-fine-free-zero",
+            "solve-flutter-archive-long-free-zero",
             "solve-flutter-archive-offset-free-zero",
         )
         if archive_case or label in (
@@ -512,6 +513,10 @@ def make(output, label):
         case["analysis"]["intervals"][0]["lower"] = 6.0
     if label in ("solve-flutter-refined-free-plus", "solve-flutter-duration-free-plus"):
         analysis["step"] = 0.125
+    if label in ("solve-flutter-long-free-plus", "solve-flutter-archive-long-free-zero"):
+        analysis["wake"]["retention"]["duration"] = 0.75
+    if label == "solve-flutter-double-free-plus":
+        analysis["wake"]["retention"]["duration"] = 1
     if label == "solve-flutter-duration-free-plus":
         analysis["wake"]["retention"]["duration"] = 0.375
     if label == "solve-flutter-chord-free-plus":
@@ -582,6 +587,8 @@ for name in [
     "solve-flutter-mac-free-plus",
     "solve-flutter-mac-refined-free-plus",
     "solve-flutter-duration-free-plus",
+    "solve-flutter-long-free-plus",
+    "solve-flutter-double-free-plus",
     "solve-flutter-chord-free-plus",
     "solve-flutter-anchor-free-plus",
     "solve-flutter-storage-free-plus",
@@ -612,6 +619,7 @@ for name in [
     "solve-flutter-scales-free-zero",
     "solve-flutter-archive-free-zero",
     "solve-flutter-archive-fine-free-zero",
+    "solve-flutter-archive-long-free-zero",
     "solve-flutter-archive-offset-free-zero",
     "solve-flutter-restricted-free-zero",
     "solve-flutter-zero-seed",

@@ -14,6 +14,21 @@ from decimal import localcontext
 from fractions import Fraction as Q
 from pathlib import Path
 
+RETENTION_HASHES = [
+    (
+        "3625b410b9e7a029ad2aa70b02fa3d5db815dfa047a54f9cec90837009503ba2",
+        "b690a2e731ee243676be35b14534ff7df2f40aedad1525ce7d9187f31b5742f8",
+    ),
+    (
+        "b6780baf08f80e3ca4136f975b1e45edd3a6e82d32651cd3bc8f15507b4ec1c1",
+        "3a62603c7624e15923999d4b54c99a565b9c13e543aec0ee8da973dbc814f7da",
+    ),
+    (
+        "716f2a65f8b0aa9aeb913e54192b1d0dc59bf5a533729166ce31d78b727452ed",
+        "474a35372287923c477db5c4f0f510dd3e1798a243d8d1f30832642169b56fa9",
+    ),
+]
+
 
 def require(ok, label):
     if not ok:
@@ -47,15 +62,16 @@ def arg(z, pi):
     return atan(y / x) + (0 if x > 0 else (pi if y >= 0 else -pi))
 
 
-def rates(zc, zf, step, pi):
+def rates(zc, zf, step, pi, *, duration=False):
+    ratio = 1 if duration else 2
     c, f = arg(zc, pi), arg(zf, pi)
-    turns = min((-1, 0, 1), key=lambda t: abs(2 * f - c - 2 * t * pi))
-    delta = 2 * f - c - 2 * turns * pi
+    turns = min((-1, 0, 1), key=lambda t: abs(ratio * f - c - 2 * t * pi))
+    delta = ratio * f - c - 2 * turns * pi
     require(abs(delta) < pi - D("1e-170"), "ambiguous refinement phase")
     coarse = dec(energy(zc)).ln() / (2 * step)
-    fine = dec(energy(zf)).ln() / step
+    fine = ratio * dec(energy(zf)).ln() / (2 * step)
     hz = abs(c + 2 * turns * pi) / (2 * pi * step)
-    fine_hz = abs(f) / (pi * step)
+    fine_hz = ratio * abs(f) / (2 * pi * step)
     return (
         turns,
         {
@@ -226,9 +242,17 @@ def checked_fields(roots, origin):
     return x, y
 
 
-def compute(coarse, fine):
+def compute(coarse, fine, *, duration=False):
     require(coarse["environment"] == fine["environment"], "environment")
-    require((coarse["step"], fine["step"]) in (("1/4", "1/8"), ("1/8", "1/16")), "steps")
+    if duration:
+        require(coarse["step"] == fine["step"] == "1/4", "fixed step")
+        order = [
+            RETENTION_HASHES.index((bytes(s["case_digest"]).hex(), bytes(s["si_digest"]).hex()))
+            for s in (coarse, fine)
+        ]
+        require(order[0] < order[1], "wake duration")
+    else:
+        require((coarse["step"], fine["step"]) in (("1/4", "1/8"), ("1/8", "1/16")), "steps")
     require(
         all(
             s["mac"] == "0" and s["angle"] == "1" and len(s["points"]) == s["generation"]
@@ -241,10 +265,10 @@ def compute(coarse, fine):
         all(left[k] == right[k] for k in ("attempt", "parent", "speed", "branch")),
         "trial",
     )
-    return compare_fields(left, right, dec(Q(coarse["step"])), refinement=True)
+    return compare_fields(left, right, dec(Q(coarse["step"])), refinement=True, duration=duration)
 
 
-def compare_fields(left, right, step, *, refinement):
+def compare_fields(left, right, step, *, refinement, duration=False):
     c, f = left["roots"], right["roots"]
     origin = c[0]["origins"][0]
     af, bf = checked_fields(c, origin), checked_fields(f, origin)
@@ -268,7 +292,7 @@ def compare_fields(left, right, step, *, refinement):
                 b = ar * bi - ai * br
                 overlap = a * x - b * y, a * y + b * x
                 if refinement:
-                    turns, intervals, extra = rates(z(u), z(v), step, pi)
+                    turns, intervals, extra = rates(z(u), z(v), step, pi, duration=duration)
                 else:
                     turns, intervals, extra = None, {}, {}
                 record = {
@@ -329,10 +353,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("coarse", "fine", "bounded"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--duration", action="store_true")
     args = parser.parse_args()
     # 32768-bit integers require up to 9865 decimal digits per word.
     sys.set_int_max_str_digits(11000)
-    expected = compute(read_json(args.coarse), read_json(args.fine))
+    expected = compute(read_json(args.coarse), read_json(args.fine), duration=args.duration)
     print(json.dumps(verify(expected, read_json(args.bounded)), indent=2, allow_nan=False))
 
 
