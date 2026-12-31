@@ -2,6 +2,7 @@
 #include "app/flutter.hpp"
 #include "io/flutter_directory.hpp"
 #include "io/flutter_mode_chunk.hpp"
+#include "io/flutter_refinement.hpp"
 #include "io/reference_native.hpp"
 
 namespace uvlas::app {
@@ -33,9 +34,24 @@ struct FlutterSession {
     std::optional<FlutterArchive> archive;
     std::optional<io::FlutterDirectory> loaded;
     std::optional<RestoredSweep> restored;
+    std::uint64_t storage_bytes{};
 };
 [[nodiscard]] numeric::Result<FlutterSession>
 prepare_flutter_session(const io::CheckedCase&, const std::filesystem::path&,
                         const std::filesystem::path*, numeric::ExecutionBudget::Clock::time_point,
                         const std::stop_token& = {}) noexcept;
+// A restored session need not have an output archive. Read the original
+// Case and SI policy again and bind them to the accepted point.
+struct FlutterComparisonInput {
+    const io::CheckedCase& source;
+    const std::filesystem::path& si;
+    const FlutterSession& session;
+};
+[[nodiscard]] numeric::Result<io::StepComparison>
+compare_restored_trials(FlutterComparisonInput coarse, FlutterComparisonInput fine,
+                        std::uint64_t attempt, const std::stop_token& = {}) noexcept;
+[[nodiscard]] numeric::Result<io::LoadComparison>
+compare_restored_loads(const io::StepComparison&, const FlutterSession& coarse,
+                       const FlutterSession& fine, std::size_t pair,
+                       const std::stop_token& = {}) noexcept;
 } // namespace uvlas::app

@@ -725,6 +725,7 @@ prepare_flutter_session(const io::CheckedCase& checked, const std::filesystem::p
     std::optional<FlutterArchive> archive;
     std::optional<io::FlutterDirectory> loaded;
     std::optional<RestoredSweep> restored;
+    U storage{};
 
     if (resume || write) {
         auto search = take(io::prepare_flutter_search(checked, si, files, stop));
@@ -734,7 +735,7 @@ prepare_flutter_session(const io::CheckedCase& checked, const std::filesystem::p
         const auto temporary = integer(field(resources, "checkpoint_temporary_bytes"));
         if (available <= 0 || (write && temporary <= 0))
             throw Failure(Code::ResourceExceeded, "flutter.checkpoint_bytes");
-        const auto storage = std::min<U>(memory_bytes, static_cast<U>(available));
+        storage = std::min<U>(memory_bytes, static_cast<U>(available));
         const auto capacity = std::min<U>(storage, write ? static_cast<U>(temporary) : storage);
         io::checkpoint_detail::DirectoryLimits limits{
             {acquisition.input, storage, 3 * trace.rows + 4, 4, capacity, capacity},
@@ -821,7 +822,8 @@ prepare_flutter_session(const io::CheckedCase& checked, const std::filesystem::p
         loaded->spectra = {};
         loaded->points = {};
     }
-    return FlutterSession{requirements, std::move(archive), std::move(loaded), std::move(restored)};
+    return FlutterSession{requirements, std::move(archive), std::move(loaded), std::move(restored),
+                          storage};
 } catch (const numeric::Failure& failure) {
     return std::unexpected(failure);
 } catch (numeric::Code code) {
@@ -830,6 +832,116 @@ prepare_flutter_session(const io::CheckedCase& checked, const std::filesystem::p
     return std::unexpected(numeric::Failure(numeric::Code::ResourceExceeded, "flutter.checkpoint"));
 } catch (...) {
     return std::unexpected(numeric::Failure(numeric::Code::InvalidInput, "flutter.checkpoint"));
+}
+namespace {
+using numeric::Code;
+using numeric::Failure;
+template <class T>
+T require_comparison(numeric::Result<T>&& result) {
+    if (!result)
+        throw result.error();
+    return std::move(*result);
+}
+void inspect(const FlutterSession& s, const std::stop_token& stop) {
+    if (!s.loaded || !s.restored || !s.requirements)
+        throw Failure(Code::CheckpointIncompatible, "flutter.comparison.missing");
+    (void)require_comparison(s.loaded->budget.inspect(stop));
+}
+const io::TrackedSpectrum& restored_point(const FlutterSession& s, std::uint64_t attempt,
+                                          const std::stop_token& stop) {
+    inspect(s, stop);
+    const auto& sweep = *s.restored;
+    if (sweep.trials.empty() || sweep.trials.size() != sweep.track.points().size() ||
+        s.loaded->saved.number != sweep.trials.back().attempt)
+        throw Code::CheckpointCorrupt;
+    std::size_t i = 0;
+    for (const auto& p : sweep.track.points()) {
+        if (stop.stop_requested())
+            throw Code::Cancelled;
+        if (p.trial != sweep.trials.at(i++) || p.trial.requirements != *s.requirements ||
+            !p.regularity || p.roots.empty() || p.modes.size() != p.roots.size())
+            throw Code::CheckpointCorrupt;
+        if (p.trial.attempt == attempt)
+            return p;
+    }
+    throw Failure(Code::CheckpointIncompatible, "flutter.comparison.trial");
+}
+template <class T, class F>
+numeric::Result<T> compare_saved(const FlutterSession& coarse, const FlutterSession& fine,
+                                 std::uint64_t attempt, const std::stop_token& stop,
+                                 const F& evaluate) noexcept try {
+    if (stop.stop_requested())
+        throw Code::Cancelled;
+    const auto& a = restored_point(coarse, attempt, stop);
+    const auto& b = restored_point(fine, attempt, stop);
+    if (a.trial.branch != b.trial.branch || a.trial.speed != b.trial.speed ||
+        a.trial.parent != b.trial.parent || a.trial.from != b.trial.from ||
+        a.trial.step != 2 * b.trial.step)
+        throw Code::StaleGeneration;
+    auto cap = trace;
+    cap.bytes = std::min({cap.bytes, coarse.storage_bytes, fine.storage_bytes});
+    auto value = evaluate(a, b, cap);
+    inspect(coarse, stop);
+    inspect(fine, stop);
+    return value;
+} catch (const Failure& failure) {
+    return std::unexpected(failure);
+} catch (Code c) {
+    return std::unexpected(Failure(c, "flutter.comparison"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "flutter.comparison"));
+} catch (...) {
+    return std::unexpected(Failure(Code::InvalidInput, "flutter.comparison"));
+}
+} // namespace
+numeric::Result<io::StepComparison> compare_restored_trials(FlutterComparisonInput coarse,
+                                                            FlutterComparisonInput fine,
+                                                            std::uint64_t attempt,
+                                                            const std::stop_token& stop) noexcept {
+    return compare_saved<io::StepComparison>(
+        coarse.session, fine.session, attempt, stop,
+        [&](const auto& a, const auto& b, const auto& cap) {
+            struct Prepared {
+                io::StaticInput input;
+                io::FlutterSearch search;
+                MaterialControls settings;
+                io::RefinementPoint point(const io::TrackedSpectrum& data) const& {
+                    return {input, search, data, settings.cfg, settings.controls.solve};
+                }
+            };
+            auto prepare_side = [&](FlutterComparisonInput side, const io::FlutterTrial& trial) {
+                const auto& budget = side.session.loaded->budget;
+                auto search = require_comparison(
+                    io::prepare_flutter_search(side.source, side.si, files, stop));
+                if (search.source.digest != trial.source ||
+                    search.requirements.digest != trial.requirements || search.step != trial.step)
+                    throw Code::StaleGeneration;
+                auto input = require_comparison(
+                    io::prepare_flutter_point(side.source, side.si, files, trial.branch,
+                                              trial.speed, stop, io::FlutterProgress(budget)));
+                const auto& data = input.plate().input().data();
+                if (auto shape = rank_shape(data); !shape)
+                    throw shape.error();
+                auto controls = require_comparison(
+                    material_controls(&input.numerics(), search.step, data.window->intervals));
+                inspect(side.session, stop);
+                return Prepared{std::move(input), std::move(search), std::move(controls)};
+            };
+            const auto left = prepare_side(coarse, a.trial), right = prepare_side(fine, b.trial);
+            return io::compare_steps(left.point(a), right.point(b), cap,
+                                     {10000, 1ULL << 24, 10000000, sweep_admission.each},
+                                     {{cap.rows, cap.actions}, cap.integer_bits, cap.bytes}, stop);
+        });
+}
+numeric::Result<io::LoadComparison> compare_restored_loads(const io::StepComparison& steps,
+                                                           const FlutterSession& coarse,
+                                                           const FlutterSession& fine,
+                                                           std::size_t pair,
+                                                           const std::stop_token& stop) noexcept {
+    return compare_saved<io::LoadComparison>(coarse, fine, steps.coarse_source.trial.attempt, stop,
+                                             [&](const auto& a, const auto& b, const auto& cap) {
+                                                 return steps.loads(a, b, pair, cap, stop);
+                                             });
 }
 numeric::Result<io::FlutterTrack>
 track_flutter(const io::CheckedCase& checked, const std::filesystem::path& si,

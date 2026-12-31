@@ -2709,13 +2709,11 @@ TEST_CASE("Read checked modes without solving the previous equilibrium",
     REQUIRE(*encoded == saved->chunks.front());
     REQUIRE(mode_disk::commit(root, 5, mode_ids(), std::span{&*encoded, 1}, mode_plan));
 }
-TEST_CASE("Prepare a two-point archive for the public flutter resume test",
-          "[.public-flutter-save][CS-02][CS-03][IO4-06][J1-D08]") {
+namespace {
+void save_two_point_session(const std::filesystem::path& root, const std::string& label) {
     namespace app = uvlas::app;
     namespace fs = std::filesystem;
     namespace num = uvlas::numeric;
-    const auto root = fs::current_path();
-    const std::string label = "solve-flutter-archive-free-zero";
     auto source = app::load_case(root / "case.json");
     REQUIRE(source);
     FlutterProgress progress;
@@ -2744,7 +2742,7 @@ TEST_CASE("Prepare a two-point archive for the public flutter resume test",
             progress = FlutterProgress(*clock);
         }
         auto cfg = run_limits();
-        cfg.wake_intervals = 2;
+        cfg.wake_intervals = input->plate().input().data().window->intervals;
         const auto controls = history_controls(cfg);
         const uvlas::coupled::transfer::Key k{1, trial.attempt, input->plate().input().data().shell,
                                               1, 1};
@@ -2767,9 +2765,11 @@ TEST_CASE("Prepare a two-point archive for the public flutter resume test",
             *d,    key,     h.endpoint().origin};
         // Manufactured evidence is confined to the test process. The
         // pending point uses the actual one-action Case limit.
-        auto roots = manufactured_modes(binding);
+        auto roots = manufactured_modes(binding, h.order());
+        const auto n = regular_spectrum_order(h.input());
+        REQUIRE(n);
         const CaseHistory::Regularity proof{
-            {num::BranchKind::Regular, {236, 236}, {236, 236}, Rational(17, 31)}, 4096, 321};
+            {num::BranchKind::Regular, {*n, *n}, {*n, *n}, Rational(17, 31)}, 4096, 321};
         REQUIRE(track.append(
             archive.search, trial, h, binding.stamp, roots.size(),
             [&](std::size_t i) -> num::Result<CheckedMode> { return std::move(roots.at(i)); }, {},
@@ -2784,6 +2784,112 @@ TEST_CASE("Prepare a two-point archive for the public flutter resume test",
     }
     REQUIRE(fs::is_directory(root / "history" / "checkpoint-2"));
     REQUIRE_FALSE(archive.publish(*queue, track, progress, {}));
+}
+} // namespace
+TEST_CASE("Prepare a two-point archive for the public flutter resume test",
+          "[.public-flutter-save][CS-02][CS-03][IO4-06][J1-D08]") {
+    save_two_point_session(std::filesystem::current_path(), "solve-flutter-archive-free-zero");
+}
+TEST_CASE("Restored sessions compare only the same accepted trial in both windows",
+          "[CS-02][IO4-06][J1-D07][N4-08]") {
+    namespace app = uvlas::app;
+    namespace fs = std::filesystem;
+    namespace num = uvlas::numeric;
+    using Clock = num::ExecutionBudget::Clock;
+    const auto root =
+        fs::temp_directory_path() /
+        ("uvlas-refinement-" + std::to_string(Clock::now().time_since_epoch().count()));
+    REQUIRE(fs::create_directory(root));
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() {
+            std::error_code ec;
+            fs::remove_all(path, ec);
+        }
+    } cleanup{root};
+    const auto make = [&](const std::string& label) {
+        const auto dir = root / label;
+        REQUIRE(fs::create_directory(dir));
+        const auto fixture = fs::path(UVLAS_PLATE_INPUTS);
+        REQUIRE(fs::copy_file(fixture / (label + ".json"), dir / "case.json"));
+        REQUIRE(fs::copy_file(fixture / (label + ".si"), dir / "source.si"));
+        return dir;
+    };
+    const std::string coarse = "solve-flutter-archive-free-zero",
+                      fine = "solve-flutter-archive-fine-free-zero";
+    const auto left = make(coarse), right = make(fine);
+    const auto a = app::load_case(left / "case.json"), b = app::load_case(right / "case.json");
+    REQUIRE(a);
+    REQUIRE(b);
+    const auto sa = left / "source.si", sb = right / "source.si";
+    const auto checkpoint = fs::path("history") / "checkpoint-2";
+    const auto ca = left / checkpoint, cb = right / checkpoint;
+    save_two_point_session(left, coarse);
+    auto x = app::prepare_flutter_session(*a, sa, &ca, Clock::now());
+    REQUIRE(x);
+    REQUIRE_FALSE(app::prepare_flutter_session(*b, sb, &cb, Clock::now()));
+    const auto missing = app::prepare_flutter_session(*b, sb, nullptr, Clock::now());
+    REQUIRE(missing);
+    const app::FlutterComparisonInput u{*a, sa, *x};
+    auto rejected = app::compare_restored_trials(u, {*b, sb, *missing}, 1);
+    REQUIRE_FALSE(rejected);
+    REQUIRE(rejected.error().code == num::Code::CheckpointIncompatible);
+    save_two_point_session(right, fine);
+    auto y = app::prepare_flutter_session(*b, sb, &cb, Clock::now());
+    if (!y)
+        FAIL(y.error().operation.data());
+    x->archive.reset();
+    y->archive.reset();
+    const app::FlutterComparisonInput v{*b, sb, *y};
+    std::stop_source stop;
+    stop.request_stop();
+    for (unsigned attempt : {1U, 2U}) {
+        auto steps = app::compare_restored_trials(u, v, attempt);
+        if (!steps)
+            FAIL(steps.error().operation.data()
+                 << " code " << static_cast<int>(steps.error().code));
+        REQUIRE(steps->coarse_source.trial.step == Rational(1, 4));
+        REQUIRE(steps->fine_source.trial.step == Rational(1, 8));
+        for (const auto* side : {&steps->coarse_source, &steps->fine_source}) {
+            REQUIRE(side->trial.attempt == attempt);
+            REQUIRE(side->trial.speed == 5 + attempt);
+        }
+        REQUIRE(steps->pairs.size() == 4);
+        for (std::size_t i = 0; i < 4; ++i) {
+            REQUIRE(steps->pairs.at(i).phase);
+            const auto load = app::compare_restored_loads(*steps, *x, *y, i);
+            REQUIRE(load);
+            for (const auto* channel : {&load->force, &load->moment}) {
+                REQUIRE(channel->mac);
+                REQUIRE(channel->mac->lower > 0);
+                REQUIRE(channel->mac->upper == 1);
+            }
+        }
+        REQUIRE_FALSE(app::compare_restored_loads(*steps, *x, *y, 4));
+        REQUIRE_FALSE(app::compare_restored_loads(*steps, *x, *missing, 0));
+        REQUIRE_FALSE(app::compare_restored_loads(*steps, *y, *x, 0));
+        const auto cancelled = app::compare_restored_loads(*steps, *x, *y, 0, stop.get_token());
+        REQUIRE_FALSE(cancelled);
+        REQUIRE(cancelled.error().code == num::Code::Cancelled);
+        auto& session = attempt == 1 ? *x : *y;
+        const auto original_storage = session.storage_bytes;
+        session.storage_bytes = 1;
+        const auto limited = app::compare_restored_loads(*steps, *x, *y, 0);
+        REQUIRE_FALSE(limited);
+        REQUIRE(limited.error().code == num::Code::ResourceExceeded);
+        session.storage_bytes = original_storage;
+    }
+    REQUIRE_FALSE(app::compare_restored_trials(u, v, 3));
+    REQUIRE_FALSE(app::compare_restored_trials(v, u, 1));
+    REQUIRE_FALSE(app::compare_restored_trials(u, u, 1));
+    REQUIRE_FALSE(app::compare_restored_trials(u, {*a, sa, *y}, 1));
+    REQUIRE_FALSE(app::compare_restored_trials(u, v, 1, stop.get_token()));
+    auto expired = num::ExecutionBudget::start(Clock::now() - std::chrono::seconds(1), {1, 1});
+    REQUIRE(expired);
+    y->loaded->budget = std::move(*expired);
+    const auto late = app::compare_restored_trials(u, v, 1);
+    REQUIRE_FALSE(late);
+    REQUIRE(late.error().code == num::Code::ResourceExceeded);
 }
 TEST_CASE("Flutter restored track replays parent groups and visits only the pending speed",
           "[CS-02][IO4-06][J1-D07][J1-D08][N4-07]") {
