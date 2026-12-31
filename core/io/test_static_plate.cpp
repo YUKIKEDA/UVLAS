@@ -7,9 +7,11 @@
 #include "io/branch_corrector.hpp"
 #include "io/branch_plane.hpp"
 #include "io/case_history.hpp"
+#include "io/flutter_accuracy_detail.hpp"
 #include "io/flutter_arnoldi.hpp"
 #include "io/flutter_extraction.hpp"
 #include "io/flutter_mode.hpp"
+#include "io/flutter_mode_chunk.hpp"
 #include "io/flutter_search.hpp"
 #include "io/flutter_track.hpp"
 #include "io/prepare_static_plate.hpp"
@@ -1823,6 +1825,195 @@ TEST_CASE("Native physical recheck rejects a false mode after both bounded actio
     REQUIRE(std::string_view(check.error().operation.data()) == "eigenpair.check");
     REQUIRE(point->forward().used == 2);
 }
+// Two real rotation blocks in four coordinates with identical Case scales.
+// This manufactured operator exercises complex encoding, not J1 accuracy.
+struct RotationProbe final : uvlas::numeric::PhysicalAction {
+    uvlas::numeric::EigenStamp id{};
+    std::size_t n{};
+    std::array<std::size_t, 4> rows{};
+    uvlas::numeric::EigenStamp stamp() const noexcept override {
+        return id;
+    }
+    std::size_t order() const noexcept override {
+        return n;
+    }
+    bool supports_two_word(uvlas::numeric::PairSide s) const noexcept override {
+        return s == uvlas::numeric::PairSide::Right;
+    }
+    uvlas::numeric::Result<void> apply(uvlas::numeric::PairSide,
+                                       std::span<const uvlas::numeric::WordPair> x,
+                                       std::span<uvlas::numeric::BoundedWord> y,
+                                       const std::stop_token&) const noexcept override {
+        std::ranges::fill(y, uvlas::numeric::BoundedWord{});
+        for (std::size_t i = 0; i < 2; ++i) {
+            y[rows[i]].value = x[rows[i + 2]];
+            y[rows[i + 2]].value = {-x[rows[i]].hi, -x[rows[i]].lo};
+        }
+        return {};
+    }
+};
+TEST_CASE("Flutter checked modes preserve a conjugate pair and reject a mismatched trial",
+          "[CS-02][J1-D05][J1-D07][N4-07]") {
+    namespace num = uvlas::numeric;
+    RotationProbe action;
+    auto point = native_point("solve-flutter-scales-free-zero", &action.id, 6);
+    const auto& data = point->history().input().plate().input().data();
+    FlutterTrial trial{data.source.digest,
+                       data.requirements.digest,
+                       data.window->step,
+                       data.branch,
+                       action.id.generation,
+                       0,
+                       {},
+                       data.speed};
+    const auto policy = point->policy();
+    std::vector<double> diagonal(point->diagonal().begin(), point->diagonal().end());
+    const ModeBinding binding{trial,
+                              policy,
+                              action.id,
+                              diagonal,
+                              point->history().endpoint_key(),
+                              point->history().endpoint().origin};
+    point.reset();
+    action.n = diagonal.size();
+    REQUIRE(action.n == 908);
+    std::size_t filled = 0;
+    for (std::size_t j = 0; j < action.n && filled < 4; ++j)
+        if (diagonal[j] == diagonal.front())
+            action.rows[filled++] = j;
+    REQUIRE(filled == 4);
+    num::ActionQuota quota{4, 0};
+    std::vector<CheckedMode> roots;
+    for (double sign : {1., -1.}) {
+        std::vector<num::Multiplier> vector(action.n);
+        for (std::size_t j = 0; j < 2; ++j) {
+            vector[action.rows[j]].real.hi = diagonal.front() / 2;
+            vector[action.rows[j + 2]].imag.hi = sign * diagonal.front() / 2;
+        }
+        // The low word changes the growth interval. The exact physical
+        // residual is nonzero and below the Case tolerance.
+        const num::PhysicalPair p{
+            action.id, num::PairSide::Right, {{0., 0.}, {sign, sign * 0x1p-70}}, vector,
+            diagonal,  policy.multiplier};
+        const auto accuracy = flutter_detail::accuracy_for(policy.checks, trial.branch);
+        auto result = num::with_rates(
+            num::check_eigenpair(action, p, accuracy, {action.n, trace.bytes, trace.integer_bits},
+                                 quota),
+            trial.step);
+        REQUIRE(result);
+        REQUIRE(result->pair.residual_upper > 0);
+        REQUIRE(result->rates.principal->growth.lower > 0);
+        EndpointLoads loads{};
+        for (auto* x : {&loads.real, &loads.imag}) {
+            x->key = binding.key;
+            x->origin = binding.origin;
+            for (std::size_t j = 0; j < 6; ++j) {
+                x->local[j] = {{sign * (x == &loads.real ? 1. : -1.), 0x1p-60},
+                               0x1p-62,
+                               static_cast<int>(j) - 3};
+                x->mapping[j] = 0x1p-80;
+                x->solve[j] = 0x1p-90;
+            }
+        }
+        roots.push_back({std::move(result->pair), std::move(result->rates), loads});
+    }
+    REQUIRE(quota.used == 4);
+    const auto block = mode_chunk(binding, roots, trace, trace.bytes);
+    REQUIRE(block);
+    REQUIRE(block->name == "flutter_modes_v1_4");
+    const auto bytes = block->bytes.size();
+    const auto restored = restore_mode_chunk(*block, binding, 2, trace, bytes);
+    REQUIRE(restored);
+    REQUIRE(restored->size() == 2);
+    for (std::size_t j = 0; j < 2; ++j) {
+        const auto& x = restored->at(j);
+        REQUIRE(x.rates.principal->growth == roots[j].rates.principal->growth);
+        REQUIRE(x.rates.principal->angular_frequency ==
+                roots[j].rates.principal->angular_frequency);
+        REQUIRE(x.endpoint_loads.imag.local.back().center.lo == 0x1p-60);
+        REQUIRE(x.endpoint_loads.real.local.front().exponent == -3);
+        REQUIRE(x.endpoint_loads.real.mapping.back() == 0x1p-80);
+        REQUIRE(x.endpoint_loads.imag.solve.front() == 0x1p-90);
+    }
+    const auto again = mode_chunk(binding, *restored, trace, bytes);
+    REQUIRE(again);
+    REQUIRE(*again == *block);
+    REQUIRE_FALSE(mode_chunk(binding, roots, trace, bytes - 1));
+    REQUIRE_FALSE(restore_mode_chunk(*block, binding, 2, trace, bytes - 1));
+    REQUIRE_FALSE(restore_mode_chunk(*block, binding, 1, trace, bytes));
+    auto wrong = binding;
+    ++wrong.stamp.layout;
+    REQUIRE_FALSE(restore_mode_chunk(*block, wrong, 2, trace, bytes));
+    diagonal.front() *= 2;
+    REQUIRE_FALSE(restore_mode_chunk(*block, binding, 2, trace, bytes));
+    diagonal.front() /= 2;
+    ++trial.source[0];
+    REQUIRE_FALSE(restore_mode_chunk(*block, binding, 2, trace, bytes));
+    --trial.source[0];
+    trial.step *= 2;
+    REQUIRE_FALSE(restore_mode_chunk(*block, binding, 2, trace, bytes));
+    trial.step /= 2;
+    std::stop_source cancel;
+    cancel.request_stop();
+    REQUIRE_FALSE(restore_mode_chunk(*block, binding, 2, trace, bytes, cancel.get_token()));
+    auto tight = trace;
+    tight.bytes = bytes;
+    REQUIRE_FALSE(restore_mode_chunk(*block, binding, 2, tight, bytes));
+    auto damaged = *block;
+    damaged.bytes[0] ^= 1;
+    REQUIRE_FALSE(restore_mode_chunk(damaged, binding, 2, trace, bytes));
+    const std::stop_token stop;
+    pg::shell::history_detail::Work work{trace, stop};
+    damaged.sha256 = pg::shell::history_detail::checksum(damaged.bytes, work);
+    REQUIRE_FALSE(restore_mode_chunk(damaged, binding, 2, trace, bytes));
+    damaged = *block;
+    // Last load has 6 solve words before at most 7 padding bytes.
+    std::fill_n(damaged.bytes.end() - 24, 16, 0xff);
+    damaged.sha256 = pg::shell::history_detail::checksum(damaged.bytes, work);
+    REQUIRE_FALSE(restore_mode_chunk(damaged, binding, 2, trace, bytes));
+    auto altered = policy;
+    altered.checks.normalization.observation++;
+    const ModeBinding other{trial, altered, action.id, diagonal, binding.key, binding.origin};
+    REQUIRE_FALSE(restore_mode_chunk(*block, other, 2, trace, bytes));
+    auto shifted = binding;
+    shifted.origin[0].lo = 0x1p-60;
+    REQUIRE_FALSE(restore_mode_chunk(*block, shifted, 2, trace, bytes));
+    auto moved = binding;
+    ++moved.key.basis;
+    REQUIRE_FALSE(restore_mode_chunk(*block, moved, 2, trace, bytes));
+    auto bad = roots;
+    bad[1].endpoint_loads.imag.local[3].exponent = std::numeric_limits<int>::min();
+    REQUIRE_FALSE(mode_chunk(binding, bad, trace, bytes));
+    bad = roots;
+    bad[1].pair.vector.front().real.hi *= -1;
+    REQUIRE_FALSE(mode_chunk(binding, bad, trace, bytes));
+    bad = roots;
+    bad[1].pair.vector.front().real.hi *= 2;
+    REQUIRE_FALSE(mode_chunk(binding, bad, trace, bytes));
+    bad = roots;
+    bad[0].pair.residual_upper = 1.;
+    REQUIRE_FALSE(mode_chunk(binding, bad, trace, bytes));
+    bad = roots;
+    bad[0].endpoint_loads.real.key.trial++;
+    REQUIRE_FALSE(mode_chunk(binding, bad, trace, bytes));
+    tight = trace;
+    tight.nonzeros = 2 * action.n - 1;
+    REQUIRE_FALSE(restore_mode_chunk(*block, binding, 2, tight, bytes));
+    tight = trace;
+    tight.actions = bytes;
+    REQUIRE_FALSE(restore_mode_chunk(*block, binding, 2, tight, bytes));
+    tight = trace;
+    tight.integer_bits = 1;
+    REQUIRE_FALSE(restore_mode_chunk(*block, binding, 2, tight, bytes));
+    roots[0].pair.pivot++;
+    REQUIRE_FALSE(mode_chunk(binding, roots, trace, bytes));
+    roots[0].pair.pivot--;
+    roots[0].rates.at_static_boundary = true;
+    REQUIRE_FALSE(mode_chunk(binding, roots, trace, bytes));
+    roots[0].rates.at_static_boundary = false;
+    roots[0].endpoint_loads.real.solve[1] = -1;
+    REQUIRE_FALSE(mode_chunk(binding, roots, trace, bytes));
+}
 TEST_CASE("Retired history zero root retains both endpoint loads without another action",
           "[.endpoint-load][CS-02][J1-D05][J1-D07][N4-07]") {
     uvlas::numeric::EigenStamp stamp{};
@@ -1845,7 +2036,31 @@ TEST_CASE("Retired history zero root retains both endpoint loads without another
     REQUIRE(checked->pair.actions == 2);
     REQUIRE(point->forward().used == 2);
     const uvlas::coupled::transfer::Key key{stamp.model, stamp.generation, 1, 5, stamp.trial};
+    const auto& data = point->history().input().plate().input().data();
+    const FlutterTrial trial{data.source.digest,
+                             data.requirements.digest,
+                             data.window->step,
+                             data.branch,
+                             stamp.generation,
+                             0,
+                             {},
+                             data.speed};
+    const auto diagonal = checked->pair.diagonal;
+    const auto policy = point->policy();
+    const ModeBinding binding{trial,    policy, stamp,
+                              diagonal, key,    point->history().endpoint().origin};
+    const auto block = mode_chunk(binding, std::span{&*checked, 1}, trace, trace.bytes);
+    REQUIRE(block);
+    REQUIRE(point->forward().used == 2);
     point.reset();
+    auto saved = restore_mode_chunk(*block, binding, 1, trace, block->bytes.size());
+    REQUIRE(saved);
+    const auto again = mode_chunk(binding, *saved, trace, trace.bytes);
+    REQUIRE(again);
+    REQUIRE(*again == *block);
+    REQUIRE(saved->front().rates.kind == uvlas::numeric::RootKind::Zero);
+    REQUIRE_FALSE(saved->front().rates.principal);
+    *checked = std::move(saved->front());
     for (auto* load : {&checked->endpoint_loads.real, &checked->endpoint_loads.imag}) {
         REQUIRE(load->key == key);
         for (unsigned j = 0; j < 6; ++j) {

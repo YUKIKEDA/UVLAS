@@ -1,5 +1,7 @@
 #include "numeric/eigenpair.hpp"
 
+#include "numeric/eigenpair_detail.hpp"
+
 #include <boost/multiprecision/cpp_int.hpp>
 
 #include <algorithm>
@@ -139,7 +141,31 @@ struct Bounds {
             beta = upper(accuracy.backward->budget, covers);
     }
 };
+template <class Pair, class Inspect>
+Norm measure(const Pair& p, std::uint64_t bits, const Inspect& inspect) {
+    Norm norm;
+    const auto n = p.vector.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        inspect();
+        const Q weight = row_scale(p.side, p.diagonal[i]);
+        norm.add(i, norm2(exact(p.vector[i].real), exact(p.vector[i].imag)) * square(weight), bits);
+    }
+    return norm;
+}
 } // namespace
+
+void pair_detail::verify_normalization(const PairCheck& p, std::uint64_t bits,
+                                       const std::stop_token& stop) {
+    if (p.vector.size() != p.diagonal.size())
+        throw Code::CheckpointCorrupt;
+    const auto norm = measure(p, bits, [&] {
+        if (stop.stop_requested())
+            throw Code::Cancelled;
+    });
+    if (norm.pivot != p.pivot ||
+        norm.qualify(p.vector, p.requested.normalization.budget) != p.normalization_upper)
+        throw Code::CheckpointCorrupt;
+}
 
 Result<PairCheck> check_eigenpair(const PhysicalAction& op, const PhysicalPair& p,
                                   PairAccuracy accuracy, PairLimits limits, ActionQuota& quota,
@@ -173,13 +199,7 @@ Result<PairCheck> check_eigenpair(const PhysicalAction& op, const PhysicalPair& 
     if (n > limits.order || n > limits.bytes / bytes || quota.used > quota.allowed ||
         quota.allowed - quota.used < 2)
         throw Code::ResourceExceeded;
-    Norm norm;
-    for (std::size_t i = 0; i < n; ++i) {
-        inspect();
-        const Q weight = row_scale(p.side, p.diagonal[i]);
-        norm.add(i, norm2(exact(p.vector[i].real), exact(p.vector[i].imag)) * square(weight),
-                 limits.norm_bits);
-    }
+    const auto norm = measure(p, limits.norm_bits, inspect);
     const double normalization = norm.qualify(p.vector, accuracy.normalization.budget);
     PairCheck result{p.stamp,
                      p.side,
