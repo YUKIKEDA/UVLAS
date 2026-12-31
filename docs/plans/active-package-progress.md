@@ -27,7 +27,7 @@
 
 残りは「CI未合格」「実装・検証中」「未着手」の合計。GitHubの `ci` は手動で無効になっている。CI未合格には未実行・実行待ち・実行中・時間切れも含む。Linuxの局所試験は継続する。先行行がCI未合格でも、依存する機能の局所試験が通れば後続を着手できる。各行は独立参照、負対照、対象CIと証拠へのリンクが揃ってから完了にする。試験条件と許容差は[採用仕様](../engineering/uvlas-review-profile.md)と[受入精度](../requirements/acceptance-criteria.md)に従う。半日で最初の判定が出ない行は、その時点で入力・観測・不足情報を記録し、次の判定単位へ分ける。調査行は成果が出た日に後続を具体化する。親子は二重計上せず、件数の増減と理由をこのページに残す。
 
-**次の判定**　G4は後流の保持時間を0.5秒に固定し、4行と8行で固有対と物理残差を照合する。共役な2候補は同じ群に残っている。G5は主翼の外板と前桁の全16区間を分解できた。後桁ウェブとリブの内部も分解できた。次は外板・前桁と縦材の間で力を伝える境界と、縦材内部との交差項を組み立てる。
+**次の判定**　G4は後流の保持時間を0.5秒に固定し、4行と8行で固有対と物理残差を照合する。共役な2候補は同じ群に残っている。G5は外板・前桁とウェブ・リブを接続し、主翼84,051成分を組み立てた。次は前桁の節点を最後に使う区間まで残し、接続後の主翼を解く。
 
 **見通しを更新する条件**　現時点で製品完了日の根拠は不足している。1.11の両入口の比較試験は112.61秒。5.2の構造準備、5.3の全履歴での再計測、6.2aの再試験時間が揃ったら、残りの実装日数と計算待ちを別々に見積もる。各行は半日以内に最初の結果を記録し、予定を超えたら未解決点と次に判定できる作業へ分ける。完了率を残り日数へ比例換算しない。
 
@@ -167,7 +167,7 @@ G2では梁の独立検証を終えた。G4では既知の全根と照合し、[
 | ⑦ 作用自体の誤差を全成分で抑えられるか | [1面で原系229列](https://github.com/YUKIKEDA/UVLAS/pull/988)、[2面で236列](https://github.com/YUKIKEDA/UVLAS/pull/997)を照合。[1列ずつ取り込む方式](https://github.com/YUKIKEDA/UVLAS/pull/1010)で[最大常駐量が295,504から114,128 KiBに減少](https://github.com/YUKIKEDA/UVLAS/pull/1014)。[固定した空力解を再利用](https://github.com/YUKIKEDA/UVLAS/pull/1020)し、236列で正負2方向の全908成分の誤差を検査（969.373秒、111,508 KiB） | 誤った固有対を実部・虚部の検査後に棄却。抽出した候補の原固有残差と、成長率・角周波数の主値を確認する。 |
 | ⑧ CLIとPythonでどこまで進むか | [グラム行列の上下限で角度を判定](https://github.com/YUKIKEDA/UVLAS/blob/f930de25945b541f732a653004908995f7a04e64/docs/verification/G4/subspace-angle.md)し、7 m/sでの停止を解消。[8 m/sまでの累計](https://github.com/YUKIKEDA/UVLAS/blob/bb0e368f2a6f69f36a4b1161cf92b6af9e076b5e/docs/verification/G4/flutter-directory.md)は連続実行3,558秒、Python再開3,537秒、CLI再開3,558秒。8ファイルと7指紋、通算14反復、最終出力が一致。[6個の乗数と12区間を独立に照合](https://github.com/YUKIKEDA/UVLAS/blob/bb0e368f2a6f69f36a4b1161cf92b6af9e076b5e/docs/verification/G4/refinement/README.md) | 保持時間0.5秒。後流を切り捨てない例が残る。[6 m/sの2候補の検査](https://github.com/YUKIKEDA/UVLAS/blob/f930de25945b541f732a653004908995f7a04e64/docs/verification/G4/saved-pair-check.md)は586.71→395.36 CPU秒（各1回）。全探索の短縮率は未測定 |
 | ⑨ フラッタ専用Caseの指定を使えるか | [8 m/sの平衡と一作用](https://github.com/YUKIKEDA/UVLAS/pull/985)を過渡Caseと照合。[抽出条件](https://github.com/YUKIKEDA/UVLAS/pull/989)と[11種類の物理尺度](https://github.com/YUKIKEDA/UVLAS/pull/991)を全908成分に展開。作用上限と再試行の19項目、未認定の成分がある場合の停止など11項目に合格。[専用Caseの8 m/s](https://github.com/YUKIKEDA/UVLAS/pull/999)で7反復32作用、1候補と共役を取得（1,368.095秒） | 全成分の誤差を含めた物理残差を確認 |
-| ⑩ 刻みを半分にしても同じモードを追えるか | [6 m/sで保持時間0.5秒を固定](https://github.com/YUKIKEDA/UVLAS/blob/0a063435ac8241f2a08a25ae31deaea94bccea35/docs/verification/G4/refinement/README.md)。刻み0.25秒と0.125秒で各2候補を保存。主値の周波数の絶対値は0.35837→0.38309 Hz、成長率差は+0.05746毎秒。製品の復元処理と取り出し後の比較が一致。荷重48端点と周波数など16区間を独立計算で照合 | [通常刻みの6→7 m/s](https://github.com/YUKIKEDA/UVLAS/blob/af9ec45379c9ab3131647306f9cadf12ca247602/docs/verification/G4/refinement/README.md)でも荷重48端点を照合。粗密間でも速度間でも4組とも変位MACの下限を満たし、対応は未確定。[位相の折り返し](https://github.com/YUKIKEDA/UVLAS/blob/f930de25945b541f732a653004908995f7a04e64/docs/verification/G4/multiplier-rates.md)を4,096通りと格子外の2例で検査。7、8 m/sの粗密比較、8行の後流での収束と絶対周波数の判定が残る |
+| ⑩ 刻みを半分にしても同じモードを追えるか | [6 m/sで保持時間0.5秒を固定](https://github.com/YUKIKEDA/UVLAS/blob/0a063435ac8241f2a08a25ae31deaea94bccea35/docs/verification/G4/refinement/README.md)。刻み0.25秒と0.125秒で各2候補を保存。主値の周波数の絶対値は0.35837→0.38309 Hz、成長率差は+0.05746毎秒。製品の復元処理と取り出し後の比較が一致。荷重48端点と周波数など16区間を独立計算で照合 | [通常刻みの6→7 m/s](https://github.com/YUKIKEDA/UVLAS/blob/af9ec45379c9ab3131647306f9cadf12ca247602/docs/verification/G4/refinement/README.md)でも荷重48端点を照合。粗密間でも速度間でも4組とも変位MACの下限を満たし、対応は未確定。[位相の折り返し](https://github.com/YUKIKEDA/UVLAS/blob/f930de25945b541f732a653004908995f7a04e64/docs/verification/G4/multiplier-rates.md)を4,096通りと格子外の2例で検査。[7 m/sの2行と4行](https://github.com/YUKIKEDA/UVLAS/blob/8b9dc5817278ebd0aaa1669dbf1da0ac7dd893eb/docs/verification/G4/refinement/README.md)でも復元と別々の取り出しが一致。候補0どうしで周波数差0.02475 Hz、成長率差+0.05695毎秒。8 m/sの粗密比較、8行の後流での収束と絶対周波数の判定が残る |
 | ⑪ 後流8行で計算できるか | 保持時間0.5秒を固定し、[6 m/sの静的な正則性](https://github.com/YUKIKEDA/UVLAS/blob/7bb18f0e341242f684c0b5bac4efc72f03a25cb7/docs/verification/G4/history-rank.md)は平衡と履歴の準備を含め、4行（0.125秒刻み）で304秒、8行（0.0625秒刻み）で706秒かけて確認した。各条件で1回測定した。8行の[全履歴1,028成分のうち1方向](https://github.com/YUKIKEDA/UVLAS/blob/807f6ba1ff7f51dd6c7102d4484d62022ed3fe3f/docs/verification/G4/mapping-radii.md)で元の方程式506行を確認した。[遠方の求積結果を優先して保持](https://github.com/YUKIKEDA/UVLAS/blob/0a063435ac8241f2a08a25ae31deaea94bccea35/docs/verification/G4/station-terms.md)し、同じ1方向で1,559行が一致。準備込み249秒から178秒（各1回） | [4行と8行の次数上限を1,028に統一](https://github.com/YUKIKEDA/UVLAS/blob/0a063435ac8241f2a08a25ae31deaea94bccea35/docs/verification/G4/refinement/inputs.py)して計算中。固有対と物理残差の照合が残る |
 
 同じ平衡で[右前処理の分解とPGの接線を再利用](https://github.com/YUKIKEDA/UVLAS/pull/965)した。論理CPUを固定し、同じ方向の正負を与えた3巡の最短時間は、統合前36.3683秒、G3の高速化を統合後24.4449秒、再利用後16.5447秒だった。892成分は3版で一致した。[荷重下の統合試験](https://github.com/YUKIKEDA/UVLAS/pull/966)では探索空間3で6作用、175.658秒、収束0件だった。別の混合方向では[PGの双対変換と反力の再構成を短縮](https://github.com/YUKIKEDA/UVLAS/pull/970)し、3巡の最短が20.2445秒から16.0965秒になった。全892成分が各巡で一致した。
@@ -262,6 +262,11 @@ G2では梁の独立検証を終えた。G4では既知の全根と照合し、[
 [後桁ウェブとリブの内部22,428成分](https://github.com/YUKIKEDA/UVLAS/blob/4df3d62ea5f98aa591695f32e56822b3b4e43551/docs/verification/G5/aircraft-five-jet-inner-rd/README.md)も正定値分解に成功した。
 荷重に対する相対残差は6.98×10⁻¹⁶以下。係数の復元誤差は16点で1.36×10⁻⁶、18点で0.00322となり、両方とも目標を超えた。
 リブ内部の内力は18点との相対差が1.71×10⁻¹²で未達。外板と前桁につながる境界の寄与は含まない。
+
+[主翼84,051成分の接続](https://github.com/YUKIKEDA/UVLAS/blob/6347fa38518f07cd50edb7948c294843fc7772b9/docs/verification/G5/aircraft-five-jet-junction-rd/README.md)では、
+16点同士の内力差は4.67×10⁻¹⁶、18点との内力差は8.06×10⁻¹²だった。
+18点との仕事の差は主翼全体で3.44×10⁻¹³だが、リブの交差項では1.24×10⁻⁸に達する。
+リブの171組のうち43組は、外板とは別の区間の前桁節点も使う。
 
 ## G6　配布と受入
 
