@@ -134,4 +134,58 @@ TEST_CASE("Rate conversion rejects invalid time and nonfinite words", "[J1-D07][
     REQUIRE_FALSE(cancelled);
     REQUIRE(cancelled.error().code == Code::Cancelled);
 }
+TEST_CASE("Half-step matching retains relative turns and cycles per second", "[J1-D07][N4-06]") {
+    const Ref pi = acos(Ref(-1));
+    const Q step(1, 4);
+    for (double sign : {-1., 1.}) {
+        // The fine phase is ±3pi/4, and the coarse principal phase has
+        // the opposite sign. Both represent three cycles per second.
+        const Multiplier coarse{{0, 0}, {-sign, 0}}, fine{{-1, 0}, {sign, 0}};
+        const auto match = compare_half_step(coarse, fine, step);
+        REQUIRE(match);
+        REQUIRE(match->coarse_turns == sign);
+        REQUIRE(match->angular_difference == RateInterval{});
+        encloses(match->coarse_hz, 3);
+        encloses(match->fine_hz, 3);
+        const auto cut = compare_half_step({{-1, 0}, {}}, {{}, {sign, 0}}, step);
+        REQUIRE(cut);
+        REQUIRE(cut->coarse_turns == (sign > 0 ? 0 : -1));
+        encloses(cut->coarse_hz, 2);
+        encloses(cut->fine_hz, 2);
+        REQUIRE(cut->angular_difference == RateInterval{});
+        const auto shifted = compare_half_step({{2, 0}, {sign, 0}}, {{1, 0}, {sign, 0}}, step);
+        REQUIRE(shifted);
+        REQUIRE(shifted->coarse_turns == 0);
+        encloses(shifted->coarse_hz, 2 * atan(Ref(1) / 2) / pi);
+        encloses(shifted->fine_hz, 1);
+        encloses(shifted->angular_difference, sign * 4 * atan(Ref(2)));
+        // Only the low word moves the fine phase from the exact tie.
+        const auto edge = compare_half_step({{1, 0}, {}}, {{0, sign * 0x1p-90}, {1, 0}}, step);
+        REQUIRE(edge);
+        REQUIRE(edge->coarse_turns == (sign > 0 ? 0 : 1));
+        encloses(edge->coarse_hz, sign > 0 ? 0 : 4);
+        encloses(edge->angular_difference, sign * 8 * atan(ldexp(Ref(1), 90)));
+    }
+}
+TEST_CASE("Half-step comparison rejects absent and equally close aliases", "[J1-D07][N4-08]") {
+    const Multiplier one{{1, 0}, {}}, axis{{}, {1, 0}};
+    for (const auto& r :
+         {compare_half_step({}, one, 1), compare_half_step(one, {}, 1),
+          compare_half_step(one, axis, 1), compare_half_step({{-1, 0}, {}}, one, 1)}) {
+        REQUIRE_FALSE(r);
+        REQUIRE(r.error().code == Code::EigenCoverageUnresolved);
+    }
+    const auto bad_step = compare_half_step(one, one, 0);
+    REQUIRE_FALSE(bad_step);
+    REQUIRE(bad_step.error().code == Code::InvalidInput);
+    const auto inf = std::numeric_limits<double>::infinity();
+    const auto nonfinite = compare_half_step(one, {{1, inf}, {}}, 1);
+    REQUIRE_FALSE(nonfinite);
+    REQUIRE(nonfinite.error().code == Code::Nonfinite);
+    std::stop_source source;
+    source.request_stop();
+    const auto cancelled = compare_half_step(one, one, 1, source.get_token());
+    REQUIRE_FALSE(cancelled);
+    REQUIRE(cancelled.error().code == Code::Cancelled);
+}
 } // namespace

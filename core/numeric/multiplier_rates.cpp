@@ -113,6 +113,48 @@ Result<MultiplierRates> multiplier_rates(Multiplier z, const Q& step,
 } catch (...) {
     return std::unexpected(Failure(Code::PrecisionUnresolved, "j1.multiplier_rates"));
 }
+Result<StepPhase> compare_half_step(Multiplier coarse, Multiplier fine, const Q& step,
+                                    const std::stop_token& stop) noexcept try {
+    if (stop.stop_requested())
+        throw Code::Cancelled;
+    if (step <= 0)
+        throw Code::InvalidInput;
+    const Q a = exact(coarse.real), b = exact(coarse.imag);
+    const Q x = exact(fine.real), y = exact(fine.imag);
+    // Arg(fine^2 * conj(coarse)) is the wrapped difference. Form the
+    // product exactly: subtracting rounded arguments can lose the sign
+    // across the cut, including when the low word alone breaks the tie.
+    const Q u = x * x - y * y, v = 2 * x * y;
+    const Q real = u * a + v * b, imag = v * a - u * b;
+    if (imag == 0 && real <= 0)
+        throw Code::EigenCoverageUnresolved;
+    const I delta = argument(real, imag, stop);
+    const I c = argument(a, b, stop), f = scale(argument(x, y, stop), 2);
+    const I winding = add(add(f, scale(c, -1)), scale(delta, -1));
+    const I pi = argument(-1, 0, stop);
+    // The winding is exactly one of -2pi, 0 and 2pi.
+    int turns = 0;
+    if (winding.lower > pi.upper)
+        turns = 1;
+    else if (winding.upper < -pi.upper)
+        turns = -1;
+    else if (winding.lower <= -pi.lower || winding.upper >= pi.lower)
+        throw Code::PrecisionUnresolved;
+    auto hz = [&](const I& angle) -> I {
+        const Q low = angle.lower > 0 ? angle.lower : angle.upper < 0 ? Q(-angle.upper) : Q(0);
+        const Q high = std::max(abs(angle.lower), abs(angle.upper));
+        return {low / (2 * pi.upper * step), high / (2 * pi.lower * step)};
+    };
+    return StepPhase{turns, scale(delta, 1 / step), hz(add(c, scale(pi, 2 * turns))), hz(f)};
+} catch (Code code) {
+    return std::unexpected(Failure(code, "j1.half_step"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "j1.half_step"));
+} catch (const std::length_error&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "j1.half_step"));
+} catch (...) {
+    return std::unexpected(Failure(Code::PrecisionUnresolved, "j1.half_step"));
+}
 Result<CheckedRates> with_rates(Result<PairCheck>&& checked,
                                 const boost::multiprecision::cpp_rational& step,
                                 const std::stop_token& stop) noexcept {

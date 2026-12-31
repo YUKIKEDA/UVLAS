@@ -28,4 +28,19 @@ struct RefinementMatch {
 compare_displacements(RefinementPoint coarse, RefinementPoint fine, structure::PgTraceLimits,
                       checkpoint_detail::RequirementLimits, numeric::SubspaceLimits,
                       const std::stop_token& = {}) noexcept;
+// All combinations inside each displacement group, including ambiguous
+// pairs. A missing phase means a zero multiplier or an equidistant alias.
+// No uniqueness or physical qualification follows from a relative turn.
+struct RelativePhase {
+    std::size_t group, coarse, fine;
+    std::optional<numeric::StepPhase> phase;
+};
+struct StepComparison {
+    RefinementMatch displacement;
+    std::vector<RelativePhase> pairs;
+};
+[[nodiscard]] numeric::Result<StepComparison>
+compare_steps(RefinementPoint coarse, RefinementPoint fine, structure::PgTraceLimits,
+              checkpoint_detail::RequirementLimits, numeric::SubspaceLimits,
+              const std::stop_token& = {}) noexcept;
 } // namespace uvlas::io
