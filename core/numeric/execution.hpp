@@ -25,6 +25,16 @@ public:
     inspect(const std::stop_token& stop, Clock::time_point now = Clock::now()) const noexcept;
     [[nodiscard]] Result<void> begin_iteration(const std::stop_token& stop,
                                                Clock::time_point now = Clock::now()) noexcept;
+    // Child solves share this origin. Only time spent in earlier processes
+    // has already been deducted from the local deadline.
+    struct Window {
+        Clock::time_point origin;
+        ExecutionRecord cumulative;
+        std::uint64_t available_nanoseconds;
+    };
+    [[nodiscard]] Window window() const noexcept {
+        return {start_, record_, available_};
+    }
     ExecutionBudget(ExecutionBudget&&) noexcept = default;
     ExecutionBudget& operator=(ExecutionBudget&&) noexcept = default;
 
