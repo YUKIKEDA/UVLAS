@@ -52,8 +52,8 @@ bool same(transfer::Key a, transfer::Key b) {
     a.trial = b.trial;
     return a == b;
 }
-using force_detail::assemble;
 using force_detail::cap;
+using force_detail::Projection;
 } // namespace
 struct FrameBuilder {
     static Owner make(const TransientModel& model, transfer::Key key, flow::WakeGrowth::Owner wake,
@@ -377,8 +377,10 @@ transient_action(const TransientModel& model, const TransientInput& x, const Tra
                                                          limits.tangent_residual_scale, stop,
                                                          point && window ? &flow_point : nullptr));
         auto loads = take(plate_forces(motion, flow_result, limits.mapping.actions, stop));
-        auto f = assemble(chart, state.load, loads.value, limits.value, work, 0, &bound);
-        auto df = assemble(chart, delta.load, loads.derivative, limits.derivative, work, 0, &bound);
+        Projection value(chart, state.load, loads.value, limits.value, work, bound);
+        Projection derivative(chart, delta.load, loads.derivative, limits.derivative, work, bound);
+        auto f = value.initial(limits.projection.has_value());
+        auto df = derivative.initial(limits.projection.has_value());
         Bdf2Point pending;
         auto* retained = reuse ? &point->plate_ : &pending;
         auto structure_result = take(plate_bdf2(
@@ -387,12 +389,8 @@ transient_action(const TransientModel& model, const TransientInput& x, const Tra
             {parent.current(), parent.earlier()}, stencil, limits.plate, stop, limits.projection,
             point ? retained : nullptr));
         if (limits.projection) {
-            f.width = assemble(chart, state.load, loads.value, limits.value, work,
-                               structure_result.internal_width, &bound)
-                          .width;
-            df.width = assemble(chart, delta.load, loads.derivative, limits.derivative, work,
-                                structure_result.derivative_width, &bound)
-                           .width;
+            f.width = value.width(structure_result.internal_width);
+            df.width = derivative.width(structure_result.derivative_width);
         }
         const auto& endpoint = structure_result.value.endpoint;
         storage<PgTriple>(work, 2 * (endpoint.position.size() + endpoint.velocity.size()), 3);
