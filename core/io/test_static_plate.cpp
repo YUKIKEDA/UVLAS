@@ -1221,10 +1221,8 @@ TEST_CASE("Closed wake shape checks regularity dimensions before any matrix allo
     REQUIRE(read_flutter_arnoldi(*quarter, 1028, admission));
     REQUIRE_FALSE(read_flutter_arnoldi(*quarter, 1029, admission));
 }
-void check_rank_rows(const std::string& label, unsigned rows, std::size_t order,
-                     std::size_t history) {
-    namespace num = uvlas::numeric;
-    auto cfg = run_limits();
+CaseHistory::Owner prepare_rank_rows(const std::string& label, unsigned rows, std::size_t order,
+                                     std::size_t history, StaticRunLimits& cfg) {
     cfg.wake_intervals = rows;
     auto input = flutter_point(label, 1, 6);
     REQUIRE(input);
@@ -1245,6 +1243,14 @@ void check_rank_rows(const std::string& label, unsigned rows, std::size_t order,
     REQUIRE(h.order() == history);
     REQUIRE(h.anchor());
     REQUIRE(h.anchor()->equilibrium().wake.size() == 3 * rows);
+    return std::move(*point);
+}
+void check_rank_rows(const std::string& label, unsigned rows, std::size_t order,
+                     std::size_t history) {
+    namespace num = uvlas::numeric;
+    auto cfg = run_limits();
+    const auto point = prepare_rank_rows(label, rows, order, history, cfg);
+    const auto& h = *point;
     const num::ComparisonLimits budget{order, 64ULL << 20, 100000000, 32768};
     auto small = budget;
     --small.order;
@@ -1271,6 +1277,52 @@ TEST_CASE("Four age rows retain all twelve stationary wake vertices in the local
 TEST_CASE("Eight age rows retain all twenty-four stationary wake vertices in the local rank",
           "[.history-rank-eight][CS-02][J1-D04][J1-D08]") {
     check_rank_rows("solve-flutter-quarter-wide-search", 8, 290, 1028);
+}
+TEST_CASE("Eight age rows advance a previous survivor perturbation through a closed history",
+          "[.history-quarter-rows][CS-02][J1-D04][J1-D05][UW-D04]") {
+    auto cfg = run_limits();
+    const auto point = prepare_rank_rows("solve-flutter-quarter-wide-search", 8, 290, 1028, cfg);
+    auto& op = *point;
+    std::vector<uvlas::numeric::WordPair> direction(op.order());
+    constexpr std::size_t material = 12 * 72 + 4;
+    direction[material + 3 * 6 + 3].hi = 0x1p-9;
+    const auto width = Rational(1, boost::multiprecision::cpp_int(1) << 80);
+    const auto result = op.apply(direction, width);
+    if (!result)
+        FAIL(result.error().operation.data() << " code " << static_cast<int>(result.error().code));
+    REQUIRE(result->step.maximum_scaled <= 1);
+    const auto& action = result->step.action;
+    const auto& primal = action.structure.value;
+    const auto& tangent = action.structure.derivative;
+    auto grid = op.model().grid;
+    grid.key = op.endpoint().key;
+    const auto measured = j1::column_test::take(j1::mapping::measured_wing(
+        op.model().plate.trial.patch, grid,
+        {grid.key, primal.position, primal.endpoint.velocity, {1}},
+        {grid.key, tangent.position, tangent.endpoint.velocity, {1}}, op.limits().mapping));
+    std::vector<uvlas::aero::Position> motion;
+    for (const auto& row : result->step.next.material)
+        motion.push_back(row.position);
+    // The sole input perturbation is in a previous position. No
+    // parent position, velocity or circulation changes at birth.
+    const auto mapped =
+        j1::mapping::endpoint_radii(op.model(), op.endpoint(), op.limits(), measured, action.flow,
+                                    motion, nullptr, {2, 131072, 1000000});
+    if (!mapped)
+        FAIL(mapped.error().operation.data() << " code " << static_cast<int>(mapped.error().code));
+    REQUIRE(mapped->transport.size() == 24);
+    for (const auto& width_si : mapped->transport)
+        REQUIRE(width_si > 0);
+    REQUIRE(result->step.next.material.size() == 24);
+    const auto rows = j1::column_test::take(
+        j1::history_residuals(op.model(), result->step, op.limits().plate.integration));
+    REQUIRE(rows.size() == 506);
+    auto count = [&](j1::HistoryEquation kind) {
+        return std::count_if(rows.begin(), rows.end(),
+                             [&](const auto& row) { return row.equation == kind; });
+    };
+    REQUIRE(count(j1::HistoryEquation::BirthDistance) == 9);
+    REQUIRE(count(j1::HistoryEquation::Bdf2Speed) == 63);
 }
 TEST_CASE("Loaded flutter continuation retains each requested speed after arclength correction",
           "[CS-02][J1-D04][J1-D08][N4-05]") {
