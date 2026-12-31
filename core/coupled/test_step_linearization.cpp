@@ -71,6 +71,60 @@ struct TestStep {
         return take(j1::advance_transient(t.model, forcing(p), controls)).recovered.candidate;
     }
 };
+TEST_CASE("Uniform PG radius propagation preserves the complete projected width and budget",
+          "[coupled][J1-D01][J1-D05][J1-D08]") {
+    const auto& p = plate();
+    const auto& chart = p.chart;
+    const PgValues external(p.reference.size());
+    const PgChartInput load{chart.data().id, external};
+    const std::stop_token stop;
+    const Q large(boost::multiprecision::cpp_int(1) << 4096);
+    const j1::ForceCaps caps{large, large};
+    using j1::force_detail::assemble;
+    using j1::force_detail::Projection;
+    const auto test = [&](std::uint64_t bits, const Q& internal, const Q& fraction) {
+        auto budget_limit = cap;
+        budget_limit.integer_bits = bits;
+        j1::PlateForces air{external, external};
+        for (std::size_t k = 0; k < external.size(); ++k)
+            air.width[k] = {Q(k + 1, 13), Q(k % 9, 71), fraction * (k + 1)};
+        chart_detail::Work before{budget_limit, stop}, after{budget_limit, stop};
+        Projection current(chart, load, air, caps, after, cap);
+        const auto plain = assemble(chart, load, air, caps, before, 0, &cap);
+        const auto initial = current.initial(true);
+        REQUIRE(initial.total == plain.total);
+        REQUIRE(initial.width == plain.width);
+        const auto wide = chart_detail::attempt(
+            [&] { return assemble(chart, load, air, caps, before, internal, &cap).width; });
+        const auto compact = chart_detail::attempt([&] { return current.width(internal); });
+        REQUIRE(compact.has_value() == wide.has_value());
+        REQUIRE(before.actions == after.actions);
+        REQUIRE(before.bytes == after.bytes);
+        if (!wide) {
+            REQUIRE(compact.error().code == wide.error().code);
+            REQUIRE(compact.error().operation == wide.error().operation);
+            return false;
+        }
+        REQUIRE(*compact == *wide);
+        budget_limit.actions = before.actions - 1;
+        chart_detail::Work short_work{budget_limit, stop};
+        const auto denied = chart_detail::attempt([&] {
+            Projection tight(chart, load, air, caps, short_work, cap);
+            (void)tight.initial(true);
+            return tight.width(internal);
+        });
+        REQUIRE_FALSE(denied);
+        REQUIRE(denied.error().code == uvlas::numeric::Code::ResourceExceeded);
+        return true;
+    };
+    REQUIRE(test(65536, 1 / large, Q(1, 19)));
+    REQUIRE(test(65536, 0, Q(1, 19)));
+    // An input wider than a quarter of the integer cap forces the
+    // intermediate check back to the full three-component sum.
+    REQUIRE(test(16384, Q(1, 7), 1 / large));
+    REQUIRE_FALSE(test(16384, 1 / (large * large * large * large), Q(1, 19)));
+}
+
 TEST_CASE("The free material stencil shifts a perturbed parent inflow through birth and BDF2",
           "[J1-D05][J1-D01][UW-D04]") {
     TestStep s(flow::Transport::Free);
