@@ -1006,7 +1006,8 @@ TEST_CASE("A loaded free age equilibrium holds its closed material window for on
         // physical error allowance transformed by the same diagonal.
         REQUIRE(abs(6 * (Q(response.hi) + Q(response.lo)) - dx) <= Q(1, 10000000000LL));
         uvlas::numeric::EigenStamp stamp{x.key.model, x.key.trial, x.key.generation, 1, 2, 3, 4, 5};
-        const j1::HistoryView view{model, x, {2}, policy, c, stamp, nullptr};
+        j1::FixedAgeWorkspace shared;
+        const j1::HistoryView view{model, x, {2}, policy, c, stamp, nullptr, &shared};
         const j1::RitzHistory op(view, 1e-12);
         REQUIRE(op.order() == input.size());
         std::vector<double> direction(op.order()), candidate(op.order(), -9);
@@ -1037,7 +1038,30 @@ TEST_CASE("A loaded free age equilibrium holds its closed material window for on
         // Even an unchanged stamp cannot justify reusing a different PG load.
         t.zero.front()[0] = Q(1, 1LL << 40);
         const auto altered = op.apply(direction, candidate, {});
+        // The physical check must observe the same retained primal after
+        // the Ritz action. A fresh workspace would miss this stale load.
+        auto native_input = input;
+        native_input[source].hi *= diagonal[source];
+        auto physical = [&] {
+            return j1::apply_history_vector(model, x, {2}, native_input, width, c, {}, nullptr,
+                                            &shared);
+        };
+        const auto stale_load = physical();
+        REQUIRE_FALSE(stale_load);
+        REQUIRE(stale_load.error().code == Code::StaleGeneration);
         t.zero.front()[0] = 0;
+        const auto again = take(physical());
+        REQUIRE(again.component_error == product.component_error);
+        REQUIRE(again.conversion == product.conversion);
+        REQUIRE(again.step.products == product.step.products);
+        REQUIRE(again.step.maximum_scaled == product.step.maximum_scaled);
+        REQUIRE(again.values.size() == product.values.size());
+        for (std::size_t i = 0; i < again.values.size(); ++i) {
+            REQUIRE(std::bit_cast<std::uint64_t>(again.values[i].hi) ==
+                    std::bit_cast<std::uint64_t>(product.values[i].hi));
+            REQUIRE(std::bit_cast<std::uint64_t>(again.values[i].lo) ==
+                    std::bit_cast<std::uint64_t>(product.values[i].lo));
+        }
         REQUIRE_FALSE(altered);
         REQUIRE(altered.error().code == Code::StaleGeneration);
         for (std::size_t i = 0; i < candidate.size(); ++i)

@@ -474,7 +474,8 @@ CaseHistory::extract(const coupled::j1::HistoryScaling& scales, double projectio
                                        scales,
                                        controls_,
                                        stamp,
-                                       &clock_},
+                                       &clock_,
+                                       &workspace_},
                                       projection_limit);
     auto result = numeric::largest_magnitude(op, request, limits, quota, stop);
     if (result) {

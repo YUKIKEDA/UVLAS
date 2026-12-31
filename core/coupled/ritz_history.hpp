@@ -13,6 +13,9 @@ struct HistoryView {
     const TransientControls& controls;
     const numeric::EigenStamp& live;
     numeric::ExecutionBudget* execution;
+    // Share only the implicit fixed point with subsequent physical actions.
+    // Its owner keeps the workspace alive throughout the extraction.
+    FixedAgeWorkspace* workspace{};
 };
 class RitzHistory final : public numeric::ScaledAction {
 public:

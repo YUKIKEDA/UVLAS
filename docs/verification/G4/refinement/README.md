@@ -370,3 +370,40 @@ python3 -B "$scripts/check_extensions.py" cli-3.json "$old/results/status.json" 
 Linux、GCC 14、Releaseで、3条件を復元する試験は両系列で計1,283項目、
 境界での停止を含む `mapping_radii` は3件138項目が通った。中間の添字が違う組、第三の記録の欠落・取り違え、
 記憶領域不足、時間切れ、中止も検査した。
+
+### 6 m/sで時間刻みを2回半減した結果
+
+迎角+1度、保持時間0.5秒を固定した。8行のCLIは第1世代の保存までに5反復、
+7,648.633秒を使った。残りは3,151.367秒で、上端8 m/sにはまだ達していない。
+この実行は[単点試験](../quarter-history.md)とは別である。
+
+| 後流の行数 | 刻み、秒 | 主値の周波数の絶対値、Hz | 成長率、毎秒 | 物理残差の上界 |
+|---|---:|---:|---:|---:|
+| 2 | 0.25 | 0.35837159 | −0.09034709 | 3.39×10⁻¹⁴以下 |
+| 4 | 0.125 | 0.38308647 | −0.03288288 | 5.17×10⁻¹⁵以下 |
+| 8 | 0.0625 | 0.39135169 | −0.02132397 | 5.23×10⁻¹⁵以下 |
+
+後流4行と8行の比較では、製品の復元経路と、別々に取り出して比較した経路で
+626,604バイトが一致した。SHA-256は
+`6a54b1b2f8f6757ec2f30b2b28deb01a021dd65693ea764f4779f5a214892be1`。
+最大主角は約0.00006455 radだった。乗数の虚部の符号がそろう組では力とモーメントのMACが
+ともに0.99999997以上だった。逆の組では順に約0.94967、0.95053だった。
+全4組とも変位MACは0.99999以上で、Caseの下限0を満たした。
+
+中間の4行で同じ候補を通る8経路全てで、成長率の変化は毎秒+0.05746420から+0.01155892へ縮まった。
+符号付き角周波数の変化は4経路で縮まり、4経路で逆転した。3段階とも成長率の主値は負だが、
+刻みを半減したときの最後の差だけでも8行の成長率の絶対値の約54%ある。
+この差を総不確かさと見なす根拠はない。物理モードの同一性と安定性は未認定である。
+
+以下は4行と8行を保存した版で実行する。先に2行と4行を保存した版で取り出した
+`normal-1.json`、`half-1.json`、両者の比較結果 `pairs-1.json` は `earlier` に置く。
+
+~~~sh
+./export coarse checkpoint-1 >coarse-1.json
+./export fine checkpoint-1 >fine-1.json
+./restore coarse checkpoint-1 fine >restored-1.json
+./compare coarse-1.json fine-1.json >pairs-1.json
+cmp restored-1.json pairs-1.json
+python3 -B "$scripts/check_paths.py" "$earlier/normal-1.json" "$earlier/half-1.json" \
+    fine-1.json "$earlier/pairs-1.json" pairs-1.json --repeat-middle coarse-1.json
+~~~

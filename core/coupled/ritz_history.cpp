@@ -38,9 +38,9 @@ numeric::Result<void> RitzHistory::apply(std::span<const double> input, std::spa
         }
         auto scales = view_.scales;
         scales.workspace.bytes -= work.bytes;
-        const auto product =
-            apply_scaled_history(view_.model, x, view_.window, direction, scales, view_.controls,
-                                 stop, view_.execution, &reusable_);
+        const auto product = apply_scaled_history(view_.model, x, view_.window, direction, scales,
+                                                  view_.controls, stop, view_.execution,
+                                                  view_.workspace ? view_.workspace : &reusable_);
         if (!product)
             throw product.error();
         // Only the candidate-generating projection is binary64. Check

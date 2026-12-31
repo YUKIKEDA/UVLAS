@@ -19,6 +19,7 @@
 #include "io/flutter_loads.hpp"
 #include "io/flutter_mode.hpp"
 #include "io/flutter_mode_chunk.hpp"
+#include "io/flutter_normal.hpp"
 #include "io/flutter_queue_chunk.hpp"
 #include "io/flutter_refinement.hpp"
 #include "io/flutter_scan_chunk.hpp"
@@ -2131,6 +2132,53 @@ TEST_CASE("Flutter extraction reserves two replay tables without consuming compa
     budget.backend_estimate_bytes = std::numeric_limits<std::uint64_t>::max();
     REQUIRE(grant() == 0);
 }
+// Diagnostic-only layout binding. The digest comes entirely from the
+// prepared physical order, never from the explicit seed or its Case.
+SourceDigest target_layout(const CaseHistory& h) {
+    boost::hash2::sha2_256 hash;
+    auto word = [&](std::uint64_t value) {
+        std::array<unsigned char, 8> bytes{};
+        for (auto& b : bytes) {
+            b = static_cast<unsigned char>(value & 255U);
+            value >>= 8;
+        }
+        hash.update(bytes.data(), bytes.size());
+    };
+    const auto& w = *h.endpoint().parent->wake();
+    std::size_t n = 0;
+    auto coordinate = [&](unsigned block, auto id, auto epoch, unsigned component) {
+        word(block);
+        word(id);
+        word(epoch);
+        word(component);
+        ++n;
+    };
+    for (unsigned block = 0; block < 4; ++block)
+        for (auto id : h.model().plate.trial.chart.data().free_columns)
+            for (unsigned k = 0; k < 3; ++k)
+                coordinate(block, id, 0U, k);
+    for (const auto& g : w.circulation())
+        coordinate(4, g.face.value, 0U, 0);
+    for (const auto& g : w.prior_circulation())
+        coordinate(5, g.face.value, 0U, 0);
+    for (const auto& row : w.rows())
+        for (unsigned k = 0; k < 6; ++k)
+            coordinate(6, row.id.point.value, row.id.epoch.value, k);
+    for (const auto& band : w.bands())
+        if (band.epoch != w.material_epoch())
+            coordinate(7, band.trailing.value, band.epoch.value, 0);
+    if (n != h.order())
+        throw Code::StaleGeneration;
+    SourceDigest out{};
+    std::ranges::copy(hash.result(), out.begin());
+    return out;
+}
+std::string target_hex(const SourceDigest& digest) {
+    std::ostringstream s;
+    for (auto x : digest)
+        s << std::hex << std::setw(2) << std::setfill('0') << static_cast<unsigned>(x);
+    return s.str();
+}
 // Timing only. Every equilibrium up to the target is visited by the native
 // continuation. Skipped spectral checks do not constitute accepted spectra.
 TEST_CASE("Time one loaded target after continuous equilibrium correction",
@@ -2176,7 +2224,11 @@ TEST_CASE("Time one loaded target after continuous equilibrium correction",
             const Rational gap(1, boost::multiprecision::cpp_int(1) << 80);
             const ExtractionWork work{
                 {k.model, k.trial, k.generation, 1, 1, 1, 1, 1}, trace, gap, gap, gap, 1e-12};
-            auto owner = FlutterExtraction::prepare(std::move(h), admission, work, stop);
+            auto bound = admission;
+            bound.layout = target_layout(*h);
+            std::cout << "layout=" << target_hex(*bound.layout) << " order=" << h->order()
+                      << std::endl;
+            auto owner = FlutterExtraction::prepare(std::move(h), bound, work, stop);
             if (!owner)
                 return std::unexpected(owner.error());
             auto& point = **owner;
@@ -2184,11 +2236,21 @@ TEST_CASE("Time one loaded target after continuous equilibrium correction",
                       << point.history().limits().flow.fixed_replay_bytes.value_or(0)
                       << " remaining=" << point.policy().limits.bytes << std::endl;
             lap("prepare");
+            std::cout << "requested=" << point.policy().nev << " subspace=" << point.policy().ncv
+                      << std::endl;
             const auto batch = point.extract(stop);
             lap("extract", point.forward().used);
+            const auto& diag = batch ? batch->diagnostics : batch.error().diagnostics;
+            std::cout << "iterations=" << diag.backend_iterations.value_or(0)
+                      << " backend_actions=" << diag.backend_actions.value_or(0)
+                      << " converged=" << diag.converged.value_or(0)
+                      << " actual_actions=" << diag.actions
+                      << " estimated_bytes=" << diag.backend_estimate_bytes << std::endl;
             if (!batch)
                 return std::unexpected(batch.error().cause);
-            std::cout << "ncv=" << batch->effective_ncv << " tolerance=" << batch->tolerance
+            std::cout << "seed=" << target_hex(batch->initial_sha256)
+                      << " norm=" << batch->initial_norm << " nev=" << batch->effective_nev
+                      << " ncv=" << batch->effective_ncv << " tolerance=" << batch->tolerance
                       << " candidates=" << batch->candidates.size()
                       << " iterations=" << batch->diagnostics.backend_iterations.value_or(0)
                       << " actions=" << batch->diagnostics.actions << std::endl;
@@ -2209,8 +2271,9 @@ TEST_CASE("Time one loaded target after continuous equilibrium correction",
                       << " comparison_bytes=" << proof->comparison_bytes << std::endl;
             for (std::size_t i = 0; i < batch->candidates.size(); ++i) {
                 std::optional<num::ResidualCheck> diagnostic;
-                std::cout << "start_candidate=" << i << " value=" << batch->candidates[i].value
-                          << std::endl;
+                std::cout << "start_candidate=" << i
+                          << " added_conjugate=" << batch->candidates[i].added_conjugate
+                          << " value=" << batch->candidates[i].value << std::endl;
                 const auto pair = point.check_right(*batch, i, branch.id, stop, &diagnostic);
                 lap("physical", point.forward().used);
                 std::cout << "candidate=" << i << " accepted=" << pair.has_value();
@@ -2230,8 +2293,22 @@ TEST_CASE("Time one loaded target after continuous equilibrium correction",
                     return std::unexpected(
                         num::Failure(Code::PrecisionUnresolved, "diagnostic.inconsistent"));
                 ++checked;
-                if (pair)
+                if (pair && pair->rates.principal) {
+                    const auto& history = point.history();
+                    const auto rows =
+                        FlutterMode::normal_rows(history, pair->pair, work.stamp, trace, stop);
+                    if (!rows)
+                        return std::unexpected(rows.error());
+                    const auto valid =
+                        check_modal_normals(history.input().numerics(), pair->pair.eigenvalue,
+                                            history.endpoint().parent->wake()->circulation().size(),
+                                            *rows, trace, stop);
+                    std::cout << "normal_candidate=" << i << " valid=" << valid.has_value()
+                              << std::endl;
+                    if (!valid)
+                        return std::unexpected(valid.error());
                     ++passed;
+                }
             }
             complete = true;
             std::cout << "checked=" << checked << " passed=" << passed << " diagnostic_only=true"
