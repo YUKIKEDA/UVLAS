@@ -80,6 +80,7 @@ add_library(uvlas_operators STATIC
     io/flutter_queue_chunk.cpp
     io/critical_intervals.cpp
     io/critical_chunk.cpp
+    io/flutter_scan_chunk.cpp
     io/flutter_mode_chunk.cpp
     io/branch_metric.cpp
     io/branch_plane.cpp
@@ -358,6 +359,9 @@ add_custom_target(static_plate_fixtures
     VERBATIM)
 add_dependencies(static_plate static_plate_fixtures)
 target_compile_definitions(static_plate PRIVATE UVLAS_PLATE_INPUTS="${static_plate_inputs}")
+operator_test(flutter_scan_chunk io/test_flutter_scan_chunk.cpp)
+add_dependencies(flutter_scan_chunk static_plate_fixtures)
+target_compile_definitions(flutter_scan_chunk PRIVATE UVLAS_PLATE_INPUTS="${static_plate_inputs}")
 operator_test(static_newton coupled/test_static_newton.cpp)
 operator_test(static_policy io/test_static_policy.cpp)
 operator_test(pg_positive structure/test_pg_positive.cpp)
