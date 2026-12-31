@@ -160,13 +160,15 @@ endpoint_radii(const TransientModel& model, const TransientInput& x, const Trans
     const auto& old = *value.parent;
     const auto& now = *value.candidate;
     const auto p = value.rows.size();
-    require(p <= cap.panels && p <= (std::numeric_limits<std::size_t>::max() - 6) / 10,
-            Code::ResourceExceeded);
+    constexpr auto max = std::numeric_limits<std::size_t>::max();
+    require(p <= cap.panels && p <= (max - 2) / 2, Code::ResourceExceeded);
     const auto rows = old.material_epoch().value;
     require(p && model.grid.chordwise == 1 && model.grid.spanwise == p && now.shifted_window() &&
-                (rows == 2 || rows == 4) && now.model().transport == flow::Transport::Free &&
+                rows > 0 && now.model().transport == flow::Transport::Free &&
                 old.model().transport == flow::Transport::Free && old.epoch().value != 0,
             Code::Unsupported);
+    require(rows <= (max - 2 * (p + 1)) / (p + 1) && rows <= max / (2 * p) - 1,
+            Code::ResourceExceeded);
     const auto n = static_cast<std::size_t>(rows) * (p + 1);
     const Q h = exact(old.model().step);
     require(h > 0 && h == model.plate.step && h == exact(now.model().step) &&

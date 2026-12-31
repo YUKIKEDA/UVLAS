@@ -238,13 +238,11 @@ Result<StaticRank> static_rank(const shell::PlateTrial& trial, const FreeEquilib
     const auto& limits = cfg.tangent.value;
     require(speed > 0 && a.step > 0, Code::InvalidInput);
     require(supports_static_rank(a.chordwise, a.spanwise, a.intervals), Code::Unsupported);
+    const auto order = static_rank_order(b.free.size(), a.spanwise, a.intervals);
+    require(order && *order <= cap.order && *order <= limits.bytes / sizeof(ComparisonEntry),
+            Code::ResourceExceeded);
     const std::size_t p = a.spanwise, v = 2 * (p + 1), wake = a.intervals * (p + 1);
-    require(b.free.size() <= cap.order / 3 &&
-                b.free.size() <= std::numeric_limits<std::size_t>::max() / 6,
-            Code::ResourceExceeded);
-    const auto m = 3 * b.free.size(), n = m + p + 3 * wake;
-    require(m > 0 && n <= cap.order && n <= limits.bytes / sizeof(ComparisonEntry),
-            Code::ResourceExceeded);
+    const auto m = 3 * b.free.size(), n = *order;
     const Point x{
         trial,
         eq,

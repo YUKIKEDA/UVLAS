@@ -519,7 +519,7 @@ void loaded_window(F run, unsigned rows = 2) {
 }
 TEST_CASE("Mapping radii cover both endpoints of a loaded fixed-age birth",
           "[.mapping-parent][J1-D05][N4-07]") {
-    const auto rows = GENERATE(2U, 4U);
+    const auto rows = GENERATE(2U, 3U, 4U);
     auto check = [rows](const Trial& t, const auto& model, const auto& parent, const auto& x,
                         const auto& c, const auto&, const auto& e) {
         const auto& w = *parent->wake();

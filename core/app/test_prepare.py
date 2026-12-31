@@ -103,7 +103,9 @@ class Prepare(unittest.TestCase):
         for label, code, operation in (
             ("wide-search", 0, None),
             ("refined-free-plus", 0, None),
-            ("duration-free-plus", 2, "j1.static.rank"),
+            ("duration-free-plus", 0, None),
+            ("quarter-wide-search", 0, None),
+            ("chord-free-plus", 2, "j1.static.rank"),
             ("archive-free-zero", 0, None),
             ("visit-global-free-zero", 5, "flutter.maximum_points"),
             ("visit-local-free-zero", 5, "flutter.branch_points"),
@@ -128,7 +130,7 @@ class Prepare(unittest.TestCase):
                 self.assertEqual(set(self.model.parent.iterdir()), {self.model})
 
     def test_unsupported_rank_stops_before_extraction(self):
-        self.install("solve-flutter-duration-free-plus")
+        self.install("solve-flutter-chord-free-plus")
         answer = subprocess.run(
             [cli, "run", self.model, "--si-requirements", self.si],
             cwd=self.root,

@@ -406,12 +406,12 @@ numeric::Result<std::size_t> regular_spectrum_order(const StaticInput& input) no
                     coupled::j1::supports_static_rank(data.chordwise, data.spanwise,
                                                       data.window->intervals),
                 Code::Unsupported);
-        const std::size_t span = data.spanwise,
-                          extra = span + 3 * data.window->intervals * (span + 1);
         const auto columns = input.plate().trial().chart.data().free_columns.size();
         require(columns > 0, Code::InvalidInput);
-        require(columns <= (std::numeric_limits<std::size_t>::max() - extra) / 3, limit);
-        return 3 * columns + extra;
+        const auto order =
+            coupled::j1::static_rank_order(columns, data.spanwise, data.window->intervals);
+        require(order.has_value(), limit);
+        return *order;
     });
 }
 void flutter_detail::verify_regularity(const StaticInput& input, const Proof& proof) {

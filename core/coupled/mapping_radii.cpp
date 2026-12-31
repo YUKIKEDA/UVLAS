@@ -82,11 +82,16 @@ Envelope mapped(const Field& f) {
 }
 void geometry(const Input& in, Work& work) {
     const auto p = in.stations.size(), n = in.surface_velocity.size(), count = in.points.size();
-    if (p > work.cap.panels || p > std::numeric_limits<std::size_t>::max() / 10)
+    constexpr auto max = std::numeric_limits<std::size_t>::max();
+    if (p > work.cap.panels || p > (max - 2) / 2 || count > max - p)
         throw Code::ResourceExceeded;
-    if (!p || n != 2 * (p + 1) || in.edges.size() != 2 * p + 1 ||
-        !((count == 2 * n && in.facets.size() == 6 * p) ||
-          (count == 3 * n && in.facets.size() == 10 * p)))
+    if (!p || n != 2 * (p + 1) || count <= n || (count - n) % (p + 1) ||
+        in.edges.size() != 2 * p + 1)
+        throw Code::InvalidInput;
+    const auto rows = (count - n) / (p + 1);
+    if (rows + 1 > max / (2 * p))
+        throw Code::ResourceExceeded;
+    if (in.facets.size() != (rows + 1) * 2 * p)
         throw Code::InvalidInput;
     work.norm(in.radius);
     work.norm(in.density);
@@ -149,7 +154,9 @@ void geometry(const Input& in, Work& work) {
         if (cross(u, v) <= 2 * gap * (magnitude(u) + magnitude(v) + 2 * gap))
             throw Code::GeometryInvalid;
         // The P1 area bound cannot cover a change of the far rule.
-        if (!face.bound && diameter >= 4 * length) {
+        // Static equilibrium and its derivative use ConstantWakeColumn:
+        // only the contour kernel is evaluated, at every distance.
+        if (!in.stationary && !face.bound && diameter >= 4 * length) {
             // Certify the near branch against the actual Euclidean longest
             // edge, separately at each target. Distance to a convex face is
             // convex, so this also covers every load-edge midpoint.

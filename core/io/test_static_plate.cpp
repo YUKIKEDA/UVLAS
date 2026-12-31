@@ -1196,20 +1196,45 @@ TEST_CASE("Native flutter certifies local static regularity at a loaded requeste
               << " bytes=" << proof->comparison_bytes << " actions=" << proof->comparison_actions
               << '\n';
 }
-TEST_CASE("Four age rows retain all twelve stationary wake vertices in the local rank",
-          "[.history-rank-four][CS-02][J1-D04][J1-D08]") {
-    namespace num = uvlas::numeric;
-    STATIC_REQUIRE(j1::supports_static_rank(1, 2, 4));
-    STATIC_REQUIRE_FALSE(j1::supports_static_rank(1, 2, 3));
+TEST_CASE("Closed wake shape checks regularity dimensions before any matrix allocation",
+          "[CS-02][J1-D04][J1-D08]") {
+    constexpr auto maximum = std::numeric_limits<std::size_t>::max();
+    STATIC_REQUIRE(j1::supports_static_rank(1, 2, 1));
+    STATIC_REQUIRE(j1::supports_static_rank(1, 2, 3));
+    STATIC_REQUIRE_FALSE(j1::supports_static_rank(1, 2, 0));
     STATIC_REQUIRE_FALSE(j1::supports_static_rank(2, 2, 4));
     STATIC_REQUIRE_FALSE(j1::supports_static_rank(1, 3, 4));
+    STATIC_REQUIRE(j1::static_rank_order(72, 1, 1) == 223);
+    STATIC_REQUIRE(j1::static_rank_order(72, 2, 3) == 245);
+    STATIC_REQUIRE(j1::static_rank_order(72, 2, 8) == 290);
+    STATIC_REQUIRE_FALSE(j1::static_rank_order(72, 2, maximum));
+    STATIC_REQUIRE_FALSE(j1::static_rank_order(maximum, 2, 8));
+    STATIC_REQUIRE_FALSE(j1::static_rank_order(72, maximum, 3));
+    auto point = flutter_point("solve-flutter-refined-wide-search", 1, 6);
+    REQUIRE(point);
+    const auto rejected = read_flutter_arnoldi(*point, 1028, admission);
+    REQUIRE_FALSE(rejected);
+    REQUIRE(rejected.error().code == uvlas::numeric::Code::ResourceExceeded);
+    auto quarter = flutter_point("solve-flutter-quarter-wide-search", 1, 6);
+    REQUIRE(quarter);
+    REQUIRE(regular_spectrum_order(*quarter) == 290);
+    REQUIRE(read_flutter_arnoldi(*quarter, 1028, admission));
+    REQUIRE_FALSE(read_flutter_arnoldi(*quarter, 1029, admission));
+}
+void check_rank_rows(const std::string& label, unsigned rows, std::size_t order,
+                     std::size_t history) {
+    namespace num = uvlas::numeric;
     auto cfg = run_limits();
-    cfg.wake_intervals = 4;
-    auto input = flutter_point("solve-flutter-refined-wide-search", 1, 6);
+    cfg.wake_intervals = rows;
+    auto input = flutter_point(label, 1, 6);
     REQUIRE(input);
-    REQUIRE(regular_spectrum_order(*input) == 254);
+    REQUIRE(regular_spectrum_order(*input) == order);
+    REQUIRE(input->plate().input().data().window->intervals == rows);
+    const auto policy = read_flutter_arnoldi(*input, history, admission);
+    REQUIRE(policy);
+    REQUIRE(policy->limits.order == (rows == 8 ? 1028 : 1000));
     auto controls = history_controls(cfg);
-    const auto tolerance = material_transport(input->numerics(), Rational(1, 8));
+    const auto tolerance = material_transport(input->numerics(), Rational(1, 2 * rows));
     REQUIRE(tolerance);
     controls.endpoint.flow.growth.transport = *tolerance;
     const uvlas::coupled::transfer::Key key{3, 4, 1, 5, 6};
@@ -1217,26 +1242,35 @@ TEST_CASE("Four age rows retain all twelve stationary wake vertices in the local
     if (!point)
         FAIL(point.error().operation.data() << " code " << static_cast<int>(point.error().code));
     const auto& h = **point;
-    REQUIRE(h.order() == 948);
-    REQUIRE(h.anchor()->equilibrium().wake.size() == 12);
-    const num::ComparisonLimits budget{254, 64ULL << 20, 100000000, 32768};
+    REQUIRE(h.order() == history);
+    REQUIRE(h.anchor());
+    REQUIRE(h.anchor()->equilibrium().wake.size() == 3 * rows);
+    const num::ComparisonLimits budget{order, 64ULL << 20, 100000000, 32768};
     auto small = budget;
     --small.order;
     const auto rejected = h.verify_regularity(cfg.solver, small);
     REQUIRE_FALSE(rejected);
     REQUIRE(rejected.error().code == Code::ResourceExceeded);
-    std::cout << "prepared, checking all 254 state columns and speed" << std::endl;
+    std::cout << "prepared, checking all " << order << " state columns and speed" << std::endl;
     auto proof = h.verify_regularity(cfg.solver, budget);
     if (!proof)
         FAIL(proof.error().operation.data() << " code " << static_cast<int>(proof.error().code));
     REQUIRE(proof->rank.kind == num::BranchKind::Regular);
-    REQUIRE(proof->rank.state.lower == 254);
-    REQUIRE(proof->rank.augmented.lower == 254);
+    REQUIRE(proof->rank.state.lower == order);
+    REQUIRE(proof->rank.augmented.lower == order);
     REQUIRE(proof->rank.contraction);
     REQUIRE(*proof->rank.contraction < 1);
     std::cout << "q=" << std::setprecision(17) << proof->rank.contraction->convert_to<double>()
               << " bytes=" << proof->comparison_bytes << " actions=" << proof->comparison_actions
               << std::endl;
+}
+TEST_CASE("Four age rows retain all twelve stationary wake vertices in the local rank",
+          "[.history-rank-four][CS-02][J1-D04][J1-D08]") {
+    check_rank_rows("solve-flutter-refined-wide-search", 4, 254, 948);
+}
+TEST_CASE("Eight age rows retain all twenty-four stationary wake vertices in the local rank",
+          "[.history-rank-eight][CS-02][J1-D04][J1-D08]") {
+    check_rank_rows("solve-flutter-quarter-wide-search", 8, 290, 1028);
 }
 TEST_CASE("Loaded flutter continuation retains each requested speed after arclength correction",
           "[CS-02][J1-D04][J1-D08][N4-05]") {

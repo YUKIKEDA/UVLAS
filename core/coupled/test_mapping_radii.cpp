@@ -208,6 +208,60 @@ TEST_CASE("Four age rows certify proximity per triangle without a diameter short
     in.facets = in.facets.first(8);
     REQUIRE_FALSE(propagate(in, cap));
 }
+TEST_CASE("Complete wake rows share the static contour bound without changing the dynamic cutoff",
+          "[J1-D04][J1-D05][N4-07]") {
+    for (std::size_t rows : {1U, 3U, 8U}) {
+        CAPTURE(rows);
+        Strip data(1);
+        auto& x = data.input;
+        data.points.resize(2 * (rows + 2));
+        data.facets.resize(2 * (rows + 1));
+        x.points = data.points;
+        x.facets = data.facets;
+        for (std::size_t j = 0; j < rows + 2; ++j) {
+            const auto i = 2 * j;
+            const Q offset = j ? 1 + Q(3 * (j - 1), 8) : Q{};
+            data.points[i].value = {offset, 0, 0};
+            data.points[i + 1].value = {offset, Q(1, 2), 0};
+            if (j <= rows) {
+                data.facets[i] = {j == 0, {i, i + 3, i + 1}};
+                data.facets[i + 1] = {j == 0, {i, i + 2, i + 3}};
+            }
+        }
+        data.edges[0] = {0, 1};
+        data.edges[1] = {1, 3};
+        data.edges[2] = {0, 2};
+        auto& station = data.stations.front();
+        station.position.value = {Q(1, 2), Q(1, 4), 0};
+        station.chord.value = {1, 0, 0};
+        station.span.value = {0, 1, 0};
+        data.points[0].gap = Q(1, Z(1) << 100);
+        x.direction_strength = 1;
+        x.stationary = true;
+        const auto stat = propagate(x, cap);
+        REQUIRE(stat);
+        REQUIRE(stat->material_speed.size() == 2 * rows);
+        REQUIRE(stat->trailing_speed.size() == 2);
+        for (const auto& gap : stat->material_speed)
+            REQUIRE(gap > 0);
+        x.stationary = false;
+        const auto dynamic = propagate(x, cap);
+        if (rows == 8) {
+            REQUIRE_FALSE(dynamic);
+            REQUIRE(dynamic.error().code == Code::PrecisionUnresolved);
+            REQUIRE(std::string(dynamic.error().operation.data()) == "mapping.far");
+        } else
+            REQUIRE(dynamic);
+        x.stationary = true;
+        x.points = x.points.first(data.points.size() - 1);
+        const auto partial = propagate(x, cap);
+        REQUIRE_FALSE(partial);
+        REQUIRE(partial.error().code == Code::InvalidInput);
+        x.points = data.points;
+        x.facets = x.facets.first(data.facets.size() - 1);
+        REQUIRE_FALSE(propagate(x, cap));
+    }
+}
 TEST_CASE("All PG mapping contributions reproduce the independently rounded physical rows",
           "[.mapping-replay][J1-D05][N4-07]") {
     using Clock = std::chrono::steady_clock;

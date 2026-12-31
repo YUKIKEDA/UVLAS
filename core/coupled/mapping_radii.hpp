@@ -30,14 +30,14 @@ struct Input {
     // value bounds the directional BDF2 rate of bound circulation. Its
     // equilibrium rate must be zero.
     Scalar strength, direction_strength, direction_rate;
-    // One chordwise panel, two or four free age rows, all material IDs after
+    // One chordwise panel, one or more free age rows, all material IDs after
     // surface IDs. Use the actual facets and active load edges.
     std::span<const Field> points, surface_velocity;
     std::span<const Station> stations;
     std::span<const Facet> facets;
     std::span<const std::array<std::size_t, 2>> edges;
     bool trailing_only{}; // Parent TE probes for the birth stencil.
-    bool stationary{};    // Include the TE as well as material probes.
+    bool stationary{};    // Constant wake columns; include TE and material probes.
     Scalar wind_direction{}, wind_direction_gap{}, wind_gap{};
 };
 struct Limits {

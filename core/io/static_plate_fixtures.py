@@ -63,7 +63,7 @@ def dimensions(case):
         add(layer + "/" + path, dim, n)
     add(layer + "/viscosity", (-1, 1, -1, 0), 6, 6)
     surface = "/model/aero_surfaces/0"
-    add(surface + "/chord", D, 2)
+    add(surface + "/chord", D, len(case["model"]["aero_surfaces"][0]["chord"]))
     add(surface + "/span", D, 3)
     if "material_map" in case["model"]["aero_surfaces"][0]["attachment"]:
         for i in range(3):
@@ -442,6 +442,9 @@ def make(output, label):
             eigen["limits"]["maximum_forward"] = 1
         if label in ("solve-flutter-refined-wide-search", "solve-flutter-archive-fine-free-zero"):
             analysis["step"] = 0.125
+        if label == "solve-flutter-quarter-wide-search":
+            analysis["step"] = 0.0625
+            eigen["limits"]["maximum_order"] = 1028
         if label == "solve-flutter-extract" or label.endswith("-wide-search"):
             refined = label.endswith("-wide-search")
             eigen.update(ncv=16 if refined else 8, backend_tolerance=1e-14 if refined else 1e-10)
@@ -511,6 +514,9 @@ def make(output, label):
         analysis["step"] = 0.125
     if label == "solve-flutter-duration-free-plus":
         analysis["wake"]["retention"]["duration"] = 0.375
+    if label == "solve-flutter-chord-free-plus":
+        surface["chord"] = [0, 0.5, 1]
+        piece["chord_cells"] = [0, 2]
     if label == "solve-flutter-support-free-plus":
         support["id"] = "92"
         for observation in case["observations"]:
@@ -576,6 +582,7 @@ for name in [
     "solve-flutter-mac-free-plus",
     "solve-flutter-mac-refined-free-plus",
     "solve-flutter-duration-free-plus",
+    "solve-flutter-chord-free-plus",
     "solve-flutter-anchor-free-plus",
     "solve-flutter-storage-free-plus",
     "solve-flutter-wind-free-plus",
@@ -590,6 +597,7 @@ for name in [
     "solve-flutter-extract",
     "solve-flutter-wide-search",
     "solve-flutter-refined-wide-search",
+    "solve-flutter-quarter-wide-search",
     "solve-flutter-limited",
     "solve-flutter-visit-free-zero",
     "solve-flutter-visit-global-free-zero",
