@@ -57,15 +57,16 @@ struct FlutterVisitor {
 // Visit each connected interval from its lower endpoint, using the last
 // corrected equilibrium of each branch for prediction. This does not
 // certify coverage of the intervals or the existence of a flutter boundary.
-[[nodiscard]] numeric::Result<void> visit_flutter(const io::CheckedCase&,
-                                                  const std::filesystem::path& si, FlutterVisitor&,
-                                                  const std::stop_token& = {},
-                                                  FlutterStatus* = nullptr,
-                                                  const FlutterRestart* = nullptr) noexcept;
+[[nodiscard]] numeric::Result<void> visit_flutter(
+    const io::CheckedCase&, const std::filesystem::path& si, FlutterVisitor&,
+    const std::stop_token& = {}, FlutterStatus* = nullptr, const FlutterRestart* = nullptr,
+    numeric::ExecutionBudget::Clock::time_point validated = numeric::ExecutionBudget::Clock::now(),
+    std::optional<io::SourceDigest> expected_si = {}) noexcept;
 // Return the owned mechanical sweep only after the queue has accepted
 // every point. This has no authority to declare physical coverage.
-[[nodiscard]] numeric::Result<io::FlutterTrack> track_flutter(const io::CheckedCase&,
-                                                              const std::filesystem::path& si,
-                                                              const std::stop_token& = {},
-                                                              FlutterStatus* = nullptr) noexcept;
+[[nodiscard]] numeric::Result<io::FlutterTrack>
+track_flutter(const io::CheckedCase&, const std::filesystem::path& si, const std::stop_token& = {},
+              FlutterStatus* = nullptr, const std::filesystem::path* resume = nullptr,
+              numeric::ExecutionBudget::Clock::time_point validated =
+                  numeric::ExecutionBudget::Clock::now()) noexcept;
 } // namespace uvlas::app

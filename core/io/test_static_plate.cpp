@@ -1,5 +1,6 @@
 #include "app/catalog.hpp"
 #include "app/flutter.hpp"
+#include "app/flutter_archive.hpp"
 #include "app/static_output.hpp"
 #include "coupled/advance_j1.hpp"
 #include "coupled/history_comparison.hpp"
@@ -2349,6 +2350,82 @@ TEST_CASE("Read checked modes without solving the previous equilibrium",
     REQUIRE(*encoded == saved->chunks.front());
     REQUIRE(mode_disk::commit(root, 5, mode_ids(), std::span{&*encoded, 1}, mode_plan));
 }
+TEST_CASE("Prepare a two-point archive for the public flutter resume test",
+          "[.public-flutter-save][CS-02][CS-03][IO4-06][J1-D08]") {
+    namespace app = uvlas::app;
+    namespace fs = std::filesystem;
+    namespace num = uvlas::numeric;
+    const auto root = fs::current_path();
+    const std::string label = "solve-flutter-archive-free-zero";
+    auto source = app::load_case(root / "case.json");
+    REQUIRE(source);
+    FlutterProgress progress;
+    auto session =
+        app::prepare_flutter_session(*source, root / "source.si", nullptr, progress.start);
+    if (!session)
+        FAIL(session.error().operation.data());
+    REQUIRE(session->archive);
+    auto& archive = *session->archive;
+    auto queue = FlutterQueue::make(archive.search, archive.queue);
+    REQUIRE(queue);
+    FlutterTrack track{trace, {2, 100000}};
+    CaseHistory::Parent parent;
+    for (unsigned speed : {6U, 7U}) {
+        auto next = queue->next();
+        REQUIRE(next);
+        REQUIRE(*next);
+        const auto& trial = **next;
+        REQUIRE(trial.speed == speed);
+        auto input = flutter_point(label, 1, speed, progress);
+        REQUIRE(input);
+        if (!parent) {
+            const auto clock =
+                num::ExecutionBudget::start(progress.start, input->numerics().execution);
+            REQUIRE(clock);
+            progress = FlutterProgress(*clock);
+        }
+        auto cfg = run_limits();
+        cfg.wake_intervals = 2;
+        const auto controls = history_controls(cfg);
+        const uvlas::coupled::transfer::Key k{1, trial.attempt, input->plate().input().data().shell,
+                                              1, 1};
+        auto result =
+            parent ? CaseHistory::continue_flutter(std::move(*input), k, cfg, controls, *parent)
+                   : CaseHistory::prepare_flutter(std::move(*input), k, cfg, controls);
+        REQUIRE(result);
+        auto& h = **result;
+        const auto used = h.execution();
+        REQUIRE(used);
+        progress.iterations += used->spent.iterations;
+        parent = h.anchor();
+        const auto key = h.endpoint_key();
+        auto d = h.history_diagonal(admission.each, trace.bytes);
+        REQUIRE(d);
+        const auto policy = read_flutter_arnoldi(h.input(), h.order(), admission);
+        REQUIRE(policy);
+        const ModeBinding binding{
+            trial, *policy, {key.model, key.trial, key.generation, 1, 1, 1, 1, 1},
+            *d,    key,     h.endpoint().origin};
+        // Manufactured evidence is confined to the test process. The
+        // pending point uses the actual one-action Case limit.
+        auto roots = manufactured_modes(binding);
+        const CaseHistory::Regularity proof{
+            {num::BranchKind::Regular, {236, 236}, {236, 236}, Rational(17, 31)}, 4096, 321};
+        REQUIRE(track.append(
+            archive.search, trial, h, binding.stamp, roots.size(),
+            [&](std::size_t i) -> num::Result<CheckedMode> { return std::move(roots.at(i)); }, {},
+            proof));
+        REQUIRE(archive.capture(h, binding, track.points().back(), {}));
+        REQUIRE(queue->submit(trial, trial.from ? FlutterReport::Corrected : FlutterReport::Seed));
+        auto saved = archive.publish(*queue, track, progress, {});
+        if (!saved)
+            FAIL(saved.error().operation.data()
+                 << " code " << static_cast<int>(saved.error().code));
+        REQUIRE(fs::exists(root / "history") == (speed == 7));
+    }
+    REQUIRE(fs::is_directory(root / "history" / "checkpoint-2"));
+    REQUIRE_FALSE(archive.publish(*queue, track, progress, {}));
+}
 TEST_CASE("Flutter restored track replays parent groups and visits only the pending speed",
           "[CS-02][IO4-06][J1-D07][J1-D08][N4-07]") {
     namespace num = uvlas::numeric;
@@ -2446,9 +2523,8 @@ TEST_CASE("Flutter restored track replays parent groups and visits only the pend
     REQUIRE(basis);
     auto cfg = run_limits();
     cfg.wake_intervals = 2;
-    const auto ids = flutter_fingerprints(*basis, cfg, history_controls(cfg),
-                                          {6, 8, Rational(1, 1000000000000LL), admission.each},
-                                          trace, {10000, 1ULL << 24, 10000000, admission.each});
+    const auto ids = flutter_fingerprints(*basis, cfg, history_controls(cfg), std::nullopt, trace,
+                                          {10000, 1ULL << 24, 10000000, admission.each});
     REQUIRE(ids);
     const auto current = basis->numerics().execution;
     const auto session = num::ExecutionBudget::start(

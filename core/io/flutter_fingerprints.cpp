@@ -89,7 +89,7 @@ struct Policy {
 numeric::Result<Fingerprints> flutter_fingerprints(const StaticInput& input,
                                                    const StaticRunLimits& cfg,
                                                    const j1::TransientControls& controls,
-                                                   const BranchCorrection& arc,
+                                                   const std::optional<BranchCorrection>& arc,
                                                    PgTraceLimits limits, RequirementLimits cap,
                                                    const std::stop_token& stop) noexcept {
     return trace_detail::attempt([&] {
@@ -164,7 +164,7 @@ numeric::Result<Fingerprints> flutter_fingerprints(const StaticInput& input,
             for (auto i : chart.free_columns)
                 f.word(i);
         });
-        ids[4] = group(work, Group::Algorithm, "flutter-fixed-algorithm-v1", [&](Fields& f) {
+        ids[4] = group(work, Group::Algorithm, "flutter-fixed-algorithm-v2", [&](Fields& f) {
             for (auto name : {"kind", "physics", "intervals", "step", "search", "branches"})
                 policy.write(f, field(analysis, name));
             const auto wake = field(analysis, "wake");
@@ -174,7 +174,9 @@ numeric::Result<Fingerprints> flutter_fingerprints(const StaticInput& input,
                 policy.write(f, field(numerics, name));
             f.word(cfg.wake_intervals);
             f.word(cfg.flutter_rank ? 1 : 0);
-            f.scalar(arc.tolerance);
+            f.word(arc.has_value());
+            if (arc)
+                f.scalar(arc->tolerance);
             f.word(s.iterations);
             f.word(s.line_trials);
             f.scalar(s.minimum_step);

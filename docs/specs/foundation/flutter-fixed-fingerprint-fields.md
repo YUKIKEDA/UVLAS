@@ -19,7 +19,7 @@
 | basis `j1-pg-basis-v1` | J1と同じ物理ID、開始列、列数、基底ID。基底IDは条件付けを含めて再計算し、支持の準備時と照合する |
 | material `flutter-isotropic-v1` | 板、材料、層のID。層の下端と上端の無次元座標、密度（kg/m³）、ヤング率（Pa）、ポアソン比は有理数。さらに後二者の多倍長値をJ1と同じ指数と仮数で書き、層の材料軸の direction を下記の形式で続ける。角度と初期ひずみと粘性はゼロに限る |
 | constraint `flutter-affine-chart-v1` | 支持ID、原拘束ID、固定ピボットを含むチャートID、自由列数と自由列番号列 |
-| algorithm `flutter-fixed-algorithm-v1` | 下記の探索と解法の設定、後流の区間数、局所ランク検査の有無、弧長補正の許容差（有理数）。静的Newtonの反復上限、直線探索上限、最小歩幅（有理数）、行列式の分割上限。静的・過渡の順でGMRES再始動長と作用上限。過渡Newtonの反復上限、直線探索上限、力の許容差（N）と線形補正の配分（ともに倍精度）、行列式の分割上限と空力の探索上限 |
+| algorithm `flutter-fixed-algorithm-v2` | 下記の探索と解法の設定、後流の区間数、局所ランク検査の有無、弧長補正の有無と、有効な場合だけ許容差（有理数）。静的Newtonの反復上限、直線探索上限、最小歩幅（有理数）、行列式の分割上限。静的・過渡の順でGMRES再始動長と作用上限。過渡Newtonの反復上限、直線探索上限、力の許容差（N）と線形補正の配分（ともに倍精度）、行列式の分割上限と空力の探索上限 |
 | precision `flutter-retained-v1` | 下記の尺度と観測、静的写像と空力の精度、J1の過渡端点の精度条件。続いて軸別輸送許容差の有無と、指定があれば台形則の位置（m）、BDF2の速度（m/s）の各3成分を倍精度で書く |
 | version `flutter-fixed-version-v1` | 長さ付きASCIIの `uvlas.checkpoint/1`、`flutter_anchor_v1_`、`flutter_queue_v1`、`flutter_regular_v1_`、`flutter_point_v1_`、`flutter_scan_v1_`、`resume-budget-v1`、`execution_binding_v1`、`execution_environment_v1` |
 
@@ -41,4 +41,8 @@
 
 CaseとSIの原本ダイジェストは各回の入力の組を検査するために使う。
 原本ダイジェスト、ファイルの場所、出力設定、実行資源の上限は七指紋に含めない。実行予算は[単独再開の契約](standalone-resume-contract.md)に従い別に検査する。
-この版は平衡と待ち行列の内部保存を対象とする。固有対・モード対応・臨界区間・実行環境を含む探索全体の再開は保証しない。
+固定窓の速度掃引では、七指紋の照合後に実行環境、残り予算、待ち行列、受理済みの全点の平衡・固有対、モードの対応、未解決の成長率の符号と臨界区間の記録を検査する。
+[全点の記録](../../verification/G4/flutter-directory.md)は受理済みの点数が現在の `every_steps` の倍数になったときに保存する。再開前の受理点も数える。
+既存の世代は削除せず、受理済みの点数を `every_steps` で割った商が `retain` を超えるときは `flutter.retain` で停止する。
+単独再開では CLI の `--case` と `--si-requirements`、Python の `case` と `si_requirements` を明示する。
+固定窓の条件は入力から読む。保存した探索の復元だけでは成長率の誤差や臨界速度を認定しない。

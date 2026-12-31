@@ -9,7 +9,7 @@ namespace uvlas::io {
 // speed, branch, remaining execution allowance or a saved solver state.
 [[nodiscard]] numeric::Result<Fingerprints>
 flutter_fingerprints(const StaticInput&, const StaticRunLimits&,
-                     const coupled::j1::TransientControls&, const BranchCorrection&,
+                     const coupled::j1::TransientControls&, const std::optional<BranchCorrection>&,
                      structure::PgTraceLimits, checkpoint_detail::RequirementLimits,
                      const std::stop_token& = {}) noexcept;
 } // namespace uvlas::io

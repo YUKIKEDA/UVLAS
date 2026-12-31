@@ -63,6 +63,7 @@ add_library(uvlas_operators STATIC
     io/schema.cpp
     io/schema_dimensions.cpp
     io/static_numerics.cpp
+    app/flutter_archive.cpp
     app/prepare.cpp
     app/static_output.cpp
     app/build_info.cpp
@@ -439,10 +440,16 @@ if(UVLAS_OPERATOR_PYTHON)
     add_test(NAME prepare_parity COMMAND "${Python3_EXECUTABLE}" -I -B
         "${CMAKE_CURRENT_SOURCE_DIR}/app/test_prepare.py" $<TARGET_FILE:uvlas_cli>
         "${static_plate_inputs}" $<TARGET_FILE_DIR:uvlas_python>)
+    add_test(NAME flutter_resume_process COMMAND "${Python3_EXECUTABLE}" -I -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/app/test_flutter_resume.py" $<TARGET_FILE:static_plate>
+        $<TARGET_FILE:uvlas_cli> "${static_plate_inputs}" $<TARGET_FILE_DIR:uvlas_python>)
     add_test(NAME run_parity COMMAND "${Python3_EXECUTABLE}" -I -B
         "${CMAKE_CURRENT_SOURCE_DIR}/app/test_run.py" $<TARGET_FILE:uvlas_cli>
         "${static_plate_inputs}" $<TARGET_FILE_DIR:uvlas_python>)
 else()
+    add_test(NAME flutter_resume_process COMMAND "${Python3_EXECUTABLE}" -I -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/app/test_flutter_resume.py" $<TARGET_FILE:static_plate>
+        $<TARGET_FILE:uvlas_cli> "${static_plate_inputs}")
     add_test(NAME run_cli COMMAND "${Python3_EXECUTABLE}" -I -B
         "${CMAKE_CURRENT_SOURCE_DIR}/app/test_run.py" $<TARGET_FILE:uvlas_cli> "${static_plate_inputs}")
 endif()
