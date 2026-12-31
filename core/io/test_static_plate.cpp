@@ -10,6 +10,7 @@
 #include "io/checkpoint_directory.hpp"
 #include "io/flutter_accuracy_detail.hpp"
 #include "io/flutter_arnoldi.hpp"
+#include "io/flutter_directory.hpp"
 #include "io/flutter_extraction.hpp"
 #include "io/flutter_mode.hpp"
 #include "io/flutter_mode_chunk.hpp"
@@ -2416,6 +2417,70 @@ TEST_CASE("Flutter restored track replays parent groups and visits only the pend
     REQUIRE(saved_parent);
     auto saved_queue = flutter_queue_chunk(*schedule, trace, trace.bytes);
     REQUIRE(saved_queue);
+    namespace fs = std::filesystem;
+    const auto root =
+        fs::temp_directory_path() /
+        ("uvlas-sweep-" +
+         std::to_string(num::ExecutionBudget::Clock::now().time_since_epoch().count()));
+    REQUIRE(fs::create_directory(root));
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() {
+            std::error_code ec;
+            fs::remove_all(path, ec);
+        }
+    } cleanup{root};
+    constexpr auto capacity = 16ULL << 20;
+    constexpr mode_disk::DirectoryLimits plan{
+        {uvlas::app::acquisition.input, 32ULL << 20, 16, 1, capacity, capacity},
+        32,
+        32,
+        1ULL << 26,
+        1ULL << 26};
+    const auto basis = flutter_point(label, 1, 6);
+    REQUIRE(basis);
+    auto cfg = run_limits();
+    cfg.wake_intervals = 2;
+    const auto ids = flutter_fingerprints(*basis, cfg, history_controls(cfg),
+                                          {6, 8, Rational(1, 1000000000000LL), admission.each},
+                                          trace, {10000, 1ULL << 24, 10000000, admission.each});
+    REQUIRE(ids);
+    const auto current = basis->numerics().execution;
+    const auto session = num::ExecutionBudget::start(
+        progress.start, current, num::ExecutionRecord{current, {0, progress.iterations}});
+    REQUIRE(session);
+    auto save = [&](mode_disk::DirectoryLimits storage, const CaseHistory::Parent& parent_slot) {
+        return commit_flutter(root, 7, *ids, *search, *schedule, std::span{&parent_slot, 1}, chunks,
+                              *session, trace, storage);
+    };
+    auto tight = plan;
+    tight.manifest.total_bytes = 1024;
+    REQUIRE_FALSE(save(tight, parent));
+    REQUIRE_FALSE(save(plan, {}));
+    REQUIRE(chunks.size() == 2);
+    REQUIRE(fs::is_empty(root));
+    const auto published = save(plan, parent);
+    if (!published)
+        FAIL(published.error().operation.data()
+             << " code " << static_cast<int>(published.error().code));
+    REQUIRE_FALSE(save(plan, parent));
+    REQUIRE(chunks.size() == 2);
+    const auto folder = root / "checkpoint-7";
+    auto changed = *ids;
+    changed[0][0] ^= 1;
+    const auto validated = num::ExecutionBudget::Clock::now();
+    REQUIRE_FALSE(acquire_flutter(folder, changed, plan, validated, current));
+    auto disk_state = acquire_flutter(folder, *ids, plan, validated, current);
+    REQUIRE(disk_state);
+    REQUIRE(disk_state->saved.manifest == published->manifest);
+    REQUIRE(disk_state->saved.number == 7);
+    REQUIRE(disk_state->parents.size() == 1);
+    REQUIRE(disk_state->parents.front() == *saved_parent);
+    REQUIRE(disk_state->schedule == *saved_queue);
+    REQUIRE(disk_state->spectra == chunks);
+    REQUIRE(disk_state->budget.window().origin == validated);
+    REQUIRE(disk_state->budget.window().cumulative.spent.iterations == progress.iterations);
+    REQUIRE(disk_state->budget.window().available_nanoseconds < current.nanoseconds);
     parent.reset();
     const num::ExecutionLimit allowed{120000000000ULL, 200};
     const num::ExecutionRecord past{allowed, {1, 13}};
@@ -2533,7 +2598,9 @@ TEST_CASE("Flutter restored track replays parent groups and visits only the pend
                                   *budget, trace.bytes);
     };
     REQUIRE_FALSE(reload(std::span{chunks}.first(1)));
-    auto recovered = reload(chunks);
+    std::ranges::reverse(disk_state->spectra);
+    auto recovered = app::restore_sweep(*source, si, disk_state->schedule, disk_state->spectra,
+                                        disk_state->parents, disk_state->budget, capacity);
     if (!recovered)
         FAIL(recovered.error().operation.data()
              << " code " << static_cast<int>(recovered.error().code));
@@ -2555,15 +2622,15 @@ TEST_CASE("Flutter restored track replays parent groups and visits only the pend
             return {};
         }
     } final_point;
-    app::FlutterRestart restart{*saved_queue, recovered->trials, recovered->parents, *budget,
-                                trace.bytes};
+    app::FlutterRestart restart{disk_state->schedule, recovered->trials, recovered->parents,
+                                disk_state->budget, capacity};
     auto finish = app::visit_flutter(*source, si, final_point, {}, nullptr, &restart);
     if (!finish)
         FAIL(finish.error().operation.data() << " code " << static_cast<int>(finish.error().code));
     REQUIRE(final_point.calls == 1);
-    const auto spent = budget->inspect({});
+    const auto spent = disk_state->budget.inspect({});
     REQUIRE(spent);
-    REQUIRE(spent->spent.iterations == past.spent.iterations);
+    REQUIRE(spent->spent.iterations == progress.iterations);
 }
 TEST_CASE("Retired history zero root retains both endpoint loads without another action",
           "[.endpoint-load][CS-02][J1-D05][J1-D07][N4-07]") {
