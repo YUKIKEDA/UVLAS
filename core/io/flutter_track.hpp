@@ -1,6 +1,6 @@
 #pragma once
 #include "io/critical_intervals.hpp"
-#include "io/flutter_extraction.hpp"
+#include "io/flutter_conjugates.hpp"
 #include "io/flutter_mode.hpp"
 #include "io/flutter_queue.hpp"
 #include "numeric/multiplier_rates.hpp"
@@ -19,6 +19,7 @@ struct TrackedSpectrum {
     std::vector<numeric::RootGroup> from_parent;
     std::vector<numeric::AngleDecision> angles; // same ordering as from_parent
     std::optional<CaseHistory::Regularity> regularity;
+    ConjugateInventory conjugates{};
 };
 struct ModeQualification {
     std::optional<Rational> uncertainty;

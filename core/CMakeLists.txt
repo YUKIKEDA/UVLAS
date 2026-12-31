@@ -89,6 +89,7 @@ add_library(uvlas_operators STATIC
     io/flutter_arnoldi.cpp
     io/flutter_extraction.cpp
     io/flutter_mode.cpp
+    io/flutter_conjugates.cpp
     io/flutter_track.cpp
     io/flutter_refinement.cpp
     io/flutter_loads.cpp
@@ -364,6 +365,7 @@ add_custom_target(static_plate_fixtures
 add_dependencies(static_plate static_plate_fixtures)
 target_compile_definitions(static_plate PRIVATE UVLAS_PLATE_INPUTS="${static_plate_inputs}")
 operator_test(flutter_loads io/test_flutter_loads.cpp)
+operator_test(flutter_conjugates io/test_flutter_conjugates.cpp)
 operator_test(flutter_scan_chunk io/test_flutter_scan_chunk.cpp)
 add_dependencies(flutter_scan_chunk static_plate_fixtures)
 target_compile_definitions(flutter_scan_chunk PRIVATE UVLAS_PLATE_INPUTS="${static_plate_inputs}")

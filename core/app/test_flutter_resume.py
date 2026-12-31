@@ -137,6 +137,11 @@ def verify(model, offset_case, terminal):
             or len(point["roots"]) != 2
         ):
             raise AssertionError(point["trial"])
+        if point["conjugates"] != {
+            "real": [],
+            "nonreal": [{"positive": [0], "negative": [1], "direction": "exact_conjugate"}],
+        }:
+            raise AssertionError("incorrect conjugate directions after restore")
         for root, sign in zip(point["roots"], (1, -1), strict=True):
             verify_mode(root, sign, offset_case)
             growth = list(map(Fraction, root["principal"]["growth_per_s"]))

@@ -400,6 +400,48 @@ TEST_CASE("Mixed analytic and Gauss neighbors retain the explicit boundary line"
     REQUIRE_FALSE(result->facets[2].cancelled[0]);
     transpose(input, *result);
 }
+TEST_CASE("Real forward scatter agrees bitwise with the complex adjoint path",
+          "[AE-03][UI-D04][UI-D05][J1-D05]") {
+    Patch patch(9);
+    auto input = patch.input();
+    for (auto& strength : patch.strengths) {
+        strength.value.imag = {};
+        strength.direction.imag = {};
+    }
+    auto same = [](const P1Enclosure& a, const P1Enclosure& b) {
+        auto bits = [](double x) { return std::bit_cast<std::uint64_t>(x); };
+        REQUIRE(bits(a.center.hi) == bits(b.center.hi));
+        REQUIRE(bits(a.center.lo) == bits(b.center.lo));
+        REQUIRE(bits(a.radius) == bits(b.radius));
+        REQUIRE(a.exponent == b.exponent);
+    };
+    for (auto vertex : {2U, 4U}) {
+        input.source = SourceVertex{{vertex}};
+        input.dual[0] = z(1., -1.);
+        const auto complex = scatter_p1(input, accuracy);
+        REQUIRE(complex);
+        input.dual = {};
+        const auto direct = scatter_p1(input, accuracy);
+        REQUIRE(direct);
+        REQUIRE(direct->usage.reservation == complex->usage.reservation);
+        REQUIRE(direct->usage.steps == complex->usage.steps);
+        for (std::size_t j = 0; j < 3; ++j) {
+            same(direct->velocity[j].real, complex->velocity[j].real);
+            same(direct->velocity[j].imag, complex->velocity[j].imag);
+            same(direct->jvp[j].real, complex->jvp[j].real);
+            same(direct->jvp[j].imag, complex->jvp[j].imag);
+        }
+        for (const auto& g : direct->points)
+            for (const auto& y : g.gradient)
+                same(y, {});
+        for (const auto& g : direct->strengths) {
+            same(g.gradient.real, {});
+            same(g.gradient.imag, {});
+        }
+        same(direct->radius_gradient, {});
+        transpose(input, *direct);
+    }
+}
 TEST_CASE("All material occurrences move together and the physical adjoint is real",
           "[AE-03][UI-D03][UI-D04]") {
     Patch patch;

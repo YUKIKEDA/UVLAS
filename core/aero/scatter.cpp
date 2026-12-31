@@ -5,6 +5,7 @@
 #include "aero/query.hpp"
 #include "aero/scatter_replay.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -34,11 +35,6 @@ Complex words(ComplexWords w) {
 Triple vector(const Position& p) {
     return {scalar(p[0]), scalar(p[1]), scalar(p[2])};
 }
-Interval recover(const P1Enclosure& x) {
-    const auto c = from_grid(exact(x.center), x.exponent - 2148);
-    const auto r = from_grid(decode(x.radius), x.exponent - 2148);
-    return {(c - r).low, (c + r).high};
-}
 Complex operator+(const Complex& a, const Complex& b) {
     return {a.real + b.real, a.imag + b.imag};
 }
@@ -60,6 +56,7 @@ struct State {
     Vertex query;
     Interval radius_direction, radius_gradient;
     std::array<Complex, 3> dual, value, jvp;
+    bool forward_real{};
 };
 void initialize(State& s, const ScatterInput& input, ScatterAccuracy accuracy,
                 std::stop_token stop) {
@@ -101,6 +98,12 @@ void initialize(State& s, const ScatterInput& input, ScatterAccuracy accuracy,
                 .emplace(strength.id, Column{words(strength.value), words(strength.direction), {}})
                 .second);
     }
+    auto zero = [](const Interval& v) { return v.low.m == 0 && v.high.m == 0; };
+    s.forward_real = std::ranges::all_of(
+                         s.dual, [&](const Complex& v) { return zero(v.real) && zero(v.imag); }) &&
+                     std::ranges::all_of(s.columns, [&](const auto& item) {
+                         return zero(item.second.value.imag) && zero(item.second.direction.imag);
+                     });
     if (top.facets().empty()) {
         require(input.free_direction.has_value());
         (void)vector(std::get<FreePoint>(input.source).coordinates);
@@ -248,22 +251,39 @@ void accumulate(State& state, const Facet& facet, SignedStrength trace, std::siz
                                      &state.vertices.at(facet.vertices[1]),
                                      &state.vertices.at(facet.vertices[2])};
     auto& column = state.columns.at(trace.id);
+    // With real strengths and a zero dual, all imaginary components and
+    // adjoint contributions vanish. Keep every conversion, the signed
+    // products and their accumulation order unchanged.
+    if (state.forward_real) {
+        const auto mu = trace.sign > 0 ? column.value.real : -column.value.real;
+        for (std::size_t a = 0; a < 3; ++a) {
+            const auto b = from_enclosure(local.basis[k][a]);
+            state.value[a].real = state.value[a].real + mu * b;
+            const auto& row = local.jacobian[k][a];
+            auto db = from_enclosure(row[12]) * state.radius_direction;
+            for (std::size_t j = 0; j < 12; ++j)
+                db = db + from_enclosure(row[j]) * variables[j / 3]->direction[j % 3];
+            state.jvp[a].real =
+                state.jvp[a].real + column.direction.real * (trace.sign > 0 ? b : -b) + mu * db;
+        }
+        return;
+    }
     const Interval sign(trace.sign);
     const auto mu = column.value * sign;
     for (std::size_t a = 0; a < 3; ++a) {
-        const auto b = recover(local.basis[k][a]);
+        const auto b = from_enclosure(local.basis[k][a]);
         const auto& dual = state.dual[a];
         state.value[a] = state.value[a] + mu * b;
         const auto signed_basis = b * sign;
         column.gradient = column.gradient + dual * signed_basis;
         const auto geometry_dual = inner(dual, mu);
         const auto& row = local.jacobian[k][a];
-        const auto dr = recover(row[12]);
+        const auto dr = from_enclosure(row[12]);
         auto db = dr * state.radius_direction;
         state.radius_gradient = state.radius_gradient + geometry_dual * dr;
         for (std::size_t j = 0; j < 12; ++j) {
             auto& v = *variables[j / 3];
-            const auto derivative = recover(row[j]);
+            const auto derivative = from_enclosure(row[j]);
             db = db + derivative * v.direction[j % 3];
             v.gradient[j % 3] = v.gradient[j % 3] + geometry_dual * derivative;
         }

@@ -3,6 +3,7 @@
 #include "aero/p1_meter.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
 
@@ -156,6 +157,42 @@ Interval from_grid(const Integer& a, int power) {
     if (interval_instruction())
         return Interval(1);
     return {round_out(a, power, false), round_out(a, power, true)};
+}
+Interval from_enclosure(const P1Enclosure& x) {
+    // On the common 2^-253 grid every normalized binary64 word with
+    // exponent -201..-1 has an exact signed integer of at most 253 bits.
+    // Hence neither the center nor either endpoint needs rounding.
+    const auto decode_word = [](double value, Mantissa& result) {
+        const auto raw = std::bit_cast<std::uint64_t>(value);
+        if ((raw << 1) == 0)
+            return true;
+        const auto biased = static_cast<unsigned>((raw >> 52) & 2047U);
+        if (biased < 822 || biased > 1022)
+            return false;
+        constexpr auto leading = std::uint64_t{1} << 52;
+        result = (raw & (leading - 1)) | leading;
+        result <<= biased - 822;
+        if (raw >> 63)
+            result = -result;
+        return true;
+    };
+    // Preserve metering and every intermediate exponent failure. Even
+    // a one-unit remainder can shift the exponent down by 253+255.
+    if (!active && x.exponent >= 508 - limit && x.exponent <= limit) {
+        Mantissa hi{}, lo{}, radius{};
+        if (decode_word(x.center.hi, hi) && decode_word(x.center.lo, lo) &&
+            decode_word(x.radius, radius)) {
+            const Mantissa center = hi + lo;
+            return {round_out(Mantissa(center - radius), x.exponent - 253, false),
+                    round_out(Mantissa(center + radius), x.exponent - 253, true)};
+        }
+    }
+    if (x.exponent < std::numeric_limits<int>::min() + 2148 ||
+        x.exponent > std::numeric_limits<int>::max() - 2048)
+        throw Code::PrecisionUnresolved;
+    const auto c = from_grid(exact(x.center), x.exponent - 2148);
+    const auto r = from_grid(decode(x.radius), x.exponent - 2148);
+    return {(c - r).low, (c + r).high};
 }
 Interval operator+(const Interval& a, const Interval& b) {
     if (interval_instruction())

@@ -976,6 +976,21 @@ numeric::Result<io::LoadComparison> compare_restored_loads(const io::StepCompari
                                                  return steps.loads(a, b, pair, cap, stop);
                                              });
 }
+numeric::Result<io::RefinementTrend>
+compare_restored_trend(io::StepChoice first, io::StepChoice second, const FlutterSession& coarse,
+                       const FlutterSession& middle, const FlutterSession& fine,
+                       const std::stop_token& stop) noexcept {
+    const auto attempt = first.comparison.coarse_source.trial.attempt;
+    return compare_saved<io::RefinementTrend>(
+        coarse, middle, attempt, stop, first.comparison.axis,
+        [&](const auto& a, const auto& b, auto cap) {
+            const auto& c = restored_point(fine, attempt, stop);
+            cap.bytes = std::min(cap.bytes, fine.storage_bytes);
+            auto result = io::compare_three_levels(first, second, a, b, c, cap, stop);
+            inspect(fine, stop);
+            return result;
+        });
+}
 numeric::Result<io::RefinementEdge>
 compare_restored_edge(io::StepChoice parent, io::StepChoice child, const FlutterSession& coarse,
                       const FlutterSession& fine, const std::stop_token& stop) noexcept {

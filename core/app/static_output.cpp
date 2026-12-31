@@ -189,6 +189,24 @@ void mode_diagnostics(std::ostream& out, const CheckedMode& root) {
     direction(loads.imag);
     out << '}';
 }
+void conjugates_json(std::ostream& out, const ConjugateInventory& inventory) {
+    out << R"({"real":)";
+    indices(out, inventory.real);
+    out << R"(,"nonreal":[)";
+    bool first = true;
+    for (const auto& group : inventory.nonreal) {
+        out << (first ? "" : ",") << R"({"positive":)";
+        first = false;
+        indices(out, group.positive);
+        out << R"(,"negative":)";
+        indices(out, group.negative);
+        out << R"(,"direction":")"
+            << (group.direction == DirectionEvidence::ExactConjugate ? "exact_conjugate"
+                                                                     : "unresolved")
+            << R"("})";
+    }
+    out << "]}";
+}
 void spectra_json(std::ostream& out, const FlutterStatus& status) {
     if (!status.accepted || !status.spectra)
         return;
@@ -223,7 +241,9 @@ void spectra_json(std::ostream& out, const FlutterStatus& status) {
             mode_diagnostics(out, root);
             out << '}';
         }
-        out << R"(],"displacement_groups":[)";
+        out << R"(],"conjugates":)";
+        conjugates_json(out, p.conjugates);
+        out << R"(,"displacement_groups":[)";
         for (std::size_t i = 0; i < p.from_parent.size(); ++i) {
             const auto& group = p.from_parent[i];
             out << (i ? "," : "") << R"({"parent":)";

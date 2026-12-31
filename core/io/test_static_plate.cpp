@@ -3130,7 +3130,7 @@ void capture_test_point(const std::string& label, const FlutterTrial& trial,
     REQUIRE(queue.submit(trial, trial.from ? FlutterReport::Corrected : FlutterReport::Seed));
 }
 void save_two_point_session(const std::filesystem::path& root, const std::string& label,
-                            std::vector<TrackedSpectrum>* synthetic = nullptr) {
+                            std::vector<TrackedSpectrum>* synthetic = nullptr, unsigned first = 6) {
     namespace app = uvlas::app;
     namespace fs = std::filesystem;
     auto source = app::load_case(root / "case.json");
@@ -3146,7 +3146,7 @@ void save_two_point_session(const std::filesystem::path& root, const std::string
     REQUIRE(queue);
     FlutterTrack track{trace, {2, 100000}};
     CaseHistory::Parent parent;
-    for (unsigned speed : {6U, 7U}) {
+    for (unsigned speed : {first, first + 1}) {
         auto next = queue->next();
         REQUIRE(next);
         REQUIRE(*next);
@@ -3158,7 +3158,7 @@ void save_two_point_session(const std::filesystem::path& root, const std::string
         if (!saved)
             FAIL(saved.error().operation.data()
                  << " code " << static_cast<int>(saved.error().code));
-        REQUIRE(fs::exists(root / "history") == (speed == 7));
+        REQUIRE(fs::exists(root / "history") == (speed == first + 1));
     }
     REQUIRE(fs::is_directory(root / "history" / "checkpoint-2"));
     REQUIRE_FALSE(archive.publish(*queue, track, progress, {}));
@@ -3265,6 +3265,15 @@ TEST_CASE("A fresh process rechecks both groups and visits only pending branch p
             FAIL(published.error().operation.data()
                  << " code " << static_cast<int>(published.error().code));
     }
+    for (const auto& point : track.points()) {
+        REQUIRE(point.conjugates.real.empty());
+        REQUIRE(point.conjugates.nonreal.size() == 1);
+        const auto& family = point.conjugates.nonreal.front();
+        REQUIRE(family.balanced());
+        REQUIRE(family.positive.size() == 1);
+        REQUIRE(family.positive.front() == (point.trial.parent ? 1 : 0));
+        REQUIRE(family.direction == DirectionEvidence::ExactConjugate);
+    }
     REQUIRE(track.points().size() == 4);
     std::vector<GroupCriticalScan> groups;
     if (cut) {
@@ -3341,9 +3350,13 @@ TEST_CASE("Restored sessions compare only the same accepted trial in both window
         return dir;
     };
     const auto axis = GENERATE(RefinementAxis::Step, RefinementAxis::Duration);
-    const std::string coarse = "solve-flutter-archive-free-zero",
-                      fine = axis == RefinementAxis::Step ? "solve-flutter-archive-fine-free-zero"
-                                                          : "solve-flutter-archive-long-free-zero";
+    const bool step = axis == RefinementAxis::Step;
+    const std::string coarse = step ? "solve-flutter-archive-two-free-zero"
+                                    : "solve-flutter-archive-free-zero",
+                      fine = step ? "solve-flutter-archive-four-free-zero"
+                                  : "solve-flutter-archive-long-free-zero",
+                      last = step ? "solve-flutter-archive-eight-free-zero"
+                                  : "solve-flutter-archive-double-free-zero";
     const auto left = make(coarse), right = make(fine);
     const auto a = app::load_case(left / "case.json"), b = app::load_case(right / "case.json");
     REQUIRE(a);
@@ -3352,7 +3365,8 @@ TEST_CASE("Restored sessions compare only the same accepted trial in both window
     const auto checkpoint = fs::path("history") / "checkpoint-2";
     const auto ca = left / checkpoint, cb = right / checkpoint;
     std::vector<TrackedSpectrum> c, f;
-    save_two_point_session(left, coarse, &c);
+    const auto seed = step ? 7U : 6U;
+    save_two_point_session(left, coarse, &c, seed);
     auto x = app::prepare_flutter_session(*a, sa, &ca, Clock::now());
     REQUIRE(x);
     REQUIRE_FALSE(app::prepare_flutter_session(*b, sb, &cb, Clock::now()));
@@ -3362,13 +3376,74 @@ TEST_CASE("Restored sessions compare only the same accepted trial in both window
     auto rejected = app::compare_restored_trials(u, {*b, sb, *missing}, 1);
     REQUIRE_FALSE(rejected);
     REQUIRE(rejected.error().code == num::Code::CheckpointIncompatible);
-    save_two_point_session(right, fine, &f);
+    save_two_point_session(right, fine, &f, seed);
     auto y = app::prepare_flutter_session(*b, sb, &cb, Clock::now());
     if (!y)
         FAIL(y.error().operation.data());
     x->archive.reset();
     y->archive.reset();
     const app::FlutterComparisonInput v{*b, sb, *y};
+    const auto third = make(last);
+    const auto third_si = third / "source.si", third_checkpoint = third / checkpoint;
+    const auto source = app::load_case(third / "case.json");
+    REQUIRE(source);
+    save_two_point_session(third, last, nullptr, seed);
+    auto z = app::prepare_flutter_session(*source, third_si, &third_checkpoint, Clock::now());
+    if (!z)
+        FAIL(z.error().operation.data() << " code " << static_cast<int>(z.error().code));
+    z->archive.reset();
+    const app::FlutterComparisonInput w{*source, third_si, *z};
+    const auto trends = [&](const StepComparison& earlier, unsigned id) {
+        const auto later = app::compare_restored_trials(v, w, id, {}, axis);
+        REQUIRE(later);
+        REQUIRE(later->pairs.size() == 4);
+        using T = ChangeTrend;
+        for (std::size_t i = 0; i < 4; ++i)
+            for (std::size_t j = 0; j < 4; ++j) {
+                const auto result =
+                    app::compare_restored_trend({earlier, i}, {*later, j}, *x, *y, *z);
+                const auto& l = earlier.pairs.at(i);
+                const auto& r = later->pairs.at(j);
+                if (l.fine != r.coarse) {
+                    REQUIRE_FALSE(result);
+                    REQUIRE(result.error().code == num::Code::StaleGeneration);
+                    continue;
+                }
+                REQUIRE(result);
+                REQUIRE(result->growth == (step ? T::Growing : T::Unchanged));
+                const bool same = l.coarse == l.fine && r.coarse == r.fine;
+                REQUIRE(result->turns.has_value() == (step || same));
+                if (step) {
+                    const int p = l.coarse == l.fine ? 0 : l.fine ? -1 : 1;
+                    const int q = r.coarse == r.fine ? 0 : r.fine ? -1 : 1;
+                    REQUIRE(result->turns->middle == q);
+                    REQUIRE(result->turns->first == p + 2 * q);
+                    REQUIRE(result->angular_frequency == (p ? T::Reversed : T::Growing));
+                } else {
+                    REQUIRE(result->angular_frequency == (same ? T::Unchanged : T::Unresolved));
+                }
+            }
+        const StepChoice left_choice{earlier, 0}, right_choice{*later, 0};
+        REQUIRE_FALSE(app::compare_restored_trend(left_choice, right_choice, *x, *y, *missing));
+        REQUIRE_FALSE(app::compare_restored_trend(left_choice, right_choice, *x, *y, *x));
+        std::stop_source cancelled;
+        cancelled.request_stop();
+        REQUIRE_FALSE(app::compare_restored_trend(left_choice, right_choice, *x, *y, *z,
+                                                  cancelled.get_token()));
+        const auto bytes = z->storage_bytes;
+        z->storage_bytes = 1;
+        const auto limited = app::compare_restored_trend(left_choice, right_choice, *x, *y, *z);
+        REQUIRE_FALSE(limited);
+        REQUIRE(limited.error().code == num::Code::ResourceExceeded);
+        z->storage_bytes = bytes;
+        auto expired = num::ExecutionBudget::start(Clock::now() - std::chrono::seconds(1), {1, 1});
+        REQUIRE(expired);
+        std::swap(z->loaded->budget, *expired);
+        const auto late = app::compare_restored_trend(left_choice, right_choice, *x, *y, *z);
+        std::swap(z->loaded->budget, *expired);
+        REQUIRE_FALSE(late);
+        REQUIRE(late.error().code == num::Code::ResourceExceeded);
+    };
     if (axis == RefinementAxis::Duration) {
         std::optional<StepComparison> initial;
         for (auto i : {1U, 2U}) {
@@ -3376,6 +3451,7 @@ TEST_CASE("Restored sessions compare only the same accepted trial in both window
             REQUIRE(compared);
             REQUIRE(compared->pairs.size() == 4);
             REQUIRE(compared->axis == axis);
+            trends(*compared, i);
             REQUIRE_FALSE(app::compare_restored_trials(u, v, i));
             REQUIRE_FALSE(app::compare_restored_trials(v, u, i, {}, axis));
             for (std::size_t k = 0; k < 4; ++k)
@@ -3404,11 +3480,12 @@ TEST_CASE("Restored sessions compare only the same accepted trial in both window
         if (!steps)
             FAIL(steps.error().operation.data()
                  << " code " << static_cast<int>(steps.error().code));
+        trends(*steps, attempt);
         REQUIRE(steps->coarse_source.trial.step == Rational(1, 4));
         REQUIRE(steps->fine_source.trial.step == Rational(1, 8));
         for (const auto* side : {&steps->coarse_source, &steps->fine_source}) {
             REQUIRE(side->trial.attempt == attempt);
-            REQUIRE(side->trial.speed == 5 + attempt);
+            REQUIRE(side->trial.speed == seed + attempt - 1);
         }
         REQUIRE(steps->pairs.size() == 4);
         for (std::size_t i = 0; i < 4; ++i) {

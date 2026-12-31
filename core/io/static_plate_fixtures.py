@@ -412,8 +412,11 @@ def make(output, label):
         archive_case = label in (
             "solve-flutter-archive-free-zero",
             "solve-flutter-visit-group-free-zero",
-            "solve-flutter-archive-fine-free-zero",
             "solve-flutter-archive-long-free-zero",
+            "solve-flutter-archive-double-free-zero",
+            "solve-flutter-archive-two-free-zero",
+            "solve-flutter-archive-four-free-zero",
+            "solve-flutter-archive-eight-free-zero",
             "solve-flutter-archive-offset-free-zero",
             "solve-flutter-archive-terminal-free-zero",
         )
@@ -451,7 +454,7 @@ def make(output, label):
             case["output"]["checkpoint"].update(every_steps=1, retain=4)
         elif archive_case or label == "solve-flutter-limited":
             eigen["limits"]["maximum_forward"] = 1
-        if label in ("solve-flutter-refined-wide-search", "solve-flutter-archive-fine-free-zero"):
+        if label == "solve-flutter-refined-wide-search":
             analysis["step"] = 0.125
         if label == "solve-flutter-quarter-wide-search":
             analysis["step"] = 0.0625
@@ -527,13 +530,20 @@ def make(output, label):
         analysis["wake"]["retention"]["duration"] = 0.75
     trend_steps = {
         "solve-flutter-two-free-plus": 0.25,
+        "solve-flutter-archive-two-free-zero": 0.25,
         "solve-flutter-four-free-plus": 0.125,
+        "solve-flutter-archive-four-free-zero": 0.125,
         "solve-flutter-eight-free-plus": 0.0625,
+        "solve-flutter-archive-eight-free-zero": 0.0625,
     }
+    if label in trend_steps and label.endswith("-free-zero"):
+        # At 6 m/s the flat eight-row wake hits the P1 switch exactly.
+        # Keep the mapping_radii rejection test and compare away from the switch.
+        analysis["intervals"] = [{"lower": 7, "upper": 9}]
     if label in trend_steps:
         analysis["step"] = trend_steps[label]
         case["numerics"]["eigen"]["limits"]["maximum_order"] = 1028
-    if label == "solve-flutter-double-free-plus":
+    if label in ("solve-flutter-double-free-plus", "solve-flutter-archive-double-free-zero"):
         analysis["wake"]["retention"]["duration"] = 1
     if label == "solve-flutter-duration-free-plus":
         analysis["wake"]["retention"]["duration"] = 0.375
@@ -640,8 +650,11 @@ for name in [
     "solve-flutter-metric-eliminated-free-zero",
     "solve-flutter-scales-free-zero",
     "solve-flutter-archive-free-zero",
-    "solve-flutter-archive-fine-free-zero",
     "solve-flutter-archive-long-free-zero",
+    "solve-flutter-archive-double-free-zero",
+    "solve-flutter-archive-two-free-zero",
+    "solve-flutter-archive-four-free-zero",
+    "solve-flutter-archive-eight-free-zero",
     "solve-flutter-archive-offset-free-zero",
     "solve-flutter-archive-terminal-free-zero",
     "solve-flutter-restricted-free-zero",

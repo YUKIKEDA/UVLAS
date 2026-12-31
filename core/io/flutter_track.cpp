@@ -178,6 +178,10 @@ numeric::Result<void> FlutterTrack::extend(const FlutterSearch& search, const Fl
         next.modes.push_back(std::move(*mode));
         next.roots.push_back(std::move(*value));
     }
+    auto conjugates = inspect_conjugates(next.roots, work);
+    if (!conjugates)
+        return std::unexpected(conjugates.error());
+    next.conjugates = std::move(*conjugates);
     if (parent) {
         auto groups = FlutterMode::match(parent->modes, next.modes, search, matching_,
                                          cap.integer_bits, stop);

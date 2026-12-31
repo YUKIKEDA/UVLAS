@@ -82,7 +82,7 @@ def read(root, n, limits, previous=None):
     return data, budget, identity
 
 
-def compare(a, b, through, independent=False, *, resume_after=1):
+def compare_checkpoints(a, b, through, independent=False, *, resume_after=1):
     require(1 <= resume_after <= through <= 3 and resume_after <= 2, "checkpoint range")
     require(not independent or resume_after == 1, "independent comparison has no restart")
     config = inputs(a)
@@ -103,6 +103,10 @@ def compare(a, b, through, independent=False, *, resume_after=1):
         for name in left[0].keys() - skip:
             require(left[0][name] == right[0][name], (n, name))
         print("matched", n, left[1], right[1])
+
+
+def compare(a, b, through, independent=False, *, resume_after=1):
+    compare_checkpoints(a, b, through, independent, resume_after=resume_after)
     if through == 3:
         status = (a / "results/status.json").read_bytes()
         require(status == (b / "results/status.json").read_bytes(), "different status")

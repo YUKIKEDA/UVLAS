@@ -243,6 +243,34 @@ TEST_CASE("P1 refuses invalid inputs and unresolved precision", "[AE-03][UI-D06]
     rejected(run_kernel(t, tight), Code::Nonfinite);
 }
 
+TEST_CASE("P1 coefficient unpacking preserves the wide grid and exponent failures",
+          "[AE-03][UI-D06][N4-07]") {
+    using namespace p1;
+    auto original = [](const P1Enclosure& x) {
+        const auto c = from_grid(exact(x.center), x.exponent - 2148);
+        const auto r = from_grid(decode(x.radius), x.exponent - 2148);
+        return Interval{(c - r).low, (c + r).high};
+    };
+    for (int e : {-999492, -999491, 0, 999999, 1000000})
+        for (double hi : {0., -.5, .75, -0x1.fffffffffffffp-1, 1.})
+            for (double lo : {0., -hi, 0x1p-201, -0x1p-202, 0x1p-55})
+                for (double width : {0., 0x1p-201, 0x1p-110, 0x1.fffffffffffffp-1}) {
+                    const P1Enclosure x{{hi, lo}, width, e};
+                    CAPTURE(hi, lo, width, e);
+                    const auto expected = original(x);
+                    const auto actual = from_enclosure(x);
+                    REQUIRE(actual.low.m == expected.low.m);
+                    REQUIRE(actual.high.m == expected.high.m);
+                    REQUIRE(actual.low.e == expected.low.e);
+                    REQUIRE(actual.high.e == expected.high.e);
+                }
+    for (const auto x :
+         {P1Enclosure{{.5, 0}, 0x1p-201, -999545}, P1Enclosure{{.5, 0}, 0, 1000257}}) {
+        REQUIRE_THROWS_AS(original(x), Code);
+        REQUIRE_THROWS_AS(from_enclosure(x), Code);
+    }
+}
+
 TEST_CASE("P1 interval products round the exact four-corner hull for every sign pair",
           "[AE-03][UI-D06]") {
     using namespace p1;

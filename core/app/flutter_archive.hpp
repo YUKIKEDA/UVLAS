@@ -55,6 +55,12 @@ compare_restored_trials(FlutterComparisonInput coarse, FlutterComparisonInput fi
 compare_restored_loads(const io::StepComparison&, const FlutterSession& coarse,
                        const FlutterSession& fine, std::size_t pair,
                        const std::stop_token& = {}) noexcept;
+// Both choices come from compare_restored_trials on adjacent levels.
+// Use exactly one middle session, with its own remaining execution budget.
+[[nodiscard]] numeric::Result<io::RefinementTrend>
+compare_restored_trend(io::StepChoice first, io::StepChoice second, const FlutterSession& coarse,
+                       const FlutterSession& middle, const FlutterSession& fine,
+                       const std::stop_token& = {}) noexcept;
 [[nodiscard]] numeric::Result<io::RefinementEdge>
 compare_restored_edge(io::StepChoice parent, io::StepChoice child, const FlutterSession& coarse,
                       const FlutterSession& fine, const std::stop_token& = {}) noexcept;
