@@ -272,11 +272,14 @@ struct Action {
     void equations(const endpoint::Factor& lu, bool eliminate, double scale) {
         const auto& base = linearization.rows;
         if (eliminate) {
+            const auto original = terms;
+            terms = terms.read_only();
             Eigen::VectorXd rhs(static_cast<Eigen::Index>(base.size()));
             for (Ord i = 0; i < base.size(); ++i)
                 rhs[static_cast<Eigen::Index>(i)] =
                     project(save(-residual(base[i].equation.station)), limits.matrix_absolute);
             p1::check(stop);
+            terms = original;
             const Eigen::VectorXd solved = lu.solve(rhs);
             require(solved.allFinite(), Code::LinearUnconverged);
             for (Ord i = 0; i < base.size(); ++i)
@@ -545,7 +548,7 @@ struct FixedTangentPoint::State {
     std::vector<MaterialPosition> positions;
     UnsteadySolution value;
     endpoint::Factor factor;
-    FixedScatterTerms transport_and_loads;
+    FixedScatterTerms scatter_terms;
     bool matches(const UnsteadyInput& x, const UnsteadyLimits& cap, const GeometryKey& key,
                  std::stop_token stop) const {
         const auto& w = *value.parent;
@@ -625,7 +628,6 @@ linearize_unsteady(const UnsteadyInput& input, const UnsteadyDirection& d, Unste
     Action action(input, d, limits, stop, result, result.value, result.value.usage);
     action.history();
     action.geometry();
-    action.equations(cached ? cached->factor : lu, implicit, residual_scale);
     if (pending && input.parent->model().transport == Transport::Free) {
         const auto& wake = *result.value.candidate;
         const auto facets = wake.geometry()->topology().facets().size();
@@ -636,13 +638,14 @@ linearize_unsteady(const UnsteadyInput& input, const UnsteadyDirection& d, Unste
                 if (row.stencil == Stencil::Birth || row.stencil == Stencil::Trapezoid)
                     n = p1::checked_add(n, 1);
             }
-            pending->transport_and_loads.prepare(result.value.usage.reservation, facets, n,
-                                                 result.value.edges.size());
-            action.terms = FixedScatterTerms::Cursor(pending->transport_and_loads);
+            pending->scatter_terms.prepare(result.value.usage.reservation, facets, n,
+                                           result.value.edges.size(), result.value.rows.size());
+            action.terms = FixedScatterTerms::Cursor(pending->scatter_terms);
         }
     } else if (cached) {
-        action.terms = FixedScatterTerms::Cursor(cached->transport_and_loads);
+        action.terms = FixedScatterTerms::Cursor(cached->scatter_terms);
     }
+    action.equations(cached ? cached->factor : lu, implicit, residual_scale);
     action.transport();
     action.loads();
     action.transfer();

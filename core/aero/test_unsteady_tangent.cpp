@@ -472,6 +472,68 @@ TEST_CASE("Fixed load midpoints preserve exclusion and reject invalid edge queri
     REQUIRE(uncached->usage.steps > 0);
 }
 
+TEST_CASE("Fixed station terms recheck contact and both words of each coordinate",
+          "[aero][UI-D04][UI-D05][UW-D08][J1-D05]") {
+    const Plate plate(flat());
+    const std::array traces{FaceTrace{face, BoundColumn{{{0}, 1}}}};
+    std::array strengths{Strength{{0}, {{1, 0}, {}}, {{.125, 0}, {}}}};
+    std::array<Motion, 4> motions{};
+    for (std::size_t i = 0; i < motions.size(); ++i)
+        motions[i].point = {i};
+    const auto x = xyz(.625, .375, 0);
+    ScatterInput input{plate.bound,   {0},       FreePoint{x}, {.75, 0},
+                       traces,        strengths, motions,      xyz(.5, .125, .25),
+                       FixedRadius{}, {},        {},           MappedStation{face, 10000}};
+    const auto cost = plan_p1(2, 0, 2);
+    REQUIRE(cost);
+    FixedScatterTerms table;
+    table.prepare(*cost, 2, 0, 0, 1);
+    auto save = FixedScatterTerms::Cursor(table);
+    REQUIRE(save.read_only().scatter(input, budget.scatter, {}));
+    const auto initial = save.scatter(input, budget.scatter, {});
+    REQUIRE(initial);
+    const auto get = [&]() {
+        return FixedScatterTerms::Cursor(std::as_const(table)).scatter(input, budget.scatter, {});
+    };
+    strengths[0].direction.real = {-.5, 0x1p-62};
+    input.free_direction = xyz(-.125, .25, .5);
+    const auto cached = get();
+    REQUIRE(cached);
+    REQUIRE(cached->usage.steps == 0);
+    const auto exact = scatter_p1(input, budget.scatter);
+    REQUIRE(exact);
+    for (std::size_t k = 0; k < 3; ++k) {
+        auto a = cached->jvp[k].real, b = exact->jvp[k].real;
+        REQUIRE(a.center.hi == b.center.hi);
+        REQUIRE(a.center.lo == b.center.lo);
+        REQUIRE(a.radius == b.radius);
+        REQUIRE(a.exponent == b.exponent);
+    }
+    input.station->probe_steps = 0;
+    REQUIRE_FALSE(get());
+    input.station->probe_steps = 10000;
+    input.station->face = {99};
+    REQUIRE_FALSE(get());
+    input.station->face = face;
+    for (std::size_t k = 0; k < 2; ++k) {
+        auto moved = x;
+        moved[k].lo = 0x1p-62;
+        input.source = FreePoint{moved};
+        const auto different = get();
+        REQUIRE(different);
+        REQUIRE(different->usage.steps > 0);
+    }
+    input.source = FreePoint{xyz(.625, .375, .01)};
+    const auto detached = get();
+    REQUIRE(detached);
+    REQUIRE(detached->usage.steps > 0);
+    table.prepare(*cost, 2, 1, 0, 1);
+    input.source = FreePoint{x};
+    REQUIRE(FixedScatterTerms::Cursor(table).scatter(input, budget.scatter, {}));
+    const auto shortfall = get();
+    REQUIRE(shortfall);
+    REQUIRE(shortfall->usage.steps > 0);
+}
 TEST_CASE("An implicit fixed window reuses only its own checked circulation factor",
           "[aero][UW-D08][J1-D04][J1-D05]") {
     Problem p(0., 2, Transport::Free, true);
@@ -501,12 +563,9 @@ TEST_CASE("An implicit fixed window reuses only its own checked circulation fact
     REQUIRE(next->value.candidate == value.candidate);
     REQUIRE(next->value.mapping == x.mapping);
     REQUIRE(next->value.usage.reservation == fresh->value.usage.reservation);
-    // The station evaluations are the only uncached P1 queries.
     const auto& used = next->value.usage;
-    const auto facets = next->value.candidate->geometry()->topology().facets().size();
-    const auto other_queries = 2 * next->rows.size();
-    REQUIRE(used.steps > 0);
-    REQUIRE(used.contour_calls + used.analytic_calls + used.gauss_calls == facets * other_queries);
+    REQUIRE(used.steps == 0);
+    REQUIRE(used.contour_calls + used.analytic_calls + used.gauss_calls == 0);
     REQUIRE(next->value.usage.steps < fresh->value.usage.steps);
     REQUIRE(Samples(*next).data == Samples(*fresh).data);
     REQUIRE(Samples(next->value, 0).data == Samples(fresh->value, 0).data);
@@ -590,12 +649,9 @@ TEST_CASE("Explicit fixed-window columns share only a matching primal reservatio
     REQUIRE(next->value.candidate == first->value.candidate);
     REQUIRE(next->value.usage.reservation == fresh->value.usage.reservation);
     REQUIRE(next->value.usage.steps < fresh->value.usage.steps);
-    // The station evaluations are the only uncached P1 queries.
     const auto& used = next->value.usage;
-    const auto facets = next->value.candidate->geometry()->topology().facets().size();
-    const auto other_queries = next->rows.size();
-    REQUIRE(used.steps > 0);
-    REQUIRE(used.contour_calls + used.analytic_calls + used.gauss_calls == facets * other_queries);
+    REQUIRE(used.steps == 0);
+    REQUIRE(used.contour_calls + used.analytic_calls + used.gauss_calls == 0);
     REQUIRE(Samples(*next).data != Samples(*first).data);
     REQUIRE(Samples(*next).data == Samples(*fresh).data);
     REQUIRE(Samples(next->value, 0).data == Samples(fresh->value, 0).data);

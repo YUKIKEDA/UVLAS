@@ -327,7 +327,8 @@ numeric::Result<ScatterResult> scatter_p1(const ScatterInput& input, ScatterAccu
     return FixedScatterTerms::Cursor{}.scatter(input, accuracy, stop);
 }
 void FixedScatterTerms::prepare(P1Cost cost, std::size_t facets, std::size_t vertices,
-                                std::size_t midpoints) noexcept {
+                                std::size_t midpoints, std::size_t stations) noexcept {
+    stations_ = false;
     rows_.reset();
     size_ = used_ = 0;
     if (!facets || cost.result_bytes <= sizeof(P1Result))
@@ -338,7 +339,14 @@ void FixedScatterTerms::prepare(P1Cost cost, std::size_t facets, std::size_t ver
     const auto queries = capacity / sizeof(Entry) / facets;
     if (vertices > queries)
         return;
-    const auto kept = vertices + (midpoints <= queries - vertices ? midpoints : 0);
+    auto kept = vertices;
+    if (midpoints <= queries - vertices) {
+        kept += midpoints;
+        if (stations && stations <= queries - kept) {
+            kept += stations;
+            stations_ = true;
+        }
+    }
     if (!kept)
         return;
     try {
@@ -349,7 +357,8 @@ void FixedScatterTerms::prepare(P1Cost cost, std::size_t facets, std::size_t ver
     }
 }
 const P1Result* FixedScatterTerms::Cursor::find(const P1Query& q, const P1Accuracy& a,
-                                                std::array<bool, 3> mask, bool constant) {
+                                                std::array<bool, 3> mask, bool constant,
+                                                const QueryCounts* station) {
     if (!read_ || index_ >= read_->used_)
         return nullptr;
     const auto& row = read_->rows_[index_++];
@@ -365,6 +374,20 @@ const P1Result* FixedScatterTerms::Cursor::find(const P1Query& q, const P1Accura
     if (const auto* v = std::get_if<SourceVertex>(&q.source)) {
         if (std::get<SourceVertex>(src.source).id != v->id)
             return nullptr;
+    } else if (const auto* x = std::get_if<FreePoint>(&q.source)) {
+        if (!station)
+            return nullptr;
+        const auto& prior = std::get<FreePoint>(src.source).coordinates;
+        for (std::size_t i = 0; i < 3; ++i) {
+            if (prior[i].hi != x->coordinates[i].hi || prior[i].lo != x->coordinates[i].lo)
+                return nullptr;
+        }
+        if (constant) {
+            const auto hit =
+                std::ranges::find(station->interior_hits, q.target) != station->interior_hits.end();
+            if (hit != (r.incidence == Incidence::Verified))
+                return nullptr;
+        }
     } else {
         // plan() has already verified the midpoint, physical load edge,
         // orientation and exclusion at this query.
@@ -420,8 +443,9 @@ numeric::Result<ScatterResult> FixedScatterTerms::Cursor::scatter(const ScatterI
                           (piece.constant && piece.edge_columns[j].empty());
             const auto q = query(input, id);
             const bool eligible =
-                !input.station &&
-                (std::holds_alternative<SourceVertex>(q.source) || input.load_midpoint.has_value());
+                input.station ? ((read_ && read_->stations_) || (write_ && write_->stations_))
+                              : (std::holds_alternative<SourceVertex>(q.source) ||
+                                 input.load_midpoint.has_value());
             auto apply = [&](const P1Result& local) {
                 for (std::size_t j = 0; j < 3; ++j) {
                     if (piece.constant) {
@@ -434,7 +458,8 @@ numeric::Result<ScatterResult> FixedScatterTerms::Cursor::scatter(const ScatterI
                     {id, local.branch, piece.exclude, piece.midpoint, local.difference});
             };
             if (eligible) {
-                if (const auto* saved = find(q, accuracy.local, mask, piece.constant)) {
+                if (const auto* saved = find(q, accuracy.local, mask, piece.constant,
+                                             qualified ? &*qualified : nullptr)) {
                     apply(*saved);
                     continue;
                 }

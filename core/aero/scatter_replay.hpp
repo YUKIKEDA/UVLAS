@@ -4,7 +4,7 @@
 #include <memory>
 
 namespace uvlas::aero::detail {
-// Use only fixed material vertices and physical edge midpoints. The owner publishes the
+// Use only fixed stations, material vertices and physical edge midpoints. The owner publishes the
 // completed table with the primal state after the tangent succeeds.
 class FixedScatterTerms {
     struct Entry {
@@ -14,24 +14,30 @@ class FixedScatterTerms {
     };
     std::unique_ptr<Entry[]> rows_;
     std::size_t size_{}, used_{};
+    bool stations_{};
 
 public:
     FixedScatterTerms() = default;
     FixedScatterTerms(const FixedScatterTerms&) = delete;
     FixedScatterTerms& operator=(const FixedScatterTerms&) = delete;
-    // Give the complete transport pass priority over edge loads. The optional storage
-    // fits within the existing result allowance even with the current
-    // local result live, and never grows beyond one kernel workspace.
-    void prepare(P1Cost, std::size_t facets, std::size_t vertices,
-                 std::size_t midpoints = 0) noexcept;
+    // Give the complete transport pass priority over edge loads and then stations. The optional
+    // storage fits within the existing result allowance even with the current local result live,
+    // and never grows beyond one kernel workspace.
+    void prepare(P1Cost, std::size_t facets, std::size_t vertices, std::size_t midpoints = 0,
+                 std::size_t stations = 0) noexcept;
     class Cursor {
         const FixedScatterTerms* read_{};
         FixedScatterTerms* write_{};
         std::size_t index_{};
-        const P1Result* find(const P1Query&, const P1Accuracy&, std::array<bool, 3>, bool);
+        const P1Result* find(const P1Query&, const P1Accuracy&, std::array<bool, 3>, bool,
+                             const QueryCounts*);
 
     public:
         Cursor() = default;
+        // The implicit RHS may read a complete station table but never appends to it.
+        [[nodiscard]] Cursor read_only() const {
+            return read_ ? *this : Cursor{};
+        }
         explicit Cursor(const FixedScatterTerms& saved) : read_(&saved) {}
         explicit Cursor(FixedScatterTerms& pending) : write_(&pending) {}
         [[nodiscard]] numeric::Result<ScatterResult> scatter(const ScatterInput&, ScatterAccuracy,
