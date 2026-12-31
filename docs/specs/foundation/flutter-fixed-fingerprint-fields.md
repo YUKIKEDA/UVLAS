@@ -21,7 +21,7 @@
 | constraint `flutter-affine-chart-v1` | 支持ID、原拘束ID、固定ピボットを含むチャートID、自由列数と自由列番号列 |
 | algorithm `flutter-fixed-algorithm-v1` | 下記の探索と解法の設定、後流の区間数、局所ランク検査の有無、弧長補正の許容差（有理数）。静的Newtonの反復上限、直線探索上限、最小歩幅（有理数）、行列式の分割上限。静的・過渡の順でGMRES再始動長と作用上限。過渡Newtonの反復上限、直線探索上限、力の許容差（N）と線形補正の配分（ともに倍精度）、行列式の分割上限と空力の探索上限 |
 | precision `flutter-retained-v1` | 下記の尺度と観測、静的写像と空力の精度、J1の過渡端点の精度条件。続いて軸別輸送許容差の有無と、指定があれば台形則の位置（m）、BDF2の速度（m/s）の各3成分を倍精度で書く |
-| version `flutter-fixed-version-v1` | 長さ付きASCIIの `uvlas.checkpoint/1`、`flutter_anchor_v1_`、`flutter_queue_v1`、`flutter_regular_v1_`、`resume-budget-v1`、`execution_binding_v1`、`execution_environment_v1` |
+| version `flutter-fixed-version-v1` | 長さ付きASCIIの `uvlas.checkpoint/1`、`flutter_anchor_v1_`、`flutter_queue_v1`、`flutter_regular_v1_`、`flutter_point_v1_`、`flutter_scan_v1_`、`resume-budget-v1`、`execution_binding_v1`、`execution_environment_v1` |
 
 探索と解法の設定は、`analysis` の kind、physics、intervals、step、search、branches、`analysis.wake` の model、mapping、convection、retention、`numerics` の patch、quadrature、linear、newton、eigen、wake_rows の順に書く。
 尺度と観測は `numerics` の precision、scales、error_groups、続いて `observations` を書く。
