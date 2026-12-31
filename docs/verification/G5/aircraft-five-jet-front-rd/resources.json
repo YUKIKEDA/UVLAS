@@ -1,0 +1,22 @@
+{
+  "sum_preparation_s": 247.62713215942495,
+  "strip": 14479743672,
+  "live": 14479743672,
+  "chol": 4000722872,
+  "prepare": {
+    "longest_s": 25.4,
+    "peak_kib": 1399400
+  },
+  "solve": {
+    "longest_s": 245.53,
+    "peak_kib": 1226292
+  },
+  "tail": {
+    "longest_s": 14.4,
+    "peak_kib": 574724
+  },
+  "observe": {
+    "longest_s": 82.73,
+    "peak_kib": 248224
+  }
+}
