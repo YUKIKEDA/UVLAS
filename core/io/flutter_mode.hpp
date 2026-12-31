@@ -18,6 +18,7 @@ class FlutterMode final {
     FlutterMode(const PlateFields&, structure::PgTraceId, numeric::EigenStamp);
 
     friend class FlutterTrack;
+    friend struct RefinementAccess;
     struct Frame {
         const StaticInput& input;
         const numeric::ExecutionBudget& budget;

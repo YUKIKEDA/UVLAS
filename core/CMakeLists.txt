@@ -90,6 +90,7 @@ add_library(uvlas_operators STATIC
     io/flutter_extraction.cpp
     io/flutter_mode.cpp
     io/flutter_track.cpp
+    io/flutter_refinement.cpp
     io/history_diagonal.cpp
     io/traction_execution.cpp
     io/static_plate.cpp

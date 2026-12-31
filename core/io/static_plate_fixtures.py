@@ -494,6 +494,19 @@ def make(output, label):
         case["model"]["materials"][0]["provenance"]["description"] = "other"
         case["numerics"]["eigen"]["limits"]["backend_memory"]["maximum_bytes"] *= 2
         case["analysis"]["intervals"][0]["lower"] = 6.0
+    if label in ("solve-flutter-refined-free-plus", "solve-flutter-duration-free-plus"):
+        analysis["step"] = 0.125
+    if label == "solve-flutter-duration-free-plus":
+        analysis["wake"]["retention"]["duration"] = 0.375
+    if label == "solve-flutter-support-free-plus":
+        support["id"] = "92"
+        for observation in case["observations"]:
+            if "support" in observation:
+                observation["support"] = "92"
+    if label in ("solve-flutter-mac-free-plus", "solve-flutter-mac-refined-free-plus"):
+        analysis["search"]["mode_association"]["mac_minimum"] = 1
+    if label == "solve-flutter-mac-refined-free-plus":
+        analysis["step"] = 0.125
     if label == "solve-flutter-wind-free-plus":
         case["flow"]["uniform"]["value"][2] *= -1
     if label == "solve-flutter-axis-free-plus":
@@ -545,6 +558,11 @@ for name in [
     "solve-start-free-zero",
     "solve-start-free-plus",
     "solve-flutter-free-plus",
+    "solve-flutter-refined-free-plus",
+    "solve-flutter-support-free-plus",
+    "solve-flutter-mac-free-plus",
+    "solve-flutter-mac-refined-free-plus",
+    "solve-flutter-duration-free-plus",
     "solve-flutter-anchor-free-plus",
     "solve-flutter-storage-free-plus",
     "solve-flutter-wind-free-plus",

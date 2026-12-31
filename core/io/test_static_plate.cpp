@@ -17,6 +17,7 @@
 #include "io/flutter_mode.hpp"
 #include "io/flutter_mode_chunk.hpp"
 #include "io/flutter_queue_chunk.hpp"
+#include "io/flutter_refinement.hpp"
 #include "io/flutter_search.hpp"
 #include "io/flutter_track.hpp"
 #include "io/prepare_static_plate.hpp"
@@ -26,6 +27,7 @@
 #include "io/static_observations.hpp"
 #include "io/test_anchor_process.hpp"
 #include "io/test_case_speeds.hpp"
+#include "io/transport_policy.hpp"
 #include "structure/pg_history_detail.hpp"
 
 #include <boost/hash2/sha2.hpp>
@@ -2133,7 +2135,7 @@ struct RotationProbe final : uvlas::numeric::PhysicalAction {
         return {};
     }
 };
-std::vector<CheckedMode> manufactured_modes(const ModeBinding& binding) {
+std::vector<CheckedMode> manufactured_modes(const ModeBinding& binding, std::size_t order = 908) {
     namespace num = uvlas::numeric;
     RotationProbe action;
     action.id = binding.stamp;
@@ -2141,7 +2143,7 @@ std::vector<CheckedMode> manufactured_modes(const ModeBinding& binding) {
     const auto& policy = binding.policy;
     const auto diagonal = binding.diagonal;
     action.n = diagonal.size();
-    REQUIRE(action.n == 908);
+    REQUIRE(action.n == order);
     std::size_t filled = 0;
     for (std::size_t j = 0; j < action.n && filled < 4; ++j)
         if (diagonal[j] == diagonal.front())
@@ -2419,6 +2421,124 @@ auto track_search(const std::string& label) {
     auto search = prepare_flutter_search(*source, dir / (label + ".si"), files);
     REQUIRE(search);
     return search;
+}
+TEST_CASE("Half-step comparison retains the common physical displacement space",
+          "[IO4-06][J1-D07][N4-08]") {
+    namespace num = uvlas::numeric;
+    const checkpoint_detail::RequirementLimits rows{10000, 1ULL << 24, 10000000, admission.each};
+    const num::SubspaceLimits bounds{{2, 100000}, trace.integer_bits, trace.bytes};
+    const auto budget =
+        num::ExecutionBudget::start(num::ExecutionBudget::Clock::now(), {120000000000ULL, 100});
+    REQUIRE(budget);
+    const auto restore = [&](const std::string& stem, unsigned speed, std::size_t order) {
+        const std::string label = "solve-flutter-" + stem + "free-plus";
+        CAPTURE(label, speed);
+        auto input = flutter_point(label, 1, speed, FlutterProgress(*budget));
+        REQUIRE(input);
+        auto search = track_search(label);
+        auto d = history_diagonal(*input, *budget, admission.each, trace.bytes);
+        REQUIRE(d);
+        REQUIRE(d->size() == order);
+        auto policy = read_flutter_arnoldi(*input, order, admission);
+        REQUIRE(policy);
+        const auto& data = input->plate().input().data();
+        const auto trial = mode_trial(data);
+        const ModeBinding binding{trial, *policy,         {3, 8, 4, 1, 2, 3, 4, 5},
+                                  *d,    {3, 4, 1, 5, 8}, {}};
+        auto modes = manufactured_modes(binding, order);
+        if (stem == "mac-refined-")
+            std::ranges::reverse(modes);
+        const auto saved = mode_chunk(binding, modes, trace, mode_file_bytes);
+        REQUIRE(saved);
+        auto roots = restore_mode_chunk(*saved, binding, 2, trace, mode_file_bytes);
+        REQUIRE(roots);
+        FlutterTrack track{trace, bounds.search};
+        auto added = track.restore(*search, *input, binding, *budget, std::move(*roots));
+        if (!added)
+            FAIL(added.error().operation.data()
+                 << " code " << static_cast<int>(added.error().code));
+        auto cfg = run_limits();
+        cfg.wake_intervals = data.window->intervals;
+        auto controls = history_controls(cfg);
+        const auto tolerance = material_transport(input->numerics(), trial.step);
+        REQUIRE(tolerance);
+        controls.endpoint.flow.growth.transport = *tolerance;
+        struct Owner {
+            StaticInput input;
+            FlutterSearch search;
+            FlutterTrack track;
+            StaticRunLimits cfg;
+            j1::TransientControls controls;
+            RefinementPoint view() const& {
+                return {input, search, track.points().front(), cfg, controls};
+            }
+        };
+        return Owner{std::move(*input), std::move(*search), std::move(track), std::move(cfg),
+                     std::move(controls)};
+    };
+    const auto coarse = restore("", 6, 908);
+    auto fine = restore("refined-", 6, 948);
+    const auto a = coarse.view(), b = fine.view();
+    const auto compared = compare_displacements(a, b, trace, rows, bounds);
+    if (!compared)
+        FAIL(compared.error().operation.data()
+             << " code " << static_cast<int>(compared.error().code));
+    REQUIRE(compared->groups.size() == 1);
+    REQUIRE(compared->groups.front().reference == std::vector<std::size_t>{0, 1});
+    REQUIRE(compared->groups.front().observed == std::vector<std::size_t>{0, 1});
+    REQUIRE(compared->angles == std::vector{num::AngleDecision::Within});
+    // A unit MAC threshold separates independent complex conjugates, including
+    // when the fine spectrum was saved in the opposite order.
+    const auto strong =
+        compare_displacements(restore("mac-", 6, 908).view(),
+                              restore("mac-refined-", 6, 948).view(), trace, rows, bounds);
+    REQUIRE(strong);
+    REQUIRE(strong->groups.size() == 2);
+    for (std::size_t i = 0; i < 2; ++i) {
+        const auto& g = strong->groups[i];
+        REQUIRE(g.reference.size() == 1);
+        REQUIRE(g.observed == std::vector<std::size_t>{1 - g.reference[0]});
+        REQUIRE(strong->angles.at(i) == num::AngleDecision::Within);
+    }
+    // Cross-step matches must never relax the ordinary same-Case gate.
+    REQUIRE_FALSE(
+        FlutterMode::match(a.point.modes, b.point.modes, a.search, bounds.search, bounds.bits));
+    const auto ids = [&](RefinementPoint p) {
+        return flutter_fingerprints(p.input, p.cfg, p.controls, std::nullopt, trace, rows);
+    };
+    const auto old = ids(a), now = ids(b);
+    REQUIRE(old);
+    REQUIRE(now);
+    REQUIRE(old->at(4) != now->at(4));
+    const auto stale = [&](RefinementPoint l, RefinementPoint r) {
+        const auto rejected = compare_displacements(l, r, trace, rows, bounds);
+        REQUIRE_FALSE(rejected);
+        REQUIRE(rejected.error().code == Code::StaleGeneration);
+    };
+    stale(a, a);
+    stale(b, a);
+    stale(a, {b.input, b.search, a.point, b.cfg, b.controls});
+    stale(restore("", 7, 908).view(), b);
+    stale(a, restore("duration-", 6, 928).view());
+    for (auto label : {"law-", "wind-", "window-", "si-", "search-", "support-"}) {
+        CAPTURE(label);
+        stale(restore(label, 6, 908).view(), b);
+    }
+    fine.search.mac_minimum = 1;
+    stale(a, b);
+    fine.search.mac_minimum = 0;
+    fine.controls.endpoint.flow.growth.transport->trapezoid[0] += 1.;
+    stale(a, b);
+    std::stop_source cancel;
+    cancel.request_stop();
+    const auto stopped = compare_displacements(a, b, trace, rows, bounds, cancel.get_token());
+    REQUIRE_FALSE(stopped);
+    REQUIRE(stopped.error().code == Code::Cancelled);
+    auto small = bounds;
+    small.search.roots = 1;
+    const auto denied = compare_displacements(a, b, trace, rows, small);
+    REQUIRE_FALSE(denied);
+    REQUIRE(denied.error().code == Code::ResourceExceeded);
 }
 TEST_CASE("Read checked modes without solving the previous equilibrium",
           "[.mode-read][IO4-06][J1-D07]") {
