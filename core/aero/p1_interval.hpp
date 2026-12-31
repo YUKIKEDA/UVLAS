@@ -32,6 +32,7 @@ Interval operator*(const Interval&, const Interval&);
 Interval operator/(const Interval&, const Interval&);
 Interval from_grid(const Integer&, int power);
 Interval from_enclosure(const P1Enclosure&);
+Interval multiply_enclosure(const P1Enclosure&, const Interval&);
 Interval absolute(const Interval&);
 Interval square_root(const Interval&, std::stop_token);
 Interval pi(std::stop_token);

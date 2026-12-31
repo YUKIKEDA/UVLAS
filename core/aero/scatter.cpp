@@ -260,9 +260,9 @@ void accumulate(State& state, const Facet& facet, SignedStrength trace, std::siz
             const auto b = from_enclosure(local.basis[k][a]);
             state.value[a].real = state.value[a].real + mu * b;
             const auto& row = local.jacobian[k][a];
-            auto db = from_enclosure(row[12]) * state.radius_direction;
+            auto db = multiply_enclosure(row[12], state.radius_direction);
             for (std::size_t j = 0; j < 12; ++j)
-                db = db + from_enclosure(row[j]) * variables[j / 3]->direction[j % 3];
+                db = db + multiply_enclosure(row[j], variables[j / 3]->direction[j % 3]);
             state.jvp[a].real =
                 state.jvp[a].real + column.direction.real * (trace.sign > 0 ? b : -b) + mu * db;
         }

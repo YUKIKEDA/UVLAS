@@ -158,7 +158,7 @@ Interval from_grid(const Integer& a, int power) {
         return Interval(1);
     return {round_out(a, power, false), round_out(a, power, true)};
 }
-Interval from_enclosure(const P1Enclosure& x) {
+static Interval unpack(const P1Enclosure& x, const Interval* direction) {
     // On the common 2^-253 grid every normalized binary64 word with
     // exponent -201..-1 has an exact signed integer of at most 253 bits.
     // Hence neither the center nor either endpoint needs rounding.
@@ -183,8 +183,28 @@ Interval from_enclosure(const P1Enclosure& x) {
         if (decode_word(x.center.hi, hi) && decode_word(x.center.lo, lo) &&
             decode_word(x.radius, radius)) {
             const Mantissa center = hi + lo;
-            return {round_out(Mantissa(center - radius), x.exponent - 253, false),
-                    round_out(Mantissa(center + radius), x.exponent - 253, true)};
+            const int power = x.exponent - 253;
+            if (!direction)
+                return {round_out(Mantissa(center - radius), power, false),
+                        round_out(Mantissa(center + radius), power, true)};
+            const auto& d = direction->low;
+            // A point multiplier has at most two distinct corner products.
+            // Normalizing a coefficient endpoint is an exact power-of-two
+            // shift. Apply that shift only after the integer product, with
+            // the same directed rounding before adding the next term.
+            if (radius >= 0 && d.e == direction->high.e && d.m == direction->high.m &&
+                d.e >= -limit && d.e <= limit) {
+                if (!d.m)
+                    return {};
+                const int e = power + d.e;
+                if (d.m < 0)
+                    radius = -radius;
+                return {round_out(Mantissa((center - radius) * d.m), e, false),
+                        round_out(Mantissa((center + radius) * d.m), e, true)};
+            }
+            const Interval unpacked{round_out(Mantissa(center - radius), power, false),
+                                    round_out(Mantissa(center + radius), power, true)};
+            return unpacked * *direction;
         }
     }
     if (x.exponent < std::numeric_limits<int>::min() + 2148 ||
@@ -192,7 +212,14 @@ Interval from_enclosure(const P1Enclosure& x) {
         throw Code::PrecisionUnresolved;
     const auto c = from_grid(exact(x.center), x.exponent - 2148);
     const auto r = from_grid(decode(x.radius), x.exponent - 2148);
-    return {(c - r).low, (c + r).high};
+    const Interval unpacked{(c - r).low, (c + r).high};
+    return direction ? unpacked * *direction : unpacked;
+}
+Interval from_enclosure(const P1Enclosure& x) {
+    return unpack(x, nullptr);
+}
+Interval multiply_enclosure(const P1Enclosure& x, const Interval& direction) {
+    return unpack(x, &direction);
 }
 Interval operator+(const Interval& a, const Interval& b) {
     if (interval_instruction())

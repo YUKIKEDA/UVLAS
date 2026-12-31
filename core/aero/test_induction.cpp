@@ -271,6 +271,36 @@ TEST_CASE("P1 coefficient unpacking preserves the wide grid and exponent failure
     }
 }
 
+TEST_CASE("Point directions preserve both endpoint words and all exponent checks",
+          "[AE-03][UI-D06][N4-07]") {
+    using namespace p1;
+    const Integer edge = (Integer(1) << 256) - 1;
+    const Interval mixed{from_grid(-edge, -256).low, from_grid(edge, -256).high};
+    for (int power : {-999492, 0, 1000000})
+        for (double hi : {-.75, 0., .75, 1.})
+            for (double lo : {-hi, 0x1p-201, -0x1p-202, 0x1p-54})
+                for (double radius : {0., 0x1p-120, .75}) {
+                    const P1Enclosure x{{hi, lo}, radius, power};
+                    for (const auto& d : {Interval(0), Interval(1), Interval(-1),
+                                          from_grid(edge, -256), from_grid(-edge, -256), mixed}) {
+                        CAPTURE(power, hi, lo, radius);
+                        const auto expected = from_enclosure(x) * d;
+                        const auto actual = multiply_enclosure(x, d);
+                        REQUIRE(actual.low.m == expected.low.m);
+                        REQUIRE(actual.high.m == expected.high.m);
+                        REQUIRE(actual.low.e == expected.low.e);
+                        REQUIRE(actual.high.e == expected.high.e);
+                    }
+                }
+    const auto failed = [](const P1Enclosure& x, const Interval& d) {
+        REQUIRE_THROWS_AS(from_enclosure(x) * d, Code);
+        REQUIRE_THROWS_AS(multiply_enclosure(x, d), Code);
+    };
+    failed({{.5, 0}, 0x1p-201, -999545}, Interval(0));
+    failed({{.5, 0}, 0, -999492}, from_grid(1, -300));
+    failed({{.5, 0}, 0, 1000000}, from_grid(-1, 300));
+}
+
 TEST_CASE("P1 interval products round the exact four-corner hull for every sign pair",
           "[AE-03][UI-D06]") {
     using namespace p1;
