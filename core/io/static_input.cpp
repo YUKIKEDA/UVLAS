@@ -116,6 +116,11 @@ public:
             if (selected && !numerics.scales.structural_velocity)
                 throw numeric::Failure(numeric::Code::InvalidInput, "flutter.structural_velocity");
             if (point) {
+                if (point->window) {
+                    auto& limit = numerics.execution;
+                    limit.nanoseconds = std::min(limit.nanoseconds, point->window->nanoseconds);
+                    limit.iterations = std::min(limit.iterations, point->window->iterations);
+                }
                 auto& remaining = numerics.execution.iterations;
                 if (point->iterations > remaining)
                     throw numeric::Failure(numeric::Code::ResourceExceeded, "speed.iterations");
@@ -316,8 +321,29 @@ numeric::Result<StaticInput>
 prepare_flutter_point(const CheckedCase& source, const std::filesystem::path& si,
                       const StaticFileLimits& limits, std::uint64_t branch, const Rational& speed,
                       const std::stop_token& stop, FlutterProgress progress) noexcept {
-    const speed_detail::Point point{speed, progress.start, progress.iterations, branch};
+    if (progress.window()) {
+        auto budget = progress.checkpoint_budget(stop);
+        if (!budget)
+            return std::unexpected(budget.error());
+    }
+    const speed_detail::Point point{speed, progress.start, progress.iterations, branch,
+                                    progress.window()};
     return static_detail::Preparation::files(source.input(), si, limits, stop, nullptr, nullptr,
                                              &point);
+}
+numeric::Result<numeric::ExecutionBudget>
+FlutterProgress::checkpoint_budget(const std::stop_token& stop) const noexcept {
+    if (!saved_ || start != saved_->origin || iterations < saved_->cumulative.spent.iterations)
+        return std::unexpected(numeric::Failure(numeric::Code::InvalidInput, "flutter.progress"));
+    auto record = saved_->cumulative;
+    record.spent.iterations = iterations;
+    auto budget =
+        numeric::ExecutionBudget::start(start, record.limit, record, saved_->available_nanoseconds);
+    if (!budget)
+        return std::unexpected(budget.error());
+    auto check = budget->inspect(stop);
+    if (!check)
+        return std::unexpected(check.error());
+    return budget;
 }
 } // namespace uvlas::io

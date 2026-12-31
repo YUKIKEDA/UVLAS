@@ -411,6 +411,8 @@ numeric::Result<void> visit_flutter(const io::CheckedCase& checked, const std::f
         auto clock = numeric::ExecutionBudget::start(progress.start, point->numerics().execution);
         if (!clock)
             return std::unexpected(clock.error());
+        if (!progress.window())
+            progress = io::FlutterProgress(*clock);
         auto limits = material_controls(&point->numerics(), search->step, data.window->intervals);
         if (!limits)
             return std::unexpected(limits.error());

@@ -723,6 +723,43 @@ auto flutter_point(const std::string& label, std::uint64_t branch = 1, const Rat
     return prepare_flutter_point(*checked, directory / (label + ".si"), policy, branch, speed, {},
                                  progress);
 }
+TEST_CASE("Flutter points share the restored deadline and cumulative iterations",
+          "[IO4-06][J1-D08]") {
+    namespace num = uvlas::numeric;
+    using Budget = num::ExecutionBudget;
+    constexpr std::uint64_t second = 1000000000;
+    const auto origin = Budget::Clock::now() - std::chrono::seconds(1);
+    const num::ExecutionRecord prior{{600 * second, 100}, {200 * second, 13}};
+    for (const auto host : {300 * second, 500 * second}) {
+        const auto resumed = Budget::start(origin, {700 * second, 90}, prior, host);
+        REQUIRE(resumed);
+        FlutterProgress progress(*resumed);
+        const auto deadline = std::min(host, 400 * second);
+        for (unsigned speed : {6U, 7U, 8U}) {
+            auto input = flutter_point("solve-flutter-extract", 1, speed, progress);
+            REQUIRE(input);
+            REQUIRE(input->validated_at() == origin);
+            REQUIRE(input->numerics().execution.nanoseconds == deadline);
+            REQUIRE(input->numerics().execution.iterations == 77 - 5 * (speed - 6));
+            progress.iterations += 5;
+        }
+        auto budget = progress.checkpoint_budget();
+        REQUIRE(budget);
+        const auto end = origin + std::chrono::nanoseconds(deadline);
+        auto last = budget->inspect({}, end - std::chrono::nanoseconds(1));
+        REQUIRE(last);
+        REQUIRE(last->limit.nanoseconds == 600 * second);
+        REQUIRE(last->limit.iterations == 90);
+        REQUIRE(last->spent.iterations == 28);
+        REQUIRE(last->spent.nanoseconds == 200 * second + deadline - 1);
+        REQUIRE_FALSE(budget->inspect({}, end));
+        progress.iterations = 91;
+        REQUIRE_FALSE(flutter_point("solve-flutter-extract", 1, 8, progress));
+        REQUIRE_FALSE(progress.checkpoint_budget());
+        progress.iterations = 0;
+        REQUIRE_FALSE(progress.checkpoint_budget());
+    }
+}
 TEST_CASE("Flutter failure publishes exact trial speeds and the limiting residual",
           "[CS-02][IO4-01][J1-D08][N4-08]") {
     namespace fs = std::filesystem;
