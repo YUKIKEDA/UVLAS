@@ -82,10 +82,11 @@ Envelope mapped(const Field& f) {
 }
 void geometry(const Input& in, Work& work) {
     const auto p = in.stations.size(), n = in.surface_velocity.size(), count = in.points.size();
-    if (p > work.cap.panels || p > (std::numeric_limits<std::size_t>::max() - 4) / 6)
+    if (p > work.cap.panels || p > std::numeric_limits<std::size_t>::max() / 10)
         throw Code::ResourceExceeded;
-    if (!p || n != 2 * (p + 1) || count != 2 * n || in.facets.size() != 6 * p ||
-        in.edges.size() != 2 * p + 1)
+    if (!p || n != 2 * (p + 1) || in.edges.size() != 2 * p + 1 ||
+        !((count == 2 * n && in.facets.size() == 6 * p) ||
+          (count == 3 * n && in.facets.size() == 10 * p)))
         throw Code::InvalidInput;
     work.norm(in.radius);
     work.norm(in.density);
@@ -148,8 +149,30 @@ void geometry(const Input& in, Work& work) {
         if (cross(u, v) <= 2 * gap * (magnitude(u) + magnitude(v) + 2 * gap))
             throw Code::GeometryInvalid;
         // The P1 area bound cannot cover a change of the far rule.
-        if (!face.bound && diameter >= 4 * length)
-            throw Failure(Code::PrecisionUnresolved, "mapping.far");
+        if (!face.bound && diameter >= 4 * length) {
+            // Certify the near branch against the actual Euclidean longest
+            // edge, separately at each target. Distance to a convex face is
+            // convex, so this also covers every load-edge midpoint.
+            auto square = [](const Vector& x) -> Q {
+                return x[0] * x[0] + x[1] * x[1] + x[2] * x[2];
+            };
+            const Q limit = 16 * std::max({square(u), square(v), square(minus(u, v))});
+            for (std::size_t i = 0; i < count + p; ++i) {
+                bool near = false;
+                for (auto id : face.ids) {
+                    work.charge();
+                    const auto d = minus(location(i), location(id));
+                    // Distance may grow by 2g and four times the longest
+                    // edge may shrink by 8g. Bound (|d| + 10g)^2 above.
+                    if (square(d) + 20 * gap * magnitude(d) + 100 * gap * gap < limit) {
+                        near = true;
+                        break;
+                    }
+                }
+                if (!near)
+                    throw Failure(Code::PrecisionUnresolved, "mapping.far");
+            }
+        }
     }
     if (bound != 2 * p)
         throw Code::InvalidInput;
@@ -218,7 +241,7 @@ Radii evaluate(const Input& in, Work& work) {
     }
     out.vertex_force.resize(n);
     out.normal_speed.reserve(p);
-    out.material_speed.reserve(n);
+    out.material_speed.reserve(in.points.size() - n);
     for (const auto& s : in.stations) {
         const auto area = mapped(s.chord) * mapped(s.span);
         if (cross(s.chord.value, s.span.value) - area.d < Q(1, 2))

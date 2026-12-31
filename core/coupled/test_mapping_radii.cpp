@@ -156,6 +156,58 @@ TEST_CASE("PG changes at a single station only affect its normal equation", "[J1
     data.facets[0].ids[0] = 8;
     reject(Code::InvalidInput);
 }
+TEST_CASE("Four age rows certify proximity per triangle without a diameter shortcut",
+          "[J1-D05][N4-07]") {
+    // Bound chord 1, released spacing 3/4, span 1/2. The diameter exceeds
+    // 4 times a wake edge, but every target has a vertex within sqrt(13)
+    // of every wake triangle, including both farthest outside corners.
+    std::array<Field, 12> points{};
+    std::array<Field, 4> velocity{};
+    std::array<Station, 1> stations{};
+    std::array<Facet, 10> facets{};
+    const std::array<std::array<std::size_t, 2>, 3> edges{{{0, 1}, {1, 3}, {0, 2}}};
+    for (std::size_t j = 0; j < 6; ++j) {
+        const auto i = 2 * j;
+        const Q x = j ? 1 + Q(3 * (j - 1), 4) : Q{};
+        points[i].value = {x, 0, 0};
+        points[i + 1].value = {x, Q(1, 2), 0};
+        if (j < 5) {
+            facets[i] = {!j, {i, i + 3, i + 1}};
+            facets[i + 1] = {!j, {i, i + 2, i + 3}};
+        }
+    }
+    auto& s = stations.front();
+    s.position.value = {Q(1, 2), Q(1, 4), 0};
+    s.chord.value = {1, 0, 0};
+    s.span.value = {0, 1, 0};
+    const Q tiny(1, Z(1) << 100);
+    points[0].gap = tiny;
+    Input in{1, 1, {1, 0, 0}, 1, 1, 0, points, velocity, stations, facets, edges, false, true};
+    const auto widths = propagate(in, cap);
+    REQUIRE(widths);
+    REQUIRE(widths->material_speed.size() == 8);
+    REQUIRE(widths->trailing_speed.size() == 2);
+    for (const auto& w : widths->material_speed)
+        REQUIRE(w > 0);
+    in.stationary = false;
+    REQUIRE(propagate(in, cap));
+    in.trailing_only = true;
+    const auto birth = propagate(in, cap);
+    REQUIRE(birth);
+    REQUIRE(birth->trailing_speed == widths->trailing_speed);
+    in.trailing_only = false;
+    // Last face starts at 13/4. A target at -1/2 is outside the cutoff.
+    s.position.value[0] = Q(-1, 2);
+    const auto far = propagate(in, cap);
+    REQUIRE_FALSE(far);
+    REQUIRE(far.error().code == Code::PrecisionUnresolved);
+    s.position.value[0] = Q(1, 2);
+    points[0].gap = Q(1, 20);
+    REQUIRE_FALSE(propagate(in, cap));
+    points[0].gap = tiny;
+    in.facets = in.facets.first(8);
+    REQUIRE_FALSE(propagate(in, cap));
+}
 TEST_CASE("All PG mapping contributions reproduce the independently rounded physical rows",
           "[.mapping-replay][J1-D05][N4-07]") {
     using Clock = std::chrono::steady_clock;

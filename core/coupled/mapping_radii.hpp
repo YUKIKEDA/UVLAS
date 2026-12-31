@@ -30,7 +30,7 @@ struct Input {
     // value bounds the directional BDF2 rate of bound circulation. Its
     // equilibrium rate must be zero.
     Scalar strength, direction_strength, direction_rate;
-    // One chordwise panel, two free age rows, all material IDs after
+    // One chordwise panel, two or four free age rows, all material IDs after
     // surface IDs. Use the actual facets and active load edges.
     std::span<const Field> points, surface_velocity;
     std::span<const Station> stations;
