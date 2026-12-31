@@ -40,6 +40,13 @@ public:
                std::optional<Tangent>&&, std::optional<Regularity>&&);
 
     public:
+        [[nodiscard]] bool matches(const SourceDigest& source, const SourceDigest& requirements,
+                                   std::uint64_t branch,
+                                   numeric::ExecutionBudget::Clock::time_point start,
+                                   std::uint64_t remaining) const noexcept {
+            return source_ == source && requirements_ == requirements && branch_ == branch &&
+                   start_ == start && remaining <= remaining_;
+        }
         const std::optional<Regularity>& regularity() const& noexcept {
             return regularity_;
         }

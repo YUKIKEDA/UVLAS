@@ -12,6 +12,7 @@
 #include "io/flutter_extraction.hpp"
 #include "io/flutter_mode.hpp"
 #include "io/flutter_mode_chunk.hpp"
+#include "io/flutter_queue_chunk.hpp"
 #include "io/flutter_search.hpp"
 #include "io/flutter_track.hpp"
 #include "io/prepare_static_plate.hpp"
@@ -827,7 +828,32 @@ TEST_CASE("Flutter visits predicted and corrected points in speed and coverage o
         std::size_t seen{};
         std::uint64_t remaining = 1000;
         ExecutionBudget::Clock::time_point origin;
-        bool fail{};
+        bool fail{}, interrupt{};
+        std::optional<CheckpointChunk> schedule;
+        std::vector<CaseHistory::Parent> parents;
+        std::vector<FlutterTrial> keys;
+        std::optional<ExecutionBudget> budget;
+        Result<void> accepted(const FlutterQueue& queue,
+                              std::span<const CaseHistory::Parent> anchors,
+                              const FlutterProgress& progress,
+                              const std::stop_token& stop) noexcept override try {
+            if (!interrupt || seen != 3)
+                return {};
+            auto q = flutter_queue_chunk(queue, trace, 1 << 20, stop);
+            if (!q)
+                return std::unexpected(q.error());
+            auto b = progress.checkpoint_budget(stop);
+            if (!b)
+                return std::unexpected(b.error());
+            schedule = std::move(*q);
+            budget = std::move(*b);
+            parents.assign(anchors.begin(), anchors.end());
+            for (const auto& item : queue.journal())
+                keys.push_back(item.trial);
+            return std::unexpected(Failure(Code::Cancelled, "test.boundary"));
+        } catch (...) {
+            return std::unexpected(Failure(Code::ResourceExceeded, "test.snapshot"));
+        }
         Result<void> visit(const FlutterSearch& search, const FlutterBranch& branch,
                            const FlutterInterval& interval, const FlutterTrial& trial,
                            CaseHistory::Owner owner,
@@ -862,12 +888,14 @@ TEST_CASE("Flutter visits predicted and corrected points in speed and coverage o
         }
     } visitor;
     app::FlutterStatus journal;
-    auto run = [&](std::string name, const std::stop_token& stop = {}) {
+    auto run = [&](std::string name, const std::stop_token& stop = {},
+                   const app::FlutterRestart* restart = nullptr) {
         const auto directory = std::filesystem::path(UVLAS_PLATE_INPUTS);
         const auto label = "solve-flutter-visit" + name + "-free-zero";
         auto checked = app::load_case(directory / (label + ".json"));
         REQUIRE(checked);
-        return app::visit_flutter(*checked, directory / (label + ".si"), visitor, stop, &journal);
+        return app::visit_flutter(*checked, directory / (label + ".si"), visitor, stop, &journal,
+                                  restart);
     };
     SECTION("limits apply before a partial visit") {
         for (auto suffix : {"-global", "-local"}) {
@@ -899,6 +927,36 @@ TEST_CASE("Flutter visits predicted and corrected points in speed and coverage o
         REQUIRE_FALSE(journal.accepted);
         REQUIRE(journal.pending);
         REQUIRE(journal.pending->attempt == 1);
+    }
+    SECTION("Resume after branch two reaches seven while branch one remains at six") {
+        visitor.interrupt = true;
+        auto paused = run("");
+        REQUIRE_FALSE(paused);
+        REQUIRE(paused.error().code == Code::Cancelled);
+        REQUIRE(visitor.keys.size() == 3);
+        REQUIRE(visitor.schedule);
+        REQUIRE(visitor.budget);
+        REQUIRE(visitor.parents.size() == 2);
+        REQUIRE(journal.accepted);
+        REQUIRE(journal.accepted->attempt == 3);
+        REQUIRE_FALSE(journal.pending);
+        visitor.interrupt = false;
+        app::FlutterRestart state{*visitor.schedule, visitor.keys, visitor.parents, *visitor.budget,
+                                  1 << 20};
+        std::swap(visitor.parents[0], visitor.parents[1]);
+        auto wrong = run("", {}, &state);
+        REQUIRE_FALSE(wrong);
+        REQUIRE(wrong.error().code == Code::StaleGeneration);
+        REQUIRE(visitor.seen == 3);
+        std::swap(visitor.parents[0], visitor.parents[1]);
+        auto resumed = run("", {}, &state);
+        REQUIRE_FALSE(resumed);
+        CAPTURE(resumed.error().operation.data());
+        REQUIRE(std::string_view(resumed.error().operation.data()) == "flutter.point_limit");
+        REQUIRE(visitor.seen == 5);
+        REQUIRE(journal.accepted);
+        REQUIRE(journal.accepted->attempt == 5);
+        REQUIRE_FALSE(journal.pending);
     }
     SECTION("two branches and three intervals including a shared endpoint") {
         const auto ok = run("");

@@ -6,6 +6,7 @@
 #include "io/external_detail.hpp"
 #include "io/flutter_extraction.hpp"
 #include "io/flutter_queue.hpp"
+#include "io/flutter_queue_chunk.hpp"
 #include "io/flutter_search.hpp"
 #include "io/flutter_track.hpp"
 #include "io/prescribed_checkpoint.hpp"
@@ -15,6 +16,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 
 namespace uvlas::app {
 namespace {
@@ -346,13 +348,20 @@ integrate(const io::CheckedCase& checked, const std::filesystem::path* resume,
 } // namespace
 numeric::Result<void> visit_flutter(const io::CheckedCase& checked, const std::filesystem::path& si,
                                     FlutterVisitor& visitor, const std::stop_token& stop,
-                                    FlutterStatus* status) noexcept try {
+                                    FlutterStatus* status, const FlutterRestart* restart) noexcept
+    try {
     using namespace io::schema_detail;
     using numeric::Code;
     using numeric::Failure;
     if (status)
         *status = {};
     io::FlutterProgress progress;
+    if (restart) {
+        auto live = restart->budget.inspect(stop);
+        if (!live)
+            return std::unexpected(live.error());
+        progress = io::FlutterProgress(restart->budget);
+    }
     auto search = io::prepare_flutter_search(checked, si, files, stop);
     if (!search)
         return std::unexpected(search.error());
@@ -362,7 +371,11 @@ numeric::Result<void> visit_flutter(const io::CheckedCase& checked, const std::f
 
     if (status)
         status->requirements = search->requirements.digest;
-    auto queue = io::FlutterQueue::make(*search, {16384, 100000, 100000}, stop);
+    constexpr io::FlutterQueueLimits caps{16384, 100000, 100000};
+    auto queue = restart
+                     ? io::resume_flutter_queue(*search, caps, restart->spectra, restart->schedule,
+                                                trace, restart->chunk_bytes, stop)
+                     : io::FlutterQueue::make(*search, caps, stop);
     if (!queue)
         return std::unexpected(queue.error());
     // Every connected component needs at least two distinct endpoints
@@ -378,6 +391,38 @@ numeric::Result<void> visit_flutter(const io::CheckedCase& checked, const std::f
             return std::unexpected(Failure(Code::ResourceExceeded, "flutter.branch_points"));
     }
     std::vector<io::CaseHistory::Parent> anchors(search->covered_branches.size());
+    if (restart) {
+        const auto stale = std::unexpected(Failure(Code::StaleGeneration, "flutter.anchors"));
+        if (restart->anchors.size() != anchors.size())
+            return stale;
+        const auto window = restart->budget.window().cumulative;
+        std::map<std::uint64_t, const io::FlutterTrial*> latest;
+        for (const auto& trial : restart->spectra) {
+            if (stop.stop_requested())
+                return std::unexpected(Failure(Code::Cancelled, "flutter.anchors"));
+            latest[trial.branch] = &trial;
+        }
+        for (std::size_t i = 0; i < anchors.size(); ++i) {
+            const auto id = search->covered_branches[i];
+            const auto entry = latest.find(id);
+            const auto& saved = restart->anchors[i];
+            if (entry == latest.end()) {
+                if (saved)
+                    return stale;
+                continue;
+            }
+            const auto* prior = entry->second;
+            if (!saved ||
+                !saved->matches(search->source.digest, search->requirements.digest, id,
+                                progress.start, window.limit.iterations - progress.iterations) ||
+                saved->speed() != prior->speed ||
+                saved->equilibrium().branch.conditions.key.generation != prior->attempt)
+                return stale;
+            anchors[i] = saved;
+        }
+        if (status && !restart->spectra.empty())
+            status->accepted = restart->spectra.back();
+    }
     for (;;) {
         auto scheduled = queue->next(stop);
         if (!scheduled)
@@ -448,6 +493,9 @@ numeric::Result<void> visit_flutter(const io::CheckedCase& checked, const std::f
             status->residual.reset();
         }
         anchor = std::move(candidate);
+        auto saved = visitor.accepted(*queue, anchors, progress, stop);
+        if (!saved)
+            return std::unexpected(saved.error());
     }
     for (const auto& range : queue->ranges()) {
         if (range.state == io::FlutterState::PointLimit)

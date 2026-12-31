@@ -15,10 +15,27 @@ struct FlutterStatus {
     };
     std::optional<Rejection> residual;
 };
+// Internal resume inputs. The owner verifies the state binding and
+// supplies one physical parent slot per covered branch in Case order.
+struct FlutterRestart {
+    const io::CheckpointChunk& schedule;
+    std::span<const io::FlutterTrial> spectra;
+    std::span<const io::CaseHistory::Parent> anchors;
+    const numeric::ExecutionBudget& budget;
+    std::uint64_t chunk_bytes;
+};
 // Only the equilibrium is transferred. The search, branch, interval and
 // queue trial are borrowed for the duration of the call.
 struct FlutterVisitor {
     virtual ~FlutterVisitor() = default;
+    // A checkpoint may be taken only after both the visit and queue
+    // submission succeed. References are borrowed until this call returns.
+    [[nodiscard]] virtual numeric::Result<void> accepted(const io::FlutterQueue&,
+                                                         std::span<const io::CaseHistory::Parent>,
+                                                         const io::FlutterProgress&,
+                                                         const std::stop_token&) noexcept {
+        return {};
+    }
     [[nodiscard]] virtual numeric::Result<void>
     visit(const io::FlutterSearch&, const io::FlutterBranch&, const io::FlutterInterval&,
           const io::FlutterTrial& trial, io::CaseHistory::Owner,
@@ -30,7 +47,8 @@ struct FlutterVisitor {
 [[nodiscard]] numeric::Result<void> visit_flutter(const io::CheckedCase&,
                                                   const std::filesystem::path& si, FlutterVisitor&,
                                                   const std::stop_token& = {},
-                                                  FlutterStatus* = nullptr) noexcept;
+                                                  FlutterStatus* = nullptr,
+                                                  const FlutterRestart* = nullptr) noexcept;
 // Return the owned mechanical sweep only after the queue has accepted
 // every point. This has no authority to declare physical coverage.
 [[nodiscard]] numeric::Result<io::FlutterTrack> track_flutter(const io::CheckedCase&,
