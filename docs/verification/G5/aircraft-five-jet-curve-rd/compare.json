@@ -1,0 +1,19 @@
+{
+  "first_m": 0.0034237236707469984,
+  "second_m": 0.0034237236707469984,
+  "difference_m": 3.085451804167793e-21,
+  "relative": 9.011976727358374e-19,
+  "points": 143360,
+  "all_first": {
+    "updates": 21,
+    "line_candidates": 40
+  },
+  "accepted_first": {
+    "updates": 13,
+    "line_candidates": 21
+  },
+  "second": {
+    "updates": 5,
+    "line_candidates": 6
+  }
+}
