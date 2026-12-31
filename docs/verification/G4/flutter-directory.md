@@ -213,16 +213,18 @@ python3 -I -B sweep_replay.py "$cli" "$python"
 python3 -I -B sweep_replay.py "$cli" "$after_two" --resume-after 2
 ~~~
 
-### CLIとPythonをそれぞれ最初から実行した第2世代までの比較
+### CLIとPythonをそれぞれ最初から実行した第3世代までの比較
 
 同じ `512bd295` の2行の後流で、Pythonには再開元を渡さずに実行した。
-6 m/sと7 m/sで保存した数値データ、反復数、7指紋がCLIと一致した。実行環境も2世代とも別途比較して一致した。
+6、7、8 m/sで保存した数値データ、反復数、7指紋がCLIと一致した。実行環境も全3世代で別途比較して一致した。
 7 m/sまでの累計はCLIが2,097.243186291秒、Pythonが2,442.882987268秒、いずれも9反復。
+8 m/sまでの累計はCLIが3,557.858763985秒、Pythonが4,080.406869244秒で、ともに14反復だった。
+両方とも探索範囲の被覆を確認できず、`flutter.coverage_unresolved` で終了した。
 並行して別の計算も実行していたため、言語間の性能差の推定には使わない。
 
 ~~~sh
-python3 -I -B sweep_replay.py "$cli" "$python_continuous" --independent --through 2
-for i in 1 2; do
+python3 -I -B sweep_replay.py "$cli" "$python_continuous" --independent --through 3
+for i in 1 2 3; do
     chunk="history/checkpoint-$i/chunk-execution_environment_v1.bin"
     cmp "$cli/$chunk" "$python_continuous/$chunk"
 done
