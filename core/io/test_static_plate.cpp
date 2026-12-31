@@ -2487,18 +2487,44 @@ TEST_CASE("Half-step comparison retains the common physical displacement space",
     REQUIRE(compared->groups.front().reference == std::vector<std::size_t>{0, 1});
     REQUIRE(compared->groups.front().observed == std::vector<std::size_t>{0, 1});
     REQUIRE(compared->angles == std::vector{num::AngleDecision::Within});
+    const auto phases = compare_steps(a, b, trace, rows, bounds);
+    REQUIRE(phases);
+    REQUIRE(phases->pairs.size() == 4);
+    for (std::size_t k = 0; k < 4; ++k) {
+        const auto& link = phases->pairs[k];
+        REQUIRE(link.group == 0);
+        REQUIRE(link.coarse == k / 2);
+        REQUIRE(link.fine == k % 2);
+        REQUIRE(link.phase);
+        // Both manufactured spectra use ±i. For opposite signs the
+        // coarse frequency must wrap by one turn relative to the fine.
+        const int turns = link.coarse == link.fine ? 0 : link.fine == 0 ? 1 : -1;
+        REQUIRE(link.phase->coarse_turns == turns);
+        const auto& c = link.phase->coarse_hz;
+        const auto& f = link.phase->fine_hz;
+        const auto hz = turns == 0 ? 1 : 3;
+        REQUIRE(c.lower <= hz);
+        REQUIRE(c.upper >= hz);
+        REQUIRE(f.lower <= 2);
+        REQUIRE(f.upper >= 2);
+    }
     // A unit MAC threshold separates independent complex conjugates, including
     // when the fine spectrum was saved in the opposite order.
-    const auto strong =
-        compare_displacements(restore("mac-", 6, 908).view(),
-                              restore("mac-refined-", 6, 948).view(), trace, rows, bounds);
+    const auto strong = compare_steps(restore("mac-", 6, 908).view(),
+                                      restore("mac-refined-", 6, 948).view(), trace, rows, bounds);
     REQUIRE(strong);
-    REQUIRE(strong->groups.size() == 2);
+    REQUIRE(strong->pairs.size() == 2);
+    for (const auto& link : strong->pairs) {
+        REQUIRE(link.coarse != link.fine);
+        REQUIRE(link.phase);
+        REQUIRE(link.phase->coarse_turns == 0);
+    }
+    REQUIRE(strong->displacement.groups.size() == 2);
     for (std::size_t i = 0; i < 2; ++i) {
-        const auto& g = strong->groups[i];
+        const auto& g = strong->displacement.groups[i];
         REQUIRE(g.reference.size() == 1);
         REQUIRE(g.observed == std::vector<std::size_t>{1 - g.reference[0]});
-        REQUIRE(strong->angles.at(i) == num::AngleDecision::Within);
+        REQUIRE(strong->displacement.angles.at(i) == num::AngleDecision::Within);
     }
     // Cross-step matches must never relax the ordinary same-Case gate.
     REQUIRE_FALSE(

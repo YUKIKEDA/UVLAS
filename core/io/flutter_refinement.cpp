@@ -130,4 +130,55 @@ numeric::Result<RefinementMatch> compare_displacements(RefinementPoint coarse, R
         return result;
     });
 }
+numeric::Result<StepComparison> compare_steps(RefinementPoint coarse, RefinementPoint fine,
+                                              structure::PgTraceLimits cap,
+                                              checkpoint_detail::RequirementLimits rows,
+                                              numeric::SubspaceLimits limits,
+                                              const std::stop_token& stop) noexcept {
+    return structure::trace_detail::attempt([&] {
+        StepComparison out{take(compare_displacements(coarse, fine, cap, rows, limits, stop)), {}};
+        structure::trace_detail::Work work{cap, stop};
+        std::size_t count = 0;
+        for (const auto& g : out.displacement.groups) {
+            work.charge();
+            if (g.reference.empty() || g.observed.empty() ||
+                g.reference.size() > (out.pairs.max_size() - count) / g.observed.size() ||
+                g.reference.size() > (limits.search.actions - count) / g.observed.size())
+                throw Code::ResourceExceeded;
+            const auto n = g.reference.size() * g.observed.size();
+            work.reserve<RelativePhase>(n);
+            count += n;
+        }
+        out.pairs.reserve(count);
+        auto check = [&](const Rational& value) {
+            work.check(value);
+            // Charge retained rational payload in addition to the vector.
+            for (const auto& word : {numerator(value), denominator(value)})
+                work.reserve<boost::multiprecision::limb_type>(word.backend().size());
+        };
+        for (std::size_t k = 0; k < out.displacement.groups.size(); ++k) {
+            const auto& g = out.displacement.groups[k];
+            for (auto i : g.reference)
+                for (auto j : g.observed) {
+                    work.charge();
+                    auto phase = numeric::compare_half_step(
+                        coarse.point.roots.at(i).pair.eigenvalue,
+                        fine.point.roots.at(j).pair.eigenvalue, coarse.point.trial.step, stop);
+                    if (!phase) {
+                        if (phase.error().code != Code::EigenCoverageUnresolved)
+                            throw phase.error();
+                        out.pairs.push_back({k, i, j, std::nullopt});
+                        continue;
+                    }
+                    for (const auto* interval :
+                         {&phase->angular_difference, &phase->coarse_hz, &phase->fine_hz}) {
+                        check(interval->lower);
+                        check(interval->upper);
+                    }
+                    out.pairs.push_back({k, i, j, std::move(*phase)});
+                }
+        }
+        return out;
+    });
+}
 } // namespace uvlas::io
