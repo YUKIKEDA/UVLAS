@@ -944,6 +944,11 @@ TEST_CASE("Flutter visits predicted and corrected points in speed and coverage o
             auto block = CaseHistory::save_anchor(*visitor.parents[i], trace, trace.bytes);
             REQUIRE(block);
             REQUIRE(block->name == "flutter_anchor_v1_" + std::to_string(2 - i));
+            auto by_trial = CaseHistory::save_anchor(*visitor.parents[i], trace, trace.bytes, {},
+                                                     CaseHistory::AnchorSlot::Trial);
+            REQUIRE(by_trial);
+            REQUIRE(by_trial->name == "flutter_point_v1_" + std::to_string(3 - i));
+            REQUIRE(by_trial->bytes == block->bytes);
         }
         REQUIRE(journal.accepted);
         REQUIRE(journal.accepted->attempt == 3);

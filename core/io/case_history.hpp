@@ -150,13 +150,16 @@ public:
     // The caller owns elapsed time across processes and supplies the remaining
     // deadline from that start through StaticRunLimits::host_nanoseconds.
     // Interior arclength seeds are not needed to continue the branch.
+    // Branch records keep the latest parent. A full search archive
+    // retains distinct original residuals for every accepted trial.
+    enum class AnchorSlot { Branch, Trial };
     [[nodiscard]] static numeric::Result<CheckpointChunk>
     save_anchor(const Anchor&, structure::PgTraceLimits, std::uint64_t chunk_bytes,
-                const std::stop_token& = {}) noexcept;
+                const std::stop_token& = {}, AnchorSlot = AnchorSlot::Branch) noexcept;
     [[nodiscard]] static numeric::Result<Parent>
     restore_anchor(const StaticInput&, coupled::transfer::Key, const StaticRunLimits&,
                    const CheckpointChunk&, structure::PgTraceLimits, std::uint64_t chunk_bytes,
-                   const std::stop_token& = {}) noexcept;
+                   const std::stop_token& = {}, AnchorSlot = AnchorSlot::Branch) noexcept;
     // Deferred check at the same fixed requested speed after candidate
     // extraction. Supply the raw host solver limits; the Case policy is
     // applied here. Does not mutate the equilibrium or the anchor.
