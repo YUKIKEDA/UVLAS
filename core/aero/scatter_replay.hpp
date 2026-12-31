@@ -31,6 +31,9 @@ public:
     // do not fit, keep as many terms as possible, preferring Gauss pairs.
     void prepare(P1Cost, std::size_t facets, std::size_t vertices, std::size_t midpoints = 0,
                  std::size_t stations = 0, std::optional<std::uint64_t> owner_bytes = {}) noexcept;
+    [[nodiscard]] std::size_t bytes() const noexcept {
+        return size_ * sizeof(Entry);
+    }
     // One stationary sheet, no simultaneous second table from this
     // result allowance. Leave one local evaluation live while filling it.
     void prepare_static(P1Cost, std::uint64_t owner_bytes) noexcept;
@@ -53,5 +56,10 @@ public:
         [[nodiscard]] numeric::Result<ScatterResult> scatter(const ScatterInput&, ScatterAccuracy,
                                                              std::stop_token) noexcept;
     };
+};
+// Populate on the first static column. Later columns can only read.
+struct StaticReplay {
+    FixedScatterTerms& terms;
+    std::optional<std::uint64_t> populate_bytes;
 };
 } // namespace uvlas::aero::detail

@@ -380,7 +380,7 @@ void FixedScatterTerms::prepare(P1Cost cost, std::size_t facets, std::size_t ver
     allocate(count);
 }
 void FixedScatterTerms::prepare_static(P1Cost cost, std::uint64_t owner_bytes) noexcept {
-    stations_ = false;
+    stations_ = true;
     rows_.reset();
     size_ = used_ = tail_ = 0;
     if (cost.result_bytes <= sizeof(P1Result))

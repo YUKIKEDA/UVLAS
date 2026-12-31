@@ -23,11 +23,12 @@ T take(numeric::Result<T> value) {
 Rational exact(numeric::WordPair x) {
     return Rational(x.hi) + Rational(x.lo);
 }
-numeric::Result<AgeBalance>
-transport(const ad::WingSolution& wing, const Conditions& a, const TangentLimits& limits,
-          const std::stop_token& stop, bool derivative, std::span<const ad::PointVariation> motion,
-          std::span<const ad::WingRowVariation> circulation, const aero::Position& delta_wind,
-          std::optional<detail::StaticAgeReplay> replay = {}) noexcept try {
+numeric::Result<AgeBalance> transport(const ad::WingSolution& wing, const Conditions& a,
+                                      const TangentLimits& limits, const std::stop_token& stop,
+                                      bool derivative, std::span<const ad::PointVariation> motion,
+                                      std::span<const ad::WingRowVariation> circulation,
+                                      const aero::Position& delta_wind,
+                                      std::optional<ad::StaticReplay> replay = {}) noexcept try {
     grid::Work work{limits.value.actions, stop};
     work.tick();
     if (!wing.geometry || !wing.mapping ||
@@ -187,7 +188,7 @@ numeric::Result<AgeBalance>
 detail::age_action(const ad::WingSolution& wing, const Conditions& a, const TangentLimits& limits,
                    std::span<const ad::PointVariation> motion,
                    std::span<const ad::WingRowVariation> circulation, const std::stop_token& stop,
-                   const aero::Position& delta_wind, detail::StaticAgeReplay terms) noexcept {
+                   const aero::Position& delta_wind, ad::StaticReplay terms) noexcept {
     return transport(wing, a, limits, stop, true, motion, circulation, delta_wind, terms);
 }
 } // namespace uvlas::coupled::j1

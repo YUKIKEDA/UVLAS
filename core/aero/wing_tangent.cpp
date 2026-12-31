@@ -2,6 +2,7 @@
 
 #include "aero/p1_meter.hpp"
 #include "aero/p1_motion.hpp"
+#include "aero/scatter_replay.hpp"
 #include "aero/steady_strips.hpp"
 
 #include <Eigen/LU>
@@ -10,6 +11,7 @@
 #include <map>
 #include <new>
 #include <stdexcept>
+#include <utility>
 
 namespace uvlas::aero::detail {
 namespace {
@@ -45,6 +47,7 @@ struct Action {
     std::vector<Row> rows;
     const V wind, dwind;
     const Count probe_steps;
+    FixedScatterTerms::Cursor terms;
     Action(const WingInput& w, const WingDirection& d, const WingTangentLimits& l, WingTangent& t,
            std::stop_token token)
         : in(w),
@@ -122,7 +125,7 @@ struct Action {
         ScatterInput input{in.geometry, {0},          q,  in.radius, traces, strengths, motions,
                            direction,   delta.radius, {}, edge,      station};
         input.dual[axis].real = {1, 0};
-        auto eval = scatter_p1(input, limits.induction, stop);
+        auto eval = terms.scatter(input, limits.induction, stop);
         if (!eval)
             throw eval.error();
         p1::combine(out.induction, eval->usage);
@@ -276,8 +279,8 @@ numeric::Result<P1Cost> plan_wing_induction(const WingInput& input,
     }
 }
 numeric::Result<WingTangent> linearize_wing(const WingInput& input, const WingDirection& d,
-                                            WingTangentLimits limits,
-                                            std::stop_token stop) noexcept {
+                                            WingTangentLimits limits, std::stop_token stop,
+                                            const StaticReplay* replay) noexcept {
     try {
         p1::check(stop);
         require(std::isfinite(limits.output_width) && limits.output_width >= 0 &&
@@ -293,6 +296,20 @@ numeric::Result<WingTangent> linearize_wing(const WingInput& input, const WingDi
         result.value = std::move(*value);
         result.induction.reservation = *plan;
         Action action(input, d, limits, result, stop);
+        if (replay && std::holds_alternative<Explicit>(d.circulation)) {
+            if (replay->populate_bytes) {
+                // Explicit columns visit each station and each physical
+                // load edge once. Do not reserve unused forecast queries.
+                const auto calls = p1::checked_product(
+                    input.geometry->topology().facets().size(),
+                    p1::checked_add(result.value.rows.size(), result.value.edges.size()));
+                const auto unit = FixedScatterTerms::entry_bytes();
+                const auto need = std::min<Count>(calls, *replay->populate_bytes / unit) * unit;
+                replay->terms.prepare_static(*plan, need);
+                action.terms = FixedScatterTerms::Cursor(replay->terms);
+            } else
+                action.terms = FixedScatterTerms::Cursor(std::as_const(replay->terms));
+        }
         action.prepare();
         action.equations();
         action.loads();

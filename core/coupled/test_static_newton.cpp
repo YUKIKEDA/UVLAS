@@ -749,6 +749,33 @@ TEST_CASE("Loaded steady free sheet has regular original static columns",
     REQUIRE(result.rank.contraction);
     REQUIRE(*result.rank.contraction < 1);
     REQUIRE(result.speed.size() == 229);
+    // Only six age targets for one panel and two downstream rows.
+    // Its cold P1 reservation suffices for each wing column separately,
+    // but cannot hold both complete tables at once.
+    auto capped = cfg;
+    const auto facets = eq.branch.solution.wing.geometry->topology().facets().size();
+    const auto cost = take(ad::plan_p1(facets, 0, 6));
+    capped.tangent.induction.local.budget = ad::P1Limits{cost, ad::Admission::Estimate};
+    auto column_budget = budget;
+    column_budget.bytes = result.comparison_bytes;
+    for (auto bytes : {column_budget.bytes, budget.bytes}) {
+        CAPTURE(bytes);
+        column_budget.bytes = bytes;
+        const auto reference = take(j1::static_rank(trial, eq, speed, capped, column_budget));
+        REQUIRE(reference.rank.contraction == result.rank.contraction);
+        REQUIRE(reference.peak_width == result.peak_width);
+        REQUIRE(reference.comparison_bytes == result.comparison_bytes);
+        REQUIRE(reference.comparison_actions == result.comparison_actions);
+        REQUIRE(reference.speed.size() == result.speed.size());
+        for (std::size_t i = 0; i < result.speed.size(); ++i) {
+            REQUIRE(reference.speed[i].center == result.speed[i].center);
+            REQUIRE(reference.speed[i].radius == result.speed[i].radius);
+        }
+    }
+    --capped.tangent.induction.local.budget->capacity.result_bytes;
+    const auto denied = j1::static_rank(trial, eq, speed, capped, budget);
+    REQUIRE_FALSE(denied);
+    REQUIRE(denied.error().code == Code::ResourceExceeded);
     // Independently check n dot (wind / U) without rounding a square root.
     const auto& st = eq.branch.solution.wing.rows.front().station;
     auto exact = [](uvlas::numeric::WordPair x) -> Q { return Q(x.hi) + Q(x.lo); };

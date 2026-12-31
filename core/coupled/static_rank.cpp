@@ -81,8 +81,8 @@ struct Point {
         return result;
     }
     std::vector<ComparisonEntry> column(std::size_t j, const shell::PlateSystem& K,
-                                        const std::vector<Q>& T,
-                                        detail::StaticAgeReplay terms) const {
+                                        const std::vector<Q>& T, flow::StaticReplay terms,
+                                        flow::FixedScatterTerms& wing_table) const {
         poll();
         const auto& base = eq.branch.solution;
         const auto& wing = base.wing;
@@ -157,10 +157,17 @@ struct Point {
                                         {},
                                         {},
                                         std::span<const flow::CirculationVariation>(circulation)};
+        // Station terms arrive first, followed by load midpoints.
+        // Charge the actual payload before offering any space to the wake.
+        const flow::StaticReplay wing_replay{wing_table, terms.populate_bytes};
         const auto response = take(flow::linearize_wing(
             input, delta,
-            {limits.value.wing, limits.induction, limits.residual_scale, limits.output_width},
-            stop));
+            {limits.value.wing, limits.induction, limits.residual_scale, limits.output_width}, stop,
+            &wing_replay));
+        if (terms.populate_bytes) {
+            require(wing_table.bytes() <= *terms.populate_bytes, Code::ResourceExceeded);
+            *terms.populate_bytes -= wing_table.bytes();
+        }
         for (std::size_t i = 0; i < p; ++i)
             require(response.value.rows.at(i).circulation == wing.rows[i].circulation &&
                     exact(response.rows.at(i).circulation) == exact(circulation[i].delta));
@@ -294,14 +301,22 @@ Result<StaticRank> static_rank(const shell::PlateTrial& trial, const FreeEquilib
     require(K.order == m);
     const auto T = x.transpose();
     StaticRank result{};
-    flow::FixedScatterTerms terms;
+    flow::FixedScatterTerms terms, wing_table;
     // All columns use the same static geometry and age stencil. Keep
     // only the spare payload after reserving the complete comparison.
     const auto plan = take(comparison_plan(n));
     require(cap.bytes >= plan.preparation_bytes, Code::ResourceExceeded);
-    detail::StaticAgeReplay replay{terms, cap.bytes - plan.preparation_bytes};
+    auto available = cap.bytes - plan.preparation_bytes;
+    // Both tables can coexist. Respect any shared P1 result limit,
+    // leaving one local result live while evaluating either block.
+    if (const auto& limit = cfg.tangent.induction.local.budget) {
+        const auto bytes = limit->capacity.result_bytes;
+        available = std::min<std::uint64_t>(
+            available, bytes > sizeof(flow::P1Result) ? bytes - sizeof(flow::P1Result) : 0);
+    }
+    flow::StaticReplay replay{terms, available};
     for (std::size_t j = 0; j <= n; ++j) {
-        auto rows = x.column(j, K, T, replay);
+        auto rows = x.column(j, K, T, replay, wing_table);
         replay.populate_bytes.reset();
         for (std::size_t i = 0; i < n; ++i) {
             if (j == n) {
