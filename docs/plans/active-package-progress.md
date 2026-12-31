@@ -180,6 +180,7 @@ G2では梁の独立検証を終えた。G4では既知の全根と照合し、[
 4候補とも物理残差と非貫通の検査に合格した。再検査を含め49作用、1,718.865秒。探索空間だけを16から24へ広げた場合は2候補、41作用、1,669.942秒。
 [抽出停止時の診断](https://github.com/YUKIKEDA/UVLAS/blob/9a68cb92c2ec76c2ec4ee4f8f869ef371b6cd32d/docs/verification/G4/flutter-extraction.md)はCLIとPythonの初回と再開で照合した。
 [翼と後流で保存量の上限を共有](https://github.com/YUKIKEDA/UVLAS/blob/3fb2fa19599c1784827e6e56545c4b692cd07a57/docs/verification/G4/history-rank.md)し、後流8行の静的な全291列を平衡の準備を含め300.855秒で検査した。
+[後流の輸送](https://github.com/YUKIKEDA/UVLAS/blob/fa6294fbd809a6668845bf195c3648a59f5af6b4/docs/verification/G4/p1-interval-product.md)は4作用4,112成分が変更前と一致。後半3作用の輸送は13.138から12.389 CPU秒に短縮したが、初回の作用全体は101.952から104.955 CPU秒に増えた。
 次に初期方向の影響を調べる。追加の共役対が物理モードか寄生根かは未判定。
 
 [後流8行の6 m/s](https://github.com/YUKIKEDA/UVLAS/blob/691c541f5d428fb4f794da78315ded4a8c0af3f6/docs/verification/G4/quarter-history.md)は再利用表の部分保持で7,459秒、全件保持で4,166秒だった。
@@ -362,7 +363,8 @@ G2では梁の独立検証を終えた。G4では既知の全根と照合し、[
 [3/64の荷重](https://github.com/YUKIKEDA/UVLAS/blob/a381a5870279058cad56dd2dac33527081c541cf/docs/verification/G5/aircraft-five-jet-chain-rd/accepted-6.md)は6補正で相対残差1.15×10⁻¹⁵となり、次の予測を含め449.76秒だった。
 [3/64を経由して1/16に到達](https://github.com/YUKIKEDA/UVLAS/blob/df9d36ac15887084cfda497937695c80d5a1cc84/docs/verification/G5/aircraft-five-jet-chain-rd/accepted-8.json)。7補正で相対残差8.75×10⁻¹⁶、次の予測を含め592.63秒だった。
 尾翼の残り60段階は、増分1/64と直近2段階の平均費用が続けば約8.7時間。棄却後は1/128に半減するため、12時間の上限内で完走できるかは未確定。
-[2次予測](https://github.com/YUKIKEDA/UVLAS/blob/0283720fa061ae66ca6e4970da13a9575f3c6284/docs/verification/G5/aircraft-five-jet-curve-rd/README.md)では初期残差の比が91,533から5,740に下がった。同じ8補正以内で釣り合うかを検査中。
+[2次予測](https://github.com/YUKIKEDA/UVLAS/blob/0283720fa061ae66ca6e4970da13a9575f3c6284/docs/verification/G5/aircraft-five-jet-curve-rd/README.md)では初期残差の比が91,533から5,740に下がった。[2次予測から5補正で1/16に直接到達](https://github.com/YUKIKEDA/UVLAS/blob/312c566d50e5ca217199681cd4a7f2fd624ca2b0/docs/verification/G5/aircraft-five-jet-curve-rd/correction.md)した。1次予測は棄却分を含め21補正、受理分だけで13補正だった。
+実上面143,360点で両経路の変位差は最大3.09×10⁻²¹ m。並列度が異なるため、全荷重までの時間短縮は未確認。
 幾何と求積の精度、主翼への適用、全機での受入は残る。
 
 ## G6　配布と受入
