@@ -1,8 +1,11 @@
 #include "coupled/free_age.hpp"
 
 #include "aero/p1_meter.hpp"
+#include "aero/scatter_replay.hpp"
 #include "aero/steady_strips.hpp"
 #include "coupled/pg_grid.hpp"
+
+#include <utility>
 
 namespace uvlas::coupled::j1 {
 namespace {
@@ -24,7 +27,8 @@ numeric::Result<AgeBalance> transport(const ad::WingSolution& wing, const Condit
                                       const TangentLimits& limits, const std::stop_token& stop,
                                       bool derivative, std::span<const ad::PointVariation> motion,
                                       std::span<const ad::WingRowVariation> circulation,
-                                      const aero::Position& delta_wind) noexcept try {
+                                      const aero::Position& delta_wind,
+                                      std::optional<ad::StaticReplay> replay = {}) noexcept try {
     grid::Work work{limits.value.actions, stop};
     work.tick();
     if (!wing.geometry || !wing.mapping ||
@@ -61,6 +65,14 @@ numeric::Result<AgeBalance> transport(const ad::WingSolution& wing, const Condit
     AgeBalance out{};
     out.usage.reservation = take(ad::plan_p1(top.facets().size(), 0, count));
     p1::admit(out.usage.reservation, limits.induction.local.budget);
+    ad::FixedScatterTerms::Cursor terms;
+    if (replay) {
+        if (replay->populate_bytes) {
+            replay->terms.prepare_static(out.usage.reservation, *replay->populate_bytes);
+            terms = ad::FixedScatterTerms::Cursor(replay->terms);
+        } else
+            terms = ad::FixedScatterTerms::Cursor(std::as_const(replay->terms));
+    }
     std::vector<ad::Motion> fixed;
     std::vector<ad::Strength> strengths;
     std::vector<ad::FaceTrace> traces;
@@ -124,7 +136,7 @@ numeric::Result<AgeBalance> transport(const ad::WingSolution& wing, const Condit
                                      {},
                                      ad::FixedRadius{},
                                      {}};
-        const auto field = take(ad::scatter_p1(query, limits.induction, stop));
+        const auto field = take(terms.scatter(query, limits.induction, stop));
         p1::combine(out.usage, field.usage);
         for (unsigned k = 0; k < 3; ++k) {
             const auto [u, r] = grid::read((derivative ? field.jvp : field.velocity)[k].real);
@@ -171,5 +183,12 @@ numeric::Result<AgeBalance> detail::age_action(const ad::WingSolution& wing, con
                                                const std::stop_token& stop,
                                                const aero::Position& delta_wind) noexcept {
     return transport(wing, a, limits, stop, true, motion, circulation, delta_wind);
+}
+numeric::Result<AgeBalance>
+detail::age_action(const ad::WingSolution& wing, const Conditions& a, const TangentLimits& limits,
+                   std::span<const ad::PointVariation> motion,
+                   std::span<const ad::WingRowVariation> circulation, const std::stop_token& stop,
+                   const aero::Position& delta_wind, ad::StaticReplay terms) noexcept {
+    return transport(wing, a, limits, stop, true, motion, circulation, delta_wind, terms);
 }
 } // namespace uvlas::coupled::j1

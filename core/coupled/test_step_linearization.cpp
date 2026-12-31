@@ -14,6 +14,7 @@
 #include <Eigen/Cholesky>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <bit>
 #include <cmath>
 #include <complex>
 #include <iomanip>
@@ -70,6 +71,60 @@ struct TestStep {
         return take(j1::advance_transient(t.model, forcing(p), controls)).recovered.candidate;
     }
 };
+TEST_CASE("Uniform PG radius propagation preserves the complete projected width and budget",
+          "[coupled][J1-D01][J1-D05][J1-D08]") {
+    const auto& p = plate();
+    const auto& chart = p.chart;
+    const PgValues external(p.reference.size());
+    const PgChartInput load{chart.data().id, external};
+    const std::stop_token stop;
+    const Q large(boost::multiprecision::cpp_int(1) << 4096);
+    const j1::ForceCaps caps{large, large};
+    using j1::force_detail::assemble;
+    using j1::force_detail::Projection;
+    const auto test = [&](std::uint64_t bits, const Q& internal, const Q& fraction) {
+        auto budget_limit = cap;
+        budget_limit.integer_bits = bits;
+        j1::PlateForces air{external, external};
+        for (std::size_t k = 0; k < external.size(); ++k)
+            air.width[k] = {Q(k + 1, 13), Q(k % 9, 71), fraction * (k + 1)};
+        chart_detail::Work before{budget_limit, stop}, after{budget_limit, stop};
+        Projection current(chart, load, air, caps, after, cap);
+        const auto plain = assemble(chart, load, air, caps, before, 0, &cap);
+        const auto initial = current.initial(true);
+        REQUIRE(initial.total == plain.total);
+        REQUIRE(initial.width == plain.width);
+        const auto wide = chart_detail::attempt(
+            [&] { return assemble(chart, load, air, caps, before, internal, &cap).width; });
+        const auto compact = chart_detail::attempt([&] { return current.width(internal); });
+        REQUIRE(compact.has_value() == wide.has_value());
+        REQUIRE(before.actions == after.actions);
+        REQUIRE(before.bytes == after.bytes);
+        if (!wide) {
+            REQUIRE(compact.error().code == wide.error().code);
+            REQUIRE(compact.error().operation == wide.error().operation);
+            return false;
+        }
+        REQUIRE(*compact == *wide);
+        budget_limit.actions = before.actions - 1;
+        chart_detail::Work short_work{budget_limit, stop};
+        const auto denied = chart_detail::attempt([&] {
+            Projection tight(chart, load, air, caps, short_work, cap);
+            (void)tight.initial(true);
+            return tight.width(internal);
+        });
+        REQUIRE_FALSE(denied);
+        REQUIRE(denied.error().code == uvlas::numeric::Code::ResourceExceeded);
+        return true;
+    };
+    REQUIRE(test(65536, 1 / large, Q(1, 19)));
+    REQUIRE(test(65536, 0, Q(1, 19)));
+    // An input wider than a quarter of the integer cap forces the
+    // intermediate check back to the full three-component sum.
+    REQUIRE(test(16384, Q(1, 7), 1 / large));
+    REQUIRE_FALSE(test(16384, 1 / (large * large * large * large), Q(1, 19)));
+}
+
 TEST_CASE("The free material stencil shifts a perturbed parent inflow through birth and BDF2",
           "[J1-D05][J1-D01][UW-D04]") {
     TestStep s(flow::Transport::Free);
@@ -373,7 +428,7 @@ NonlinearResponse perturbed_step(const Trial& t, const j1::TransientInput& x,
     FAIL("Nonlinear fixed-age reference did not converge");
 }
 template <class F>
-void loaded_window(F run) {
+void loaded_window(F run, unsigned rows = 2) {
     TestStep s(flow::Transport::Free);
     auto& t = s.t;
     auto& model = t.model;
@@ -393,15 +448,15 @@ void loaded_window(F run) {
                                1e-10,
                                1e-11,
                                1e-10};
-    const j1::Conditions a{model.grid.key,      1,    1, model.plate.step, {0, -2, 0}, t.wind, {},
-                           model.growth.radius, 1.25, 2};
+    const j1::Conditions a{model.grid.key,      1,    1,   model.plate.step, {0, -2, 0}, t.wind, {},
+                           model.growth.radius, 1.25, rows};
     const auto& trial = model.plate.trial;
     const PgChartInput seed{t.id, t.r};
     const auto flat = take(j1::evaluate(trial, seed, a, limits));
     const auto points = flat.wing.geometry->topology().input().points;
-    REQUIRE(points.size() == 8);
+    REQUIRE(points.size() == 4 + 2 * rows);
     std::vector<j1::AgePoint> tail;
-    for (const auto& p : points.last(4))
+    for (const auto& p : points.last(2 * rows))
         tail.push_back({p.id, p.current});
     const Q tol(1, 1000000000000LL);
     const auto eq =
@@ -414,7 +469,7 @@ void loaded_window(F run) {
     e.plate.integration.integer_bits = 131072;
     e.plate.integration.bytes = 24ULL << 30;
     e.projection = e.plate.integration;
-    e.flow.growth.material_points = 4;
+    e.flow.growth.material_points = 2 * rows;
     auto make = [&](std::stop_token stop = {}) {
         return j1::steady_free_parent(model, eq, cfg, e, stop);
     };
@@ -430,13 +485,14 @@ void loaded_window(F run) {
     const auto parent = take(make());
     const auto& w = *parent->wake();
     REQUIRE(w.transport_converged());
-    REQUIRE(w.epoch().value == 2);
-    REQUIRE(w.rows().size() == 4);
+    REQUIRE(w.epoch().value == rows);
+    REQUIRE(w.rows().size() == 2 * rows);
     REQUIRE(w.rows()[0].stencil == flow::Stencil::Bdf2);
-    REQUIRE(w.rows()[2].stencil == flow::Stencil::Birth);
+    REQUIRE(w.rows()[2 * rows - 2].stencil == flow::Stencil::Birth);
     REQUIRE(w.rows()[0].previous);
-    REQUIRE(w.rows()[0].parent[1].hi == eq.wake[0].current[1].hi);
-    REQUIRE((*w.rows()[0].previous)[1].hi == w.front()[0].position[1].hi);
+    REQUIRE(w.rows()[0].parent[1].hi == eq.wake[2 * rows - 4].current[1].hi);
+    REQUIRE((*w.rows()[0].previous)[1].hi ==
+            (rows == 2 ? w.front()[0].position[1].hi : eq.wake[2 * rows - 6].current[1].hi));
     const auto fixed = w.circulation().front().gamma.hi;
     REQUIRE(std::abs(fixed - gamma) < 1e-12);
     REQUIRE(w.prior_circulation().front().gamma.hi == fixed);
@@ -463,8 +519,9 @@ void loaded_window(F run) {
 }
 TEST_CASE("Mapping radii cover both endpoints of a loaded fixed-age birth",
           "[.mapping-parent][J1-D05][N4-07]") {
-    loaded_window([](const Trial& t, const auto& model, const auto& parent, const auto& x,
-                     const auto& c, const auto&, const auto& e) {
+    const auto rows = GENERATE(2U, 3U, 4U);
+    auto check = [rows](const Trial& t, const auto& model, const auto& parent, const auto& x,
+                        const auto& c, const auto&, const auto& e) {
         const auto& w = *parent->wake();
         j1::StepVariation history{};
         history.owner = parent;
@@ -481,7 +538,7 @@ TEST_CASE("Mapping radii cover both endpoints of a loaded fixed-age birth",
                 history.released.push_back({b.trailing, b.epoch, {0x1p-8, 0x1p-90}});
         for (auto& r : history.current.position)
             r[2] = Q(1, 32768);
-        const auto step = take(j1::apply_fixed_age_linearization(model, x, history, {2}, c));
+        const auto step = take(j1::apply_fixed_age_linearization(model, x, history, {rows}, c));
         const auto& trial = model.plate.trial;
         auto grid = model.grid;
         grid.key = x.key;
@@ -502,7 +559,7 @@ TEST_CASE("Mapping radii cover both endpoints of a loaded fixed-age birth",
         REQUIRE(result.vertex_force.size() == 4);
         REQUIRE(result.moment > 0);
         REQUIRE(result.normal_speed.size() == 1);
-        REQUIRE(result.transport.size() == 4);
+        REQUIRE(result.transport.size() == 2 * rows);
         for (const auto* group : {&result.vertex_force, &result.normal_speed, &result.transport})
             for (const auto& radius : *group)
                 REQUIRE(radius > 0);
@@ -526,10 +583,10 @@ TEST_CASE("Mapping radii cover both endpoints of a loaded fixed-age birth",
         REQUIRE(amplified.vertex_force == result.vertex_force);
         REQUIRE(amplified.moment == result.moment);
         REQUIRE(amplified.normal_speed == result.normal_speed);
-        for (std::size_t i = 0; i < 2; ++i) {
+        for (std::size_t i = 0; i < 2 * rows - 2; ++i)
             REQUIRE(amplified.transport[i] == result.transport[i]);
-            REQUIRE(amplified.transport[i + 2] > result.transport[i + 2]);
-        }
+        for (std::size_t i = 2 * rows - 2; i < 2 * rows; ++i)
+            REQUIRE(amplified.transport[i] > result.transport[i]);
         history.released.front().mu = saved;
         std::stop_source source;
         source.request_stop();
@@ -542,7 +599,8 @@ TEST_CASE("Mapping radii cover both endpoints of a loaded fixed-age birth",
         --measured.motion.value.key.generation;
         positions.pop_back();
         reject(radii(result.actions), Code::InvalidInput);
-    });
+    };
+    loaded_window(check, rows);
 }
 using j1::column_test::original_column;
 // Extended diagnostic only. Redirect stdout to preserve exact rationals.
@@ -859,6 +917,53 @@ void check_history_equations(const j1::HistoryProduct& product, const j1::Transi
     equation.residual.radius = -1;
     reject(j1::history_residuals(model, altered, row_cap), Code::PrecisionUnresolved);
 }
+TEST_CASE("Final GMRES action preserves both words and all original history rows",
+          "[.history-replay][J1-D04][J1-D05][N4-05]") {
+    loaded_window([](const auto& t, const auto& model, const auto& parent, const auto& x,
+                     const auto& c, const auto&, const auto& e) {
+        const auto material = 12 * t.r.size() + 2;
+        std::vector<W> direction(take(j1::history_dimension(model, parent)));
+        direction.at(material + 12).hi = -0x1p-10;
+        direction.at(material + 15) = {0x1p-9, 0x1p-64};
+        const auto cold = take(j1::apply_history_vector(model, x, {2}, direction, width, c));
+        j1::FixedAgeWorkspace workspace;
+        const auto apply = [&](const auto& v, const auto& cfg) {
+            return j1::apply_history_vector(model, x, {2}, v, width, cfg, {}, nullptr, &workspace);
+        };
+        auto limited = c;
+        limited.linear.actions = 1;
+        const auto shortfall = apply(direction, limited);
+        REQUIRE_FALSE(shortfall);
+        REQUIRE(shortfall.error().code == Code::ResourceExceeded);
+        const auto hot = take(apply(direction, c));
+        REQUIRE(hot.step.products == cold.step.products);
+        REQUIRE(hot.step.products > 1);
+        REQUIRE(hot.step.maximum_scaled == cold.step.maximum_scaled);
+        REQUIRE(hot.conversion == cold.conversion);
+        REQUIRE(hot.component_error == cold.component_error);
+        REQUIRE(hot.values.size() == cold.values.size());
+        auto bits = [](double y) { return std::bit_cast<std::uint64_t>(y); };
+        for (std::size_t i = 0; i < cold.values.size(); ++i) {
+            REQUIRE(bits(hot.values[i].hi) == bits(cold.values[i].hi));
+            REQUIRE(bits(hot.values[i].lo) == bits(cold.values[i].lo));
+        }
+        const auto reference = take(j1::history_residuals(model, cold.step, e.plate.integration));
+        const auto rows = take(j1::history_residuals(model, hot.step, e.plate.integration));
+        REQUIRE(rows.size() == reference.size());
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            REQUIRE(rows[i].center == reference[i].center);
+            REQUIRE(rows[i].radius == reference[i].radius);
+        }
+        // No nonzero candidate in GMRES: the last step's action cannot
+        // replace the zero correction, even at the same equilibrium.
+        const auto zero = take(apply(std::vector<W>(direction.size()), c));
+        REQUIRE(zero.step.products == 1);
+        for (const auto& y : zero.values) {
+            REQUIRE(y.hi == 0);
+            REQUIRE(y.lo == 0);
+        }
+    });
+}
 TEST_CASE("A loaded free age equilibrium holds its closed material window for one J1 step",
           "[J1-D04][J1-D05][UW-D04]") {
     loaded_window([](auto& t, const auto& model, const auto& parent, const auto& x, const auto& c,
@@ -901,7 +1006,8 @@ TEST_CASE("A loaded free age equilibrium holds its closed material window for on
         // physical error allowance transformed by the same diagonal.
         REQUIRE(abs(6 * (Q(response.hi) + Q(response.lo)) - dx) <= Q(1, 10000000000LL));
         uvlas::numeric::EigenStamp stamp{x.key.model, x.key.trial, x.key.generation, 1, 2, 3, 4, 5};
-        const j1::HistoryView view{model, x, {2}, policy, c, stamp, nullptr};
+        j1::FixedAgeWorkspace shared;
+        const j1::HistoryView view{model, x, {2}, policy, c, stamp, nullptr, &shared};
         const j1::RitzHistory op(view, 1e-12);
         REQUIRE(op.order() == input.size());
         std::vector<double> direction(op.order()), candidate(op.order(), -9);
@@ -932,7 +1038,30 @@ TEST_CASE("A loaded free age equilibrium holds its closed material window for on
         // Even an unchanged stamp cannot justify reusing a different PG load.
         t.zero.front()[0] = Q(1, 1LL << 40);
         const auto altered = op.apply(direction, candidate, {});
+        // The physical check must observe the same retained primal after
+        // the Ritz action. A fresh workspace would miss this stale load.
+        auto native_input = input;
+        native_input[source].hi *= diagonal[source];
+        auto physical = [&] {
+            return j1::apply_history_vector(model, x, {2}, native_input, width, c, {}, nullptr,
+                                            &shared);
+        };
+        const auto stale_load = physical();
+        REQUIRE_FALSE(stale_load);
+        REQUIRE(stale_load.error().code == Code::StaleGeneration);
         t.zero.front()[0] = 0;
+        const auto again = take(physical());
+        REQUIRE(again.component_error == product.component_error);
+        REQUIRE(again.conversion == product.conversion);
+        REQUIRE(again.step.products == product.step.products);
+        REQUIRE(again.step.maximum_scaled == product.step.maximum_scaled);
+        REQUIRE(again.values.size() == product.values.size());
+        for (std::size_t i = 0; i < again.values.size(); ++i) {
+            REQUIRE(std::bit_cast<std::uint64_t>(again.values[i].hi) ==
+                    std::bit_cast<std::uint64_t>(product.values[i].hi));
+            REQUIRE(std::bit_cast<std::uint64_t>(again.values[i].lo) ==
+                    std::bit_cast<std::uint64_t>(product.values[i].lo));
+        }
         REQUIRE_FALSE(altered);
         REQUIRE(altered.error().code == Code::StaleGeneration);
         for (std::size_t i = 0; i < candidate.size(); ++i)
@@ -964,6 +1093,57 @@ TEST_CASE("A loaded free age equilibrium holds its closed material window for on
         REQUIRE(result.action.candidate->wake()->rows().size() == 4);
     });
 }
+TEST_CASE("Stored normal rows separate surviving and retired circulation", "[J1-D05][UW-D04]") {
+    const auto transport = GENERATE(flow::Transport::Prescribed, flow::Transport::Free);
+    TestStep s(transport);
+    const auto p = s.advance(s.advance(s.initial()));
+    auto& t = s.t;
+    auto e = s.controls.solve.endpoint;
+    e.flow.growth.material_points = 4;
+    const auto plate = 12 * t.r.size();
+    const auto n = plate + 2 + 24 + 2;
+    auto evaluate = [&](const auto& x) { return take(j1::history_normals(t.model, p, x, e)); };
+    auto row = [&](const j1::NormalContribution& part) {
+        REQUIRE(part.tangent.rows.size() == 1);
+        const auto& r = part.tangent.rows.front();
+        REQUIRE(r.face == p->wake()->circulation().front().face);
+        return j1::grid::read(r.residual);
+    };
+    std::vector<W> mode(n), previous(n), oldest(n);
+    mode[plate] = {2., 0x1p-68};
+    mode[plate + 1] = previous[plate] = {-1., 0x1p-76};
+    mode[n - 2] = oldest[n - 2] = previous[n - 1] = {.375, -0x1p-80};
+    mode[n - 1].hi = .625;
+    auto a = evaluate(mode);
+    REQUIRE(row(a.surviving) == row(evaluate(previous).current));
+    REQUIRE(row(a.retired) == row(evaluate(oldest).current));
+    REQUIRE(row(a.retired).first != 0);
+    REQUIRE(row(a.current).first != row(a.surviving).first);
+    mode[n - 1].hi += 1;
+    const auto b = evaluate(mode);
+    REQUIRE(row(a.current).first != row(b.current).first);
+    REQUIRE(row(a.surviving) == row(b.surviving));
+    REQUIRE(row(a.retired) == row(b.retired));
+    const auto imaginary = evaluate(previous);
+    const auto modes = take(j1::combine_normals(a, imaginary, {{2, 0x1p-66}, {-3, 0}}, cap));
+    const auto& earlier = modes.at(0).scaled_previous;
+    const auto re = row(a.surviving), im = row(imaginary.surviving);
+    const Q zr = 2 + Q(0x1p-66);
+    REQUIRE(earlier[0].center == zr * re.first + 3 * im.first + row(a.retired).first);
+    REQUIRE(earlier[1].center == zr * im.first - 3 * re.first + row(imaginary.retired).first);
+    REQUIRE(earlier[1].local == zr * im.second + 3 * re.second + row(imaginary.retired).second);
+    REQUIRE(earlier[0].mapping == zr * a.surviving.mapping.at(0) +
+                                      3 * imaginary.surviving.mapping.at(0) +
+                                      a.retired.mapping.at(0));
+    REQUIRE_FALSE(j1::combine_normals(a, imaginary, {{1, -1}, {}}, cap));
+    a.retired.mapping.clear();
+    REQUIRE_FALSE(j1::combine_normals(a, imaginary, {{1, 0}, {}}, cap));
+    mode.back().lo = std::numeric_limits<double>::infinity();
+    REQUIRE_FALSE(j1::history_normals(t.model, p, mode, e));
+    mode.pop_back();
+    REQUIRE_FALSE(j1::history_normals(t.model, p, mode, e));
+}
+
 TEST_CASE("Fixed age retires a complete strip and shifts material history by birth ID",
           "[J1-D04][J1-D05][UW-D04]") {
     const auto transport = GENERATE(flow::Transport::Prescribed, flow::Transport::Free);
@@ -1187,5 +1367,99 @@ TEST_CASE("Fixed age retires a complete strip and shifts material history by bir
     REQUIRE_FALSE(drift);
     REQUIRE(drift.error().code == Code::NonlinearUnconverged);
     REQUIRE_FALSE(p->wake()->shifted_window());
+}
+TEST_CASE("Stored normal radii propagate the measured map on the parent wake",
+          "[.normal-radii][J1-D05][N4-07]") {
+    loaded_window([](const Trial& t, const auto& model, const auto& parent, const auto&,
+                     const auto&, const auto&, const auto& e) {
+        const auto& trial = model.plate.trial;
+        const auto& state = parent->current();
+        const auto& wake = *parent->wake();
+        const auto grid = parent->grid();
+        const auto q = take(trial.chart.position({state.id, state.position}, e.plate.chart));
+        auto u = t.u;
+        for (auto& triple : u)
+            triple[2] = Q(1, 17);
+        const auto dq = take(trial.chart.tangent({state.id, u}, e.plate.chart));
+        auto m =
+            take(j1::mapping::measured_wing(trial.patch, grid, {grid.key, q, state.velocity, {1}},
+                                            {grid.key, dq, dq, {1}}, e.mapping));
+        std::vector<flow::Motion> bound;
+        for (const auto& b : m.motion.bound)
+            bound.push_back({b.point, b.location});
+        auto stations = m.motion.stations;
+        std::vector<flow::MaterialPosition> material;
+        for (const auto& r : wake.rows())
+            material.push_back({r.id, xyz(.25, 0, 0)});
+        std::vector<flow::BandVariation> released;
+        for (const auto& b : wake.bands())
+            if (b.epoch != wake.material_epoch())
+                released.push_back({b.trailing, b.epoch, {.25, 0}});
+        std::vector<flow::CirculationVariation> gamma;
+        for (const auto& g : wake.circulation())
+            gamma.push_back({g.face, {.5, 0}});
+        const flow::NormalDirection d{bound, material, released, gamma, stations};
+        const auto local = take(
+            flow::normal_tangent(parent->wake(), wake.wind(), m.motion.value.stations, d, e.flow));
+        REQUIRE(local.rows.size() == 1);
+        const auto radii = [&](std::uint64_t actions = 1000000, std::stop_token stop = {}) {
+            return j1::mapping::normal_radii(model, parent, m, d, {1, 131072, actions}, stop);
+        };
+        const auto baseline = take(radii());
+        REQUIRE(baseline.normal_speed.size() == 1);
+        REQUIRE(baseline.normal_speed[0] > 0);
+        REQUIRE(take(radii(baseline.actions)).normal_speed == baseline.normal_speed);
+        auto reject = [](const auto& r, Code code = Code::StaleGeneration) {
+            REQUIRE_FALSE(r);
+            REQUIRE(r.error().code == code);
+        };
+        reject(radii(baseline.actions - 1), Code::ResourceExceeded);
+        std::stop_source source;
+        source.request_stop();
+        reject(radii(baseline.actions, source.get_token()), Code::Cancelled);
+        // Increasing the velocity gap adds at least the same amount:
+        // the unit normal contributes one. Its packing error contributes
+        // at most 2*(2+2)*2^-70 extra per unit under the checks below.
+        const Q delta(1, 65536);
+        auto& s = m.stations.front();
+        for (const auto* a : {&s.chord, &s.span}) {
+            REQUIRE(a->gap < Q(0x1p-70));
+            REQUIRE(abs(a->value[0]) + abs(a->value[1]) + abs(a->value[2]) < Q(3, 2));
+        }
+        s.velocity.direction_gap += delta;
+        const Q increase = take(radii()).normal_speed[0] - baseline.normal_speed[0];
+        REQUIRE(increase >= delta);
+        REQUIRE(increase <= delta * (1 + Q(0x1p-67)));
+        s.velocity.direction_gap -= delta;
+        for (auto* field : {&s.chord, &s.span, &s.position, &m.points.front()}) {
+            field->direction_gap += delta;
+            REQUIRE(take(radii()).normal_speed[0] > baseline.normal_speed[0]);
+            field->direction_gap -= delta;
+        }
+        released.front().mu.hi = 1024;
+        REQUIRE(take(radii()).normal_speed[0] > baseline.normal_speed[0]);
+        released.front().mu.hi = .25;
+        ++released.front().epoch.value;
+        reject(radii());
+        --released.front().epoch.value;
+        ++material.front().id.epoch.value;
+        reject(radii());
+        --material.front().id.epoch.value;
+        ++gamma.front().face.value;
+        reject(radii());
+        --gamma.front().face.value;
+        const auto old = bound.front().direction;
+        bound.front().direction[0].lo += 0x1p-100;
+        reject(radii());
+        bound.front().direction = old;
+        stations.front().span_tangent[2].lo += 0x1p-100;
+        reject(radii());
+        stations.front() = m.motion.stations.front();
+        ++s.chord.direction;
+        reject(radii());
+        --s.chord.direction;
+        ++m.motion.value.key.trial;
+        reject(radii());
+    });
 }
 } // namespace

@@ -146,6 +146,80 @@ TEST_CASE("PG chart solves a closed loop with every original row and dual preser
     rejects(global.apply({d.id, f}, budget), Code::StaleGeneration);
     rejects(chart->transpose({d.id, r}, budget), Code::InvalidInput);
 }
+TEST_CASE("PG lift preserves the reduced width and action bound through every original row",
+          "[pg][N4-04][SH-D05][SH-D06]") {
+    const auto chart = PgSparseChart::prepare(cycle(), limits);
+    REQUIRE(chart);
+    const auto& d = chart->data();
+    const auto& g = chart->equations().data();
+    using Z = boost::multiprecision::cpp_int;
+    PgValues q(g.columns);
+    for (unsigned j = 0; j < g.columns; ++j)
+        q[j] = {Q(1 + j, Z(1) << 521), -Q(7 + 3 * j, (Z(1) << 431) - 1), Q((Z(1) << 257) + j, 17)};
+    const auto free = free_part(d, q);
+    const auto rhs = chart->equations().apply({g.id, q}, budget);
+    REQUIRE(rhs);
+    // Independently count the reduced sums, including the intermediate
+    // triangular solves and the products on all redundant rows.
+    auto cap = budget;
+    cap.integer_bits = 0;
+    cap.actions = 5; // dimensions, two inputs and two storage reservations
+    const auto measure = [&](const Q& x) {
+        ++cap.actions;
+        cap.integer_bits = std::max<std::uint64_t>(cap.integer_bits,
+                                                   1 + boost::multiprecision::msb(denominator(x)));
+        if (x != 0)
+            cap.integer_bits = std::max<std::uint64_t>(
+                cap.integer_bits, 1 + boost::multiprecision::msb(abs(numerator(x))));
+    };
+    const auto inspect = [&](const PgTriple& row) {
+        for (const auto& x : row)
+            measure(x);
+    };
+    const auto update = [&](PgTriple& y, const PgTriple& x, const Q& w) {
+        measure(w);
+        plus(y, x, w);
+        inspect(y);
+    };
+    for (const auto& x : free)
+        inspect(x);
+    for (const auto& x : *rhs)
+        inspect(x);
+    auto solved = q;
+    for (const auto& p : d.pivots) {
+        auto& x = solved[p.column];
+        x = rhs->at(p.original);
+        for (const auto& t : p.lower)
+            update(x, solved[d.pivots[t.column].column], -t.weight);
+    }
+    for (auto j = d.pivots.size(); j-- > 0;) {
+        const auto& p = d.pivots[j];
+        auto& x = solved[p.column];
+        for (const auto& t : p.upper)
+            if (t.column != p.column)
+                update(x, solved[t.column], -t.weight);
+        for (auto& v : x)
+            v /= p.upper[p.diagonal].weight;
+        inspect(x);
+    }
+    REQUIRE(solved == q);
+    for (std::size_t i = 0; i < rhs->size(); ++i) {
+        ++cap.actions;
+        PgTriple row{};
+        for (const auto& t : g.entries(i))
+            update(row, q[t.column], t.weight);
+        REQUIRE(row == rhs->at(i));
+    }
+    auto run = [&] { return chart->lift({d.id, free}, {d.id, *rhs}, cap); };
+    const auto out = run();
+    REQUIRE(out);
+    REQUIRE(*out == q);
+    --cap.actions;
+    rejects(run(), Code::ResourceExceeded);
+    ++cap.actions;
+    --cap.integer_bits;
+    rejects(run(), Code::ResourceExceeded);
+}
 TEST_CASE("PG dual and reactions recover a prescribed split including redundant rows",
           "[pg][N4-04][SH-D05][SH-D06]") {
     const auto chart = PgSparseChart::prepare(cycle(), limits);

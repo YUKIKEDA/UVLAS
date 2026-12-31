@@ -1,15 +1,17 @@
+#include "aero/p1_exponent.hpp"
 #include "aero/p1_gauss.hpp"
 #include "aero/p1_meter.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
 
 namespace uvlas::aero::detail::p1 {
 namespace {
 using numeric::Code;
-constexpr int bits = 256;
-constexpr int limit = 1000000;
+constexpr int bits = mantissa_bits;
+constexpr int limit = exponent_limit;
 int exponent(int e) {
     if (e < -limit || e > limit)
         throw Code::PrecisionUnresolved;
@@ -156,6 +158,69 @@ Interval from_grid(const Integer& a, int power) {
         return Interval(1);
     return {round_out(a, power, false), round_out(a, power, true)};
 }
+static Interval unpack(const P1Enclosure& x, const Interval* direction) {
+    // On the common 2^-253 grid every normalized binary64 word with
+    // exponent -201..-1 has an exact signed integer of at most 253 bits.
+    // Hence neither the center nor either endpoint needs rounding.
+    const auto decode_word = [](double value, Mantissa& result) {
+        const auto raw = std::bit_cast<std::uint64_t>(value);
+        if ((raw << 1) == 0)
+            return true;
+        const auto biased = static_cast<unsigned>((raw >> 52) & 2047U);
+        if (biased < 822 || biased > 1022)
+            return false;
+        constexpr auto leading = std::uint64_t{1} << 52;
+        result = (raw & (leading - 1)) | leading;
+        result <<= biased - 822;
+        if (raw >> 63)
+            result = -result;
+        return true;
+    };
+    // Preserve metering and every intermediate exponent failure. Even
+    // a one-unit remainder can shift the exponent down by 253+255.
+    if (!active && x.exponent >= 508 - limit && x.exponent <= limit) {
+        Mantissa hi{}, lo{}, radius{};
+        if (decode_word(x.center.hi, hi) && decode_word(x.center.lo, lo) &&
+            decode_word(x.radius, radius)) {
+            const Mantissa center = hi + lo;
+            const int power = x.exponent - 253;
+            if (!direction)
+                return {round_out(Mantissa(center - radius), power, false),
+                        round_out(Mantissa(center + radius), power, true)};
+            const auto& d = direction->low;
+            // A point multiplier has at most two distinct corner products.
+            // Normalizing a coefficient endpoint is an exact power-of-two
+            // shift. Apply that shift only after the integer product, with
+            // the same directed rounding before adding the next term.
+            if (radius >= 0 && d.e == direction->high.e && d.m == direction->high.m &&
+                d.e >= -limit && d.e <= limit) {
+                if (!d.m)
+                    return {};
+                const int e = power + d.e;
+                if (d.m < 0)
+                    radius = -radius;
+                return {round_out(Mantissa((center - radius) * d.m), e, false),
+                        round_out(Mantissa((center + radius) * d.m), e, true)};
+            }
+            const Interval unpacked{round_out(Mantissa(center - radius), power, false),
+                                    round_out(Mantissa(center + radius), power, true)};
+            return unpacked * *direction;
+        }
+    }
+    if (x.exponent < std::numeric_limits<int>::min() + 2148 ||
+        x.exponent > std::numeric_limits<int>::max() - 2048)
+        throw Code::PrecisionUnresolved;
+    const auto c = from_grid(exact(x.center), x.exponent - 2148);
+    const auto r = from_grid(decode(x.radius), x.exponent - 2148);
+    const Interval unpacked{(c - r).low, (c + r).high};
+    return direction ? unpacked * *direction : unpacked;
+}
+Interval from_enclosure(const P1Enclosure& x) {
+    return unpack(x, nullptr);
+}
+Interval multiply_enclosure(const P1Enclosure& x, const Interval& direction) {
+    return unpack(x, &direction);
+}
 Interval operator+(const Interval& a, const Interval& b) {
     if (interval_instruction())
         return Interval(1);
@@ -166,7 +231,7 @@ Interval operator-(const Interval& a, const Interval& b) {
         return Interval(1);
     return {add(a.low, -b.high, false), add(a.high, -b.low, true)};
 }
-static Interval multiply(const Interval& a, const Interval& b) {
+static Interval all_corners(const Interval& a, const Interval& b) {
     Interval result;
     bool first = true;
     for (auto x : {&a.low, &a.high})
@@ -181,6 +246,44 @@ static Interval multiply(const Interval& a, const Interval& b) {
             first = false;
         }
     return result;
+}
+static Interval multiply(const Interval& a, const Interval& b) {
+    // The old four-corner hull checks even non-extremal exponents. A product
+    // of two normalized mantissas requires a shift of bits-1 or bits and
+    // at most one carry. Keep *all* those checks near the exponent limits.
+    constexpr int safe = (limit - bits - 1) / 2;
+    for (auto e : {a.low.e, a.high.e, b.low.e, b.high.e})
+        if (e < -safe || e > safe)
+            return all_corners(a, b);
+    if (a.high < a.low || b.high < b.low)
+        return all_corners(a, b);
+    const auto hull = [](const Endpoint& x, const Endpoint& y, const Endpoint& u,
+                         const Endpoint& v) {
+        return Interval{round_out(Mantissa(x.m * y.m), x.e + y.e, false),
+                        round_out(Mantissa(u.m * v.m), u.e + v.e, true)};
+    };
+    // Directed rounding is monotone, so selecting the extrema before
+    // rounding preserves both endpoint words. Neither sign is assumed
+    // when both intervals contain zero in their interiors.
+    if (a.low.m >= 0) {
+        if (b.low.m >= 0)
+            return hull(a.low, b.low, a.high, b.high);
+        if (b.high.m <= 0)
+            return hull(a.high, b.low, a.low, b.high);
+        return hull(a.high, b.low, a.high, b.high);
+    }
+    if (a.high.m <= 0) {
+        if (b.low.m >= 0)
+            return hull(a.low, b.high, a.high, b.low);
+        if (b.high.m <= 0)
+            return hull(a.high, b.high, a.low, b.low);
+        return hull(a.low, b.high, a.low, b.low);
+    }
+    if (b.low.m >= 0)
+        return hull(a.low, b.high, a.high, b.high);
+    if (b.high.m <= 0)
+        return hull(a.high, b.low, a.low, b.low);
+    return all_corners(a, b);
 }
 Interval operator*(const Interval& a, const Interval& b) {
     if (interval_instruction())

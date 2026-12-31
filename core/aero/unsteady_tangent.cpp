@@ -2,6 +2,7 @@
 
 #include "aero/p1_meter.hpp"
 #include "aero/p1_motion.hpp"
+#include "aero/scatter_replay.hpp"
 #include "aero/unsteady_factor.hpp"
 
 #include <algorithm>
@@ -74,14 +75,59 @@ struct Row {
     V n, dn, relative, drelative;
     Interval rate;
 };
-struct Action {
-    const UnsteadyInput& in;
-    const UnsteadyDirection& d;
+Row station_row(const Station& s, const Station& ds, const V& wind, const V& dwind,
+                std::stop_token stop) {
+    const auto a = vector(s.chord_tangent), b = vector(s.span_tangent);
+    const auto area = cross(a, b),
+               da = cross(vector(ds.chord_tangent), b) + cross(a, vector(ds.span_tangent));
+    const auto norm2 = dot(area, area);
+    require(norm2.low.m > 0, Code::GeometryInvalid);
+    const auto inverse = Interval(1) / p1::square_root(norm2, stop);
+    const auto n = area * inverse;
+    return {ds.location,
+            n,
+            (da - n * dot(n, da)) * inverse,
+            wind - vector(s.surface_velocity),
+            dwind - vector(ds.surface_velocity),
+            {}};
+}
+struct Induction {
     const UnsteadyLimits& limits;
     std::stop_token stop;
+    P1Usage& usage;
+    WordPair radius;
+    FixedScatterTerms::Cursor terms;
+    P1Enclosure save(const Interval& x) const {
+        return p1::enclose(x, Interval(1), P1Precision::TwoWord, limits.output_width);
+    }
+    EnclosedVector save(const V& v) const {
+        return {save(v[0]), save(v[1]), save(v[2])};
+    }
+    ScatterResult action(const Block& block, Source source, std::optional<Position> dx = {},
+                         std::optional<EdgeId> edge = {},
+                         std::optional<MappedStation> station = {}) {
+        const auto& w = block.wake;
+        ScatterInput query{w.geometry(),  {0},           source, w.model().radius, w.traces(),
+                           block.columns, block.motions, dx,     radius,           {},
+                           edge,          station};
+        auto result = terms.scatter(query, limits.growth.scatter, stop);
+        if (!result)
+            throw result.error();
+        p1::combine(usage, result->usage);
+        return std::move(*result);
+    }
+    Interval residual(const Block& now, const Station& s, const Row& r) {
+        const auto field =
+            action(now, FreePoint{s.location}, r.dx, {}, MappedStation{s.face, limits.probe_steps});
+        return dot(r.dn, r.relative + unpack(field.velocity)) +
+               dot(r.n, r.drelative + unpack(field.jvp));
+    }
+};
+struct Action : Induction {
+    const UnsteadyInput& in;
+    const UnsteadyDirection& d;
     UnsteadyTangent& out;
     const UnsteadySolution& linearization;
-    P1Usage& usage;
     Block parent, now;
     const V wind, dwind, origin, dorigin;
     const Interval h, rho, drho;
@@ -99,13 +145,11 @@ struct Action {
     Action(const UnsteadyInput& input, const UnsteadyDirection& direction, const UnsteadyLimits& l,
            std::stop_token token, UnsteadyTangent& result, const UnsteadySolution& state,
            P1Usage& work)
-        : in(input),
+        : Induction{l, token, work, direction.radius, {}},
+          in(input),
           d(direction),
-          limits(l),
-          stop(token),
           out(result),
           linearization(state),
-          usage(work),
           parent(*in.parent),
           now(*linearization.candidate),
           wind(vector(in.wind)),
@@ -115,12 +159,6 @@ struct Action {
           h(scalar(parent.wake.model().step)),
           rho(scalar(in.density)),
           drho(scalar(d.density)) {}
-    P1Enclosure save(const Interval& x) const {
-        return p1::enclose(x, Interval(1), P1Precision::TwoWord, limits.output_width);
-    }
-    EnclosedVector save(const V& v) const {
-        return {save(v[0]), save(v[1]), save(v[2])};
-    }
     void history() {
         const auto* hist = std::get_if<HistoryVariation>(&d.history);
         const auto& w = parent.wake;
@@ -234,47 +272,23 @@ struct Action {
         require(stations.size() == gamma.size());
         for (const auto& s : in.stations) {
             const auto& ds = stations.at(s.face);
-            const auto a = vector(s.chord_tangent), b = vector(s.span_tangent);
-            const auto area = cross(a, b),
-                       da = cross(vector(ds.chord_tangent), b) + cross(a, vector(ds.span_tangent));
-            const auto inverse = Interval(1) / p1::square_root(dot(area, area), stop);
-            const auto n = area * inverse;
-            rows.emplace(s.face, Row{ds.location,
-                                     n,
-                                     (da - n * dot(n, da)) * inverse,
-                                     wind - vector(s.surface_velocity),
-                                     dwind - vector(ds.surface_velocity),
-                                     {}});
+            rows.emplace(s.face, station_row(s, ds, wind, dwind, stop));
         }
     }
-    ScatterResult action(const Block& block, Source source, std::optional<Position> dx = {},
-                         std::optional<EdgeId> edge = {},
-                         std::optional<MappedStation> station = {}) {
-        const auto& w = block.wake;
-        ScatterInput query{w.geometry(),  {0},           source, w.model().radius, w.traces(),
-                           block.columns, block.motions, dx,     d.radius,         {},
-                           edge,          station};
-        auto result = scatter_p1(query, limits.growth.scatter, stop);
-        if (!result)
-            throw result.error();
-        p1::combine(usage, result->usage);
-        return std::move(*result);
-    }
     Interval residual(const Station& s) {
-        const auto& r = rows.at(s.face);
-        const auto field =
-            action(now, FreePoint{s.location}, r.dx, {}, MappedStation{s.face, limits.probe_steps});
-        return dot(r.dn, r.relative + unpack(field.velocity)) +
-               dot(r.n, r.drelative + unpack(field.jvp));
+        return Induction::residual(now, s, rows.at(s.face));
     }
     void equations(const endpoint::Factor& lu, bool eliminate, double scale) {
         const auto& base = linearization.rows;
         if (eliminate) {
+            const auto original = terms;
+            terms = terms.read_only();
             Eigen::VectorXd rhs(static_cast<Eigen::Index>(base.size()));
             for (Ord i = 0; i < base.size(); ++i)
                 rhs[static_cast<Eigen::Index>(i)] =
                     project(save(-residual(base[i].equation.station)), limits.matrix_absolute);
             p1::check(stop);
+            terms = original;
             const Eigen::VectorXd solved = lu.solve(rhs);
             require(solved.allFinite(), Code::LinearUnconverged);
             for (Ord i = 0; i < base.size(); ++i)
@@ -523,11 +537,11 @@ bool same_limits(const UnsteadyLimits& x, const UnsteadyLimits& y) {
         const auto& g = a.growth;
         const auto& s = g.scatter;
         return std::tie(a.max_panels, a.probe_steps, a.matrix_absolute, a.velocity_scale,
-                        a.output_width, g.material_points, g.geometry.node_pairs,
-                        g.geometry.facet_pairs, g.velocity_width, g.birth_width, g.history_width,
-                        g.birth_tolerance, g.history_tolerance, s.velocity, s.jvp, s.point_dual,
-                        s.strength_dual, s.radius_dual, s.local.precision, s.local.basis_width,
-                        s.local.derivative_width);
+                        a.output_width, a.fixed_replay_bytes, g.material_points,
+                        g.geometry.node_pairs, g.geometry.facet_pairs, g.velocity_width,
+                        g.birth_width, g.history_width, g.birth_tolerance, g.history_tolerance,
+                        s.velocity, s.jvp, s.point_dual, s.strength_dual, s.radius_dual,
+                        s.local.precision, s.local.basis_width, s.local.derivative_width);
     };
     const auto& a = x.growth.scatter.local.budget;
     const auto& b = y.growth.scatter.local.budget;
@@ -535,13 +549,101 @@ bool same_limits(const UnsteadyLimits& x, const UnsteadyLimits& y) {
            (!a || (a->mode == b->mode && a->capacity == b->capacity));
 }
 } // namespace
+numeric::Result<NormalTangent> normal_tangent(const WakeGrowth::Owner& wake, Position wind,
+                                              std::span<const Station> stations,
+                                              const NormalDirection& d, UnsteadyLimits limits,
+                                              std::stop_token stop) noexcept try {
+    p1::check(stop);
+    require(wake && std::isfinite(limits.output_width) && limits.output_width >= 0);
+    require(position_equal(wake->wind(), wind), Code::StaleGeneration);
+    const auto n = wake->circulation().size();
+    const auto& top = wake->geometry()->topology();
+    require(n && n == stations.size() && n == d.stations.size() && n == d.circulation.size());
+    require(n <= limits.max_panels && wake->rows().size() <= limits.growth.material_points,
+            Code::ResourceExceeded);
+    require(d.material.size() == wake->rows().size() &&
+            d.bound.size() <= top.input().points.size() &&
+            d.released.size() == wake->bands().size() - top.trailing().size());
+    NormalTangent out{};
+    Ord contours = 0;
+    for (const auto& facet : top.facets()) {
+        p1::check(stop);
+        if (std::holds_alternative<Bound>(facet.role))
+            ++contours;
+    }
+    const auto plan = plan_p1(contours, top.facets().size() - contours, n);
+    if (!plan)
+        return std::unexpected(plan.error());
+    p1::admit(*plan, limits.growth.scatter.local.budget);
+    out.usage.reservation = *plan;
+    Block block(*wake);
+    for (const auto& x : d.bound) {
+        p1::check(stop);
+        require(block.dx.emplace(x.point, x.direction).second);
+    }
+    std::map<Material, Position> positions;
+    for (const auto& x : d.material) {
+        p1::check(stop);
+        require(positions.emplace(x.id, x.position).second);
+    }
+    for (const auto& r : wake->rows()) {
+        p1::check(stop);
+        require(block.dx.emplace(r.vertex, positions.at(r.id)).second);
+    }
+    Coefficients gamma;
+    for (auto x : d.circulation) {
+        p1::check(stop);
+        require(gamma.emplace(x.face, x.delta).second);
+    }
+    std::map<Band, WordPair> mu;
+    for (auto x : d.released) {
+        p1::check(stop);
+        require(mu.emplace(Band{x.trailing, x.epoch}, x.mu).second);
+    }
+    // The attached trace shares a signed column with the bound face.
+    // Populate only the independent columns, leaving all base values intact.
+    block.build(gamma, mu, stop);
+    std::map<FaceId, const Station*> ds;
+    for (const auto& x : d.stations) {
+        p1::check(stop);
+        require(ds.emplace(x.face, &x).second);
+    }
+    const auto flow = vector(wind);
+    Induction action{limits, stop, out.usage, {}, {}};
+    out.rows.reserve(n);
+    for (const auto& s : stations) {
+        p1::check(stop);
+        const auto dg = block.circulation(s.face);
+        const auto r = station_row(s, *ds.at(s.face), flow, {}, stop);
+        ds.erase(s.face);
+        const auto value = action.residual(block, s, r);
+        out.rows.push_back({s.face, dg, action.save(value), action.save(r.dn)});
+    }
+    p1::check(stop);
+    return out;
+} catch (const numeric::Failure& failure) {
+    return std::unexpected(failure);
+} catch (Code code) {
+    return std::unexpected(numeric::Failure(code, "normal.tangent"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(numeric::Failure(Code::ResourceExceeded, "normal.tangent.storage"));
+} catch (const std::length_error&) {
+    return std::unexpected(numeric::Failure(Code::ResourceExceeded, "normal.tangent.size"));
+} catch (const std::out_of_range&) {
+    return std::unexpected(numeric::Failure(Code::InvalidInput, "normal.tangent.identity"));
+} catch (...) {
+    return std::unexpected(
+        numeric::Failure(Code::PrecisionUnresolved, "normal.tangent.arithmetic"));
+}
 struct FixedTangentPoint::State {
+    endpoint::Request request;
     GeometryKey geometry;
     UnsteadyLimits limits;
     std::vector<Station> stations;
     std::vector<MaterialPosition> positions;
     UnsteadySolution value;
     endpoint::Factor factor;
+    FixedScatterTerms scatter_terms;
     bool matches(const UnsteadyInput& x, const UnsteadyLimits& cap, const GeometryKey& key,
                  std::stop_token stop) const {
         const auto& w = *value.parent;
@@ -578,8 +680,8 @@ linearize_unsteady(const UnsteadyInput& input, const UnsteadyDirection& d, Unste
     require(std::isfinite(residual_scale) && residual_scale > 0);
     const bool implicit = std::holds_alternative<EliminateCirculation>(d.circulation);
     const auto request = implicit ? endpoint::Request::Implicit : endpoint::Request::Explicit;
-    const bool save = point && implicit && input.window && input.parent && input.mapping &&
-                      input.bound && input.parent->epoch().value && input.initial.empty();
+    const bool save = point && input.window && input.parent && input.mapping && input.bound &&
+                      input.parent->epoch().value && input.initial.empty();
     const FixedTangentPoint::State* cached = nullptr;
     GeometryKey key{};
     if (save) {
@@ -587,13 +689,16 @@ linearize_unsteady(const UnsteadyInput& input, const UnsteadyDirection& d, Unste
         if (!identified)
             return std::unexpected(identified.error());
         key = *identified;
-        if (point->state_ && point->state_->matches(input, limits, key, stop))
+        // Explicit and implicit directions have different P1 reservations.
+        if (point->state_ && point->state_->request == request &&
+            point->state_->matches(input, limits, key, stop))
             cached = point->state_.get();
     }
     // Factor directly into its final storage, avoiding a second dense LU.
     auto pending = save && !cached ? std::make_shared<FixedTangentPoint::State>() : nullptr;
     endpoint::Factor scratch;
-    auto& lu = pending ? pending->factor : scratch;
+    // Explicit columns need the solved value but never solve for dGamma.
+    auto& lu = pending && implicit ? pending->factor : scratch;
     UnsteadyTangent result{};
     if (cached) {
         result.value = cached->value;
@@ -607,6 +712,7 @@ linearize_unsteady(const UnsteadyInput& input, const UnsteadyDirection& d, Unste
             return std::unexpected(solved.error());
         result.value = std::move(*solved);
         if (pending) {
+            pending->request = request;
             pending->geometry = key;
             pending->limits = limits;
             pending->stations.assign(input.stations.begin(), input.stations.end());
@@ -617,6 +723,26 @@ linearize_unsteady(const UnsteadyInput& input, const UnsteadyDirection& d, Unste
     Action action(input, d, limits, stop, result, result.value, result.value.usage);
     action.history();
     action.geometry();
+    // Never overlap two arrays under one owner allowance on a cache miss.
+    if (pending && input.parent->model().transport == Transport::Free &&
+        !(limits.fixed_replay_bytes && point->state_)) {
+        const auto& wake = *result.value.candidate;
+        const auto facets = wake.geometry()->topology().facets().size();
+        if (facets == input.parent->geometry()->topology().facets().size()) {
+            auto n = p1::checked_add(wake.rows().size(), wake.front().size());
+            for (const auto& row : wake.rows()) {
+                p1::check(stop);
+                if (row.stencil == Stencil::Birth || row.stencil == Stencil::Trapezoid)
+                    n = p1::checked_add(n, 1);
+            }
+            pending->scatter_terms.prepare(result.value.usage.reservation, facets, n,
+                                           result.value.edges.size(), result.value.rows.size(),
+                                           limits.fixed_replay_bytes);
+            action.terms = FixedScatterTerms::Cursor(pending->scatter_terms);
+        }
+    } else if (cached) {
+        action.terms = FixedScatterTerms::Cursor(cached->scatter_terms);
+    }
     action.equations(cached ? cached->factor : lu, implicit, residual_scale);
     action.transport();
     action.loads();

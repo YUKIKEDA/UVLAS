@@ -126,6 +126,64 @@ void factor(PgChartData& out, const PgGlobalData& g, const PgChartLimits& limits
     }
     out.id = digest(id);
 }
+// Accumulate a sparse product in the same row order as add(). Reduction
+// can wait until the next pivot consumes the sum or an unreduced pair
+// touches the width limit. In either case the exact reduced numerator
+// and denominator determine whether the original bit budget is met.
+class SparseSum {
+    using Integer = boost::multiprecision::cpp_int;
+    Integer num_{}, den_{1};
+    bool exceeds(Size limit) const {
+        return boost::multiprecision::msb(den_) >= limit ||
+               (num_ && boost::multiprecision::msb(abs(num_)) >= limit);
+    }
+
+public:
+    void set(const Q& q) {
+        num_ = numerator(q);
+        den_ = denominator(q);
+    }
+    void add_product(const Q& x, const Q& weight, Work& work) {
+        work.charge();
+        if (!x || !weight)
+            return;
+        const Integer a = numerator(x) * numerator(weight);
+        const Integer b = denominator(x) * denominator(weight);
+        if (!num_) {
+            num_ = a;
+            den_ = b;
+        } else if (den_ == b) {
+            num_ += a;
+        } else if (den_ % b == 0) {
+            num_ += a * (den_ / b);
+        } else {
+            const Integer common = boost::multiprecision::gcd(den_, b);
+            const Integer factor = b / common;
+            num_ *= factor;
+            num_ += a * (den_ / common);
+            den_ *= factor;
+        }
+        if (exceeds(work.cap.integer_bits)) {
+            set(value());
+            if (exceeds(work.cap.integer_bits))
+                throw Code::ResourceExceeded;
+        }
+    }
+    Q value() const {
+        return Q(num_, den_);
+    }
+};
+using SparseRow = std::array<SparseSum, 3>;
+static_assert(sizeof(SparseRow) <= sizeof(PgTriple));
+inline void accumulate(SparseRow& row, const PgTriple& x, const Q& weight, Work& work) {
+    work.check(weight);
+    for (unsigned i = 0; i < 3; ++i)
+        row[i].add_product(x[i], weight, work);
+}
+inline PgTriple reduce(const SparseRow& row) {
+    return {row[0].value(), row[1].value(), row[2].value()};
+}
+
 enum class Mode : std::uint8_t { Fixed, Homogeneous, Supplied };
 PgValues solve(const PgGlobalData& g, const PgChartData& d, Mode mode, const PgChartInput* r,
                const PgChartInput* rhs, Work& work) {
@@ -152,22 +210,38 @@ PgValues solve(const PgGlobalData& g, const PgChartData& d, Mode mode, const PgC
     for (const auto& p : d.pivots) {
         auto& x = q[p.column];
         x = target(p.original);
-        for (const auto& t : p.lower)
-            add(x, q[d.pivots[t.column].column], -t.weight, work);
+        if (!p.lower.empty()) {
+            SparseRow row;
+            for (unsigned a = 0; a < 3; ++a)
+                row[a].set(x[a]);
+            for (const auto& t : p.lower)
+                accumulate(row, q[d.pivots[t.column].column], -t.weight, work);
+            x = reduce(row);
+        }
     }
     for (auto j = d.pivots.size(); j-- > 0;) {
         const auto& p = d.pivots[j];
         auto& x = q[p.column];
-        for (const auto& t : p.upper)
-            if (t.column != p.column)
-                add(x, q[t.column], -t.weight, work);
+        if (p.upper.size() > 1) {
+            SparseRow row;
+            for (unsigned a = 0; a < 3; ++a)
+                row[a].set(x[a]);
+            for (const auto& t : p.upper)
+                if (t.column != p.column)
+                    accumulate(row, q[t.column], -t.weight, work);
+            x = reduce(row);
+        }
         for (auto& v : x) {
             v /= p.upper[p.diagonal].weight;
             work.check(v);
         }
     }
     for (std::size_t i = 0; i < g.original.size(); ++i) {
-        if (product(g, i, q, work) != target(i)) {
+        SparseRow row;
+        work.charge();
+        for (const auto& term : g.entries(i))
+            accumulate(row, q[term.column], term.weight, work);
+        if (reduce(row) != target(i)) {
             Failure error(Code::InvalidInput, "pg.chart.incompatible_rhs");
             error.id = numeric::PhysicalId{g.original[i].physical};
             error.component = static_cast<numeric::Index>(i);
@@ -281,64 +355,6 @@ numeric::Result<PgValues> PgSparseChart::lift(PgChartInput r, PgChartInput rhs,
     });
 }
 namespace {
-// Accumulate a sparse column in the same row order as add(). Reduction
-// can wait until the next pivot consumes the sum or an unreduced pair
-// touches the width limit. In either case the exact reduced numerator
-// and denominator determine whether the original bit budget is met.
-class TransposeSum {
-    using Integer = boost::multiprecision::cpp_int;
-    Integer num_{}, den_{1};
-    bool exceeds(Size limit) const {
-        return boost::multiprecision::msb(den_) >= limit ||
-               (num_ && boost::multiprecision::msb(abs(num_)) >= limit);
-    }
-
-public:
-    void set(const Q& q) {
-        num_ = numerator(q);
-        den_ = denominator(q);
-    }
-    void add_product(const Q& x, const Q& weight, Work& work) {
-        work.charge();
-        if (!x || !weight)
-            return;
-        const Integer a = numerator(x) * numerator(weight);
-        const Integer b = denominator(x) * denominator(weight);
-        if (!num_) {
-            num_ = a;
-            den_ = b;
-        } else if (den_ == b) {
-            num_ += a;
-        } else if (den_ % b == 0) {
-            num_ += a * (den_ / b);
-        } else {
-            const Integer common = boost::multiprecision::gcd(den_, b);
-            const Integer factor = b / common;
-            num_ *= factor;
-            num_ += a * (den_ / common);
-            den_ *= factor;
-        }
-        if (exceeds(work.cap.integer_bits)) {
-            set(value());
-            if (exceeds(work.cap.integer_bits))
-                throw Code::ResourceExceeded;
-        }
-    }
-    Q value() const {
-        return Q(num_, den_);
-    }
-};
-using TransposeRow = std::array<TransposeSum, 3>;
-static_assert(sizeof(TransposeRow) <= sizeof(PgTriple));
-inline void accumulate(TransposeRow& row, const PgTriple& x, const Q& weight, Work& work) {
-    work.check(weight);
-    for (unsigned i = 0; i < 3; ++i)
-        row[i].add_product(x[i], weight, work);
-}
-inline PgTriple reduce(const TransposeRow& row) {
-    return {row[0].value(), row[1].value(), row[2].value()};
-}
-
 PgDual dual_load(const PgGlobalData& g, const PgChartData& d, PgChartInput f, PgTraceLimits limits,
                  const std::stop_token& stop, PgValues* support) {
     Work work{limits, stop};
@@ -347,7 +363,7 @@ PgDual dual_load(const PgGlobalData& g, const PgChartData& d, PgChartInput f, Pg
     storage<PgTriple>(work, g.columns, 3);
     storage<PgTriple>(work, d.free_columns.size(), 3);
     storage<PgTriple>(work, g.original.size(), 3);
-    std::vector<TransposeRow> residual(g.columns);
+    std::vector<SparseRow> residual(g.columns);
     for (std::size_t i = 0; i < g.columns; ++i)
         for (unsigned k = 0; k < 3; ++k)
             residual[i][k].set(f.values[i][k]);
@@ -382,7 +398,7 @@ PgDual dual_load(const PgGlobalData& g, const PgChartData& d, PgChartInput f, Pg
         check(g, replay);
         validate({g.id, out.lambda}, g.id, g.original.size(), replay);
         storage<PgTriple>(replay, g.columns, 3);
-        std::ranges::fill(residual, TransposeRow{});
+        std::ranges::fill(residual, SparseRow{});
         for (std::size_t i = 0; i < out.lambda.size(); ++i)
             for (const auto& term : g.entries(i))
                 accumulate(residual[term.column], out.lambda[i], term.weight, replay);

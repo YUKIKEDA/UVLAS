@@ -1,5 +1,6 @@
 #include "coupled/static_criteria.hpp"
 #include "coupled/test_j1_plate.hpp"
+#include "io/flutter_normal.hpp"
 #include "io/static_policy.hpp"
 #include "io/transport_policy.hpp"
 
@@ -38,6 +39,63 @@ StaticNumerics policy() {
     x.scales.shell_position = {1, 2, 3};
     x.scales.aero.emplace().aero_residual = 1;
     return x;
+}
+TEST_CASE("Modal normals use both complex components and the previous multiplier magnitude",
+          "[J1-D05][N4-07][CS-03]") {
+    using namespace uvlas::numeric;
+    auto x = policy();
+    x.scales.aero->aero_residual = Q(5, 7);
+    const Q unit(1, 700000000000LL);
+    const Q tiny = unit * Q(0x1p-80);
+    Multiplier z{{.375, 0}, {.5, 0}};
+    std::array<j1::ModalNormal, 2> rows{};
+    rows[1].face.value = 1;
+    auto& current = rows[1].current;
+    auto& earlier = rows[1].scaled_previous;
+    current[0].center = -3 * unit;
+    current[1].center = 4 * unit;
+    earlier[0].center = 15 * unit / 8;
+    earlier[1].center = -20 * unit / 8;
+    auto check = [&](std::size_t n = 2) {
+        return uvlas::io::check_modal_normals(x, z, n, rows, cap);
+    };
+    REQUIRE(check());
+    current[0].local = tiny;
+    auto overlap = check();
+    REQUIRE_FALSE(overlap);
+    REQUIRE(overlap.error().code == Code::PrecisionUnresolved);
+    REQUIRE(overlap.error().id);
+    REQUIRE(overlap.error().id->value == 1);
+    current[0].local = 0;
+    current[1].center += tiny;
+    auto violation = check();
+    REQUIRE_FALSE(violation);
+    REQUIRE(violation.error().code == Code::EigenCoverageUnresolved);
+    current[1].center -= tiny;
+    earlier[1].mapping = tiny;
+    auto prior = check();
+    REQUIRE_FALSE(prior);
+    REQUIRE(prior.error().code == Code::PrecisionUnresolved);
+    REQUIRE(std::string_view(prior.error().operation.data()) == "flutter.normal.previous");
+    earlier[1].mapping = -tiny;
+    REQUIRE_FALSE(check());
+    earlier[1].mapping = 0;
+    z.imag.lo = -0x1p-85;
+    REQUIRE_FALSE(check());
+    z.imag.lo = 0x1p-85;
+    REQUIRE(check());
+    REQUIRE_FALSE(check(1));
+    rows[1].face.value = 0;
+    REQUIRE_FALSE(check());
+    rows[1].face.value = 1;
+    x.scales.aero->aero_residual /= 2;
+    REQUIRE_FALSE(check());
+    x.scales.aero->aero_residual *= 2;
+    std::stop_source stop;
+    stop.request_stop();
+    REQUIRE_FALSE(uvlas::io::check_modal_normals(x, z, 2, rows, cap, stop.get_token()));
+    z = {};
+    REQUIRE_FALSE(check());
 }
 TEST_CASE("Transport uses the exact step for both trapezoids and velocity for BDF2",
           "[CS-03][N4-05][UW-D03][J1-D03]") {

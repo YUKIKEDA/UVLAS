@@ -1,4 +1,5 @@
 #pragma once
+#include "coupled/history_vector.hpp"
 #include "io/case_history.hpp"
 #include "io/flutter_search.hpp"
 #include "numeric/subspace_angle.hpp"
@@ -17,6 +18,18 @@ class FlutterMode final {
     structure::PgValues real_, imag_, mass_real_, mass_imag_;
     FlutterMode(const PlateFields&, structure::PgTraceId, numeric::EigenStamp);
 
+    friend class FlutterTrack;
+    friend struct RefinementAccess;
+    struct Frame {
+        const StaticInput& input;
+        const numeric::ExecutionBudget& budget;
+        coupled::transfer::Key key;
+        std::size_t order;
+    };
+    [[nodiscard]] static numeric::Result<FlutterMode>
+    prepare(const Frame&, const numeric::PairCheck&, numeric::EigenStamp, structure::PgTraceLimits,
+            const std::stop_token&) noexcept;
+
     using Fields = std::vector<numeric::MassField>;
     static std::pair<Fields, Fields> comparison(std::span<const FlutterMode>,
                                                 std::span<const FlutterMode>, const FlutterSearch&,
@@ -32,6 +45,11 @@ public:
     [[nodiscard]] static numeric::Result<FlutterMode>
     prepare(const CaseHistory&, const numeric::PairCheck&, numeric::EigenStamp expected,
             structure::PgTraceLimits, const std::stop_token& = {}) noexcept;
+    // Local and PG mapping widths for the supplied physical candidate.
+    // This does not classify a root or certify spectral coverage.
+    [[nodiscard]] static numeric::Result<std::vector<coupled::j1::ModalNormal>>
+    normal_rows(const CaseHistory&, const numeric::PairCheck&, numeric::EigenStamp expected,
+                structure::PgTraceLimits, const std::stop_token& = {}) noexcept;
     [[nodiscard]] numeric::MassField field() const& noexcept {
         return {real_, imag_, mass_real_, mass_imag_};
     }

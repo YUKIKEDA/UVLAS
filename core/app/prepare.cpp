@@ -2,10 +2,19 @@
 
 #include "app/catalog.hpp"
 #include "app/flutter.hpp"
+#include "app/flutter_archive.hpp"
 #include "app/static_output.hpp"
+#include "coupled/static_rank.hpp"
 #include "io/external_detail.hpp"
+#include "io/flutter_directory.hpp"
 #include "io/flutter_extraction.hpp"
+#include "io/flutter_fingerprints.hpp"
+#include "io/flutter_mode.hpp"
+#include "io/flutter_mode_chunk.hpp"
+#include "io/flutter_normal.hpp"
 #include "io/flutter_queue.hpp"
+#include "io/flutter_queue_chunk.hpp"
+#include "io/flutter_scan_chunk.hpp"
 #include "io/flutter_search.hpp"
 #include "io/flutter_track.hpp"
 #include "io/prescribed_checkpoint.hpp"
@@ -15,6 +24,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 
 namespace uvlas::app {
 namespace {
@@ -53,16 +63,8 @@ constexpr io::StaticFileLimits files{
     {2 * source_bytes, 2 * (source_bytes + 1), 2 * (source_bytes + 1), 2 * source_bytes},
     256 * 1024};
 
-// Validate the search contract before attempting any output. The PG model,
-// eigen policy and physical coverage are separate gates.
-std::unexpected<numeric::Failure> flutter(const io::CheckedCase& source,
-                                          const std::filesystem::path& si,
-                                          const std::stop_token& stop) noexcept {
-    auto search = io::prepare_flutter_search(source, si, files, stop);
-    if (!search)
-        return std::unexpected(search.error());
-    return std::unexpected(numeric::Failure(numeric::Code::Unsupported, "flutter.solver"));
-}
+numeric::Result<void> flutter(const io::CheckedCase&, const std::filesystem::path&,
+                              const std::stop_token&);
 numeric::Result<void> certify(const io::PreparedStaticPlate& model,
                               const io::StaticNumerics& policy,
                               const std::stop_token& stop) noexcept {
@@ -343,41 +345,299 @@ integrate(const io::CheckedCase& checked, const std::filesystem::path* resume,
                           Publication{*samples.first, run->execution, nullptr, samples.later},
                           stop);
 }
+constexpr io::FlutterQueueLimits sweep_limits{16384, 100000, 100000};
+constexpr io::FlutterAdmission sweep_admission{{16384, 100000}, 1000000, 64ULL << 20, {}};
+numeric::EigenStamp sweep_stamp(coupled::transfer::Key key) noexcept {
+    return {key.model, key.trial, key.generation, 1, 1, 1, 1, 1};
+}
+numeric::Result<void> check_candidate_normals(const io::CaseHistory& h, const io::CheckedMode& mode,
+                                              numeric::EigenStamp stamp,
+                                              const std::stop_token& stop) noexcept {
+    // Zero multipliers have no preceding eigenframe or growth rate.
+    if (!mode.rates.principal)
+        return {};
+    const auto rows = io::FlutterMode::normal_rows(h, mode.pair, stamp, trace, stop);
+    if (!rows)
+        return std::unexpected(rows.error());
+    return io::check_modal_normals(h.input().numerics(), mode.pair.eigenvalue,
+                                   h.endpoint().parent->wake()->circulation().size(), *rows, trace,
+                                   stop);
+}
+numeric::Result<void> rank_shape(const io::PlateFields& data) noexcept {
+    if (!data.window || !data.free_transport ||
+        !coupled::j1::supports_static_rank(data.chordwise, data.spanwise, data.window->intervals))
+        return std::unexpected(numeric::Failure(numeric::Code::Unsupported, "j1.static.rank"));
+    return {};
+}
+numeric::Result<void> check_ranges(const io::FlutterSearch& search, const io::FlutterQueue& queue) {
+    using numeric::Code;
+    using numeric::Failure;
+    // Every connected component needs at least two distinct endpoints
+    // on every branch. This lower bound is not an estimate of coverage.
+    if (queue.ranges().size() > search.maximum_points / 2)
+        return std::unexpected(Failure(Code::ResourceExceeded, "flutter.maximum_points"));
+    const auto components = queue.ranges().size() / search.covered_branches.size();
+    for (auto id : search.covered_branches) {
+        const auto branch = std::ranges::find(search.branches, id, &io::FlutterBranch::id);
+        if (branch == search.branches.end() || !branch->sweep)
+            return std::unexpected(Failure(Code::InvalidInput, "flutter.branch"));
+        if (components > branch->sweep->maximum_points / 2)
+            return std::unexpected(Failure(Code::ResourceExceeded, "flutter.branch_points"));
+    }
+    return {};
+}
+numeric::Result<void> flutter(const io::CheckedCase& source, const std::filesystem::path& si,
+                              const std::stop_token& stop) {
+    using namespace io::schema_detail;
+    using numeric::Code;
+    using numeric::Failure;
+    io::FlutterProgress progress;
+    auto search = io::prepare_flutter_search(source, si, files, stop);
+    if (!search)
+        return std::unexpected(search.error());
+    const auto analysis = field(ExternalAccess::root(source.input().catalog()), "analysis");
+    if (tag(field(field(analysis, "wake"), "retention")) != "closed_window")
+        return std::unexpected(Failure(Code::Unsupported, "flutter.solver"));
+    auto queue = io::FlutterQueue::make(*search, sweep_limits, stop);
+    if (!queue)
+        return std::unexpected(queue.error());
+    if (auto valid = check_ranges(*search, *queue); !valid)
+        return valid;
+    // Endpoints exercise each branch and connected speed range without
+    // solving an equilibrium or making a continuation claim.
+    for (const auto& range : queue->ranges()) {
+        for (const auto* speed : {&range.interval.lower, &range.interval.upper}) {
+            auto point =
+                io::prepare_flutter_point(source, si, files, range.branch, *speed, stop, progress);
+            if (!point)
+                return std::unexpected(point.error());
+            const auto& data = point->plate().input().data();
+            if (!data.window || data.source.digest != search->source.digest ||
+                data.requirements.digest != search->requirements.digest)
+                return std::unexpected(Failure(Code::StaleGeneration, "flutter.source"));
+            if (auto valid = rank_shape(data); !valid)
+                return valid;
+            auto controls =
+                material_controls(&point->numerics(), search->step, data.window->intervals);
+            if (!controls)
+                return std::unexpected(controls.error());
+            auto proof = certify(point->plate(), point->numerics(), stop);
+            if (!proof)
+                return proof;
+            auto clock =
+                numeric::ExecutionBudget::start(progress.start, point->numerics().execution);
+            if (!clock)
+                return std::unexpected(clock.error());
+            auto d = io::history_diagonal(*point, *clock, sweep_admission.each,
+                                          sweep_admission.bytes, stop);
+            if (!d)
+                return std::unexpected(d.error());
+            auto policy = io::read_flutter_arnoldi(*point, d->size(), sweep_admission, stop);
+            if (!policy)
+                return std::unexpected(policy.error());
+        }
+    }
+    return {};
+}
 } // namespace
+numeric::Result<RestoredSweep>
+restore_sweep(const io::CheckedCase& checked, const std::filesystem::path& si,
+              const io::CheckpointChunk& schedule, std::span<const io::CheckpointChunk> spectra,
+              std::span<const io::CheckpointChunk> parents, const numeric::ExecutionBudget& budget,
+              std::uint64_t bytes, const std::stop_token& stop,
+              io::CaseHistory::AnchorSlot slot) noexcept try {
+    using numeric::Code;
+    auto take = []<class T>(numeric::Result<T>&& result) -> T {
+        if (!result)
+            throw result.error();
+        return std::move(*result);
+    };
+    (void)take(budget.inspect(stop));
+    auto search = take(io::prepare_flutter_search(checked, si, files, stop));
+    const bool all = slot == io::CaseHistory::AnchorSlot::Trial;
+    if (!all && slot != io::CaseHistory::AnchorSlot::Branch)
+        throw Code::InvalidInput;
+    if (spectra.size() > search.maximum_points || spectra.size() > trace.rows ||
+        parents.size() > (all ? trace.rows : search.covered_branches.size()))
+        throw Code::ResourceExceeded;
+    struct Item {
+        io::SpectrumIndex index;
+        const io::CheckpointChunk* chunk;
+    };
+    std::vector<Item> ordered;
+    ordered.reserve(spectra.size());
+    for (const auto& chunk : spectra) {
+        (void)take(budget.inspect(stop));
+        auto index = take(io::inspect_regular_spectrum(chunk, search, trace, bytes, stop));
+        ordered.push_back({std::move(index), &chunk});
+    }
+    std::ranges::sort(ordered, {}, [](const Item& item) { return item.index.trial.attempt; });
+    RestoredSweep out{{trace, {trace.rows, trace.actions}}, {}, {}};
+    std::map<std::uint64_t, std::uint64_t> last;
+    for (auto& item : ordered) {
+        const auto& t = item.index.trial;
+        last[t.branch] = t.attempt;
+        out.trials.push_back(std::move(item.index.trial));
+    }
+    (void)take(
+        io::resume_flutter_queue(search, sweep_limits, out.trials, schedule, trace, bytes, stop));
+    if ((all ? spectra.size() : last.size()) != parents.size())
+        throw Code::CheckpointCorrupt;
+    std::map<std::string_view, const io::CheckpointChunk*> by_name;
+    for (const auto& chunk : parents)
+        if (!by_name.emplace(chunk.name, &chunk).second)
+            throw Code::CheckpointCorrupt;
+    out.parents.resize(search.covered_branches.size());
+    for (std::size_t i = 0; i < ordered.size(); ++i) {
+        const auto& t = out.trials[i];
+        auto input = take(io::prepare_flutter_point(checked, si, files, t.branch, t.speed, stop,
+                                                    io::FlutterProgress(budget)));
+        const auto& plate = input.plate().input();
+        const auto& data = plate.data();
+        if (!data.window || data.source.digest != t.source ||
+            data.requirements.digest != t.requirements)
+            throw Code::StaleGeneration;
+        if (auto valid = rank_shape(data); !valid)
+            throw valid.error();
+        const coupled::transfer::Key key{1, t.attempt, data.shell, 1, 1};
+        const auto flow = take(plate.conditions(key, t.step, data.window->intervals));
+        auto endpoint = key;
+        // material_model and CaseHistory each advance the trial once.
+        endpoint.trial += 2;
+        auto d = take(
+            io::history_diagonal(input, budget, sweep_admission.each, sweep_admission.bytes, stop));
+        auto policy = take(io::read_flutter_arnoldi(input, d.size(), sweep_admission, stop));
+        const io::ModeBinding binding{t, policy, sweep_stamp(endpoint), d, endpoint, flow.origin};
+        const auto n = take(io::regular_spectrum_order(input));
+        auto packet = take(io::restore_regular_spectrum(
+            *ordered[i].chunk, binding, ordered[i].index.count, n, trace, bytes, stop));
+        auto added = out.track.restore(search, input, binding, budget, std::move(packet.roots),
+                                       stop, std::move(packet.proof));
+        if (!added)
+            throw added.error();
+        const bool latest = last.at(t.branch) == t.attempt;
+        if (!all && !latest)
+            continue;
+        const auto it = by_name.find(all ? "flutter_point_v1_" + std::to_string(t.attempt)
+                                         : "flutter_anchor_v1_" + std::to_string(t.branch));
+        const auto pos = std::ranges::find(search.covered_branches, t.branch);
+        if (it == by_name.end() || pos == search.covered_branches.end())
+            throw Code::CheckpointCorrupt;
+        auto controls =
+            take(material_controls(&input.numerics(), search.step, data.window->intervals));
+        auto saved = take(io::CaseHistory::restore_anchor(input, key, controls.cfg, *it->second,
+                                                          trace, bytes, stop, slot));
+        if (bool(saved->tangent()) != t.from.has_value() || saved->speed() != t.speed)
+            throw Code::CheckpointCorrupt;
+        // A full archive binds one equilibrium to every spectrum.
+        // Branch-only journals are for mechanical diagnostics and cannot
+        // certify modal constraints at earlier trial points.
+        if (all) {
+            auto history = take(io::CaseHistory::replay_flutter(
+                std::move(input), key, controls.cfg, controls.controls.solve, saved, stop));
+            for (const auto& root : out.track.points().back().roots) {
+                (void)take(budget.inspect(stop));
+                if (auto valid = check_candidate_normals(*history, root, binding.stamp, stop);
+                    !valid)
+                    throw valid.error();
+            }
+        }
+        if (latest)
+            out.parents[static_cast<std::size_t>(pos - search.covered_branches.begin())] =
+                std::move(saved);
+    }
+    (void)take(budget.inspect(stop));
+    return out;
+} catch (const numeric::Failure& failure) {
+    return std::unexpected(failure);
+} catch (numeric::Code code) {
+    return std::unexpected(numeric::Failure(code, "flutter.restore"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(numeric::Failure(numeric::Code::ResourceExceeded, "flutter.restore"));
+} catch (...) {
+    return std::unexpected(numeric::Failure(numeric::Code::CheckpointCorrupt, "flutter.restore"));
+}
 numeric::Result<void> visit_flutter(const io::CheckedCase& checked, const std::filesystem::path& si,
                                     FlutterVisitor& visitor, const std::stop_token& stop,
-                                    FlutterStatus* status) noexcept try {
+                                    FlutterStatus* status, const FlutterRestart* restart,
+                                    numeric::ExecutionBudget::Clock::time_point validated,
+                                    std::optional<io::SourceDigest> expected_si) noexcept try {
     using namespace io::schema_detail;
     using numeric::Code;
     using numeric::Failure;
     if (status)
         *status = {};
     io::FlutterProgress progress;
+    progress.start = validated;
+    if (restart) {
+        auto live = restart->budget.inspect(stop);
+        if (!live)
+            return std::unexpected(live.error());
+        progress = io::FlutterProgress(restart->budget);
+    }
     auto search = io::prepare_flutter_search(checked, si, files, stop);
     if (!search)
         return std::unexpected(search.error());
+    if (expected_si && *expected_si != search->requirements.digest)
+        return std::unexpected(Failure(Code::StaleGeneration, "flutter.requirements"));
     const auto analysis = field(ExternalAccess::root(checked.input().catalog()), "analysis");
     if (tag(field(field(analysis, "wake"), "retention")) != "closed_window")
         return std::unexpected(Failure(Code::Unsupported, "flutter.solver"));
 
     if (status)
         status->requirements = search->requirements.digest;
-    auto queue = io::FlutterQueue::make(*search, {16384, 100000, 100000}, stop);
+    constexpr auto caps = sweep_limits;
+    auto queue = restart
+                     ? io::resume_flutter_queue(*search, caps, restart->spectra, restart->schedule,
+                                                trace, restart->chunk_bytes, stop)
+                     : io::FlutterQueue::make(*search, caps, stop);
     if (!queue)
         return std::unexpected(queue.error());
-    // Every connected component needs at least two distinct endpoints
-    // on every branch. This lower bound is not an estimate of coverage.
-    if (queue->ranges().size() > search->maximum_points / 2)
-        return std::unexpected(Failure(Code::ResourceExceeded, "flutter.maximum_points"));
-    const auto components = queue->ranges().size() / search->covered_branches.size();
-    for (auto id : search->covered_branches) {
-        const auto branch = std::ranges::find(search->branches, id, &io::FlutterBranch::id);
-        if (branch == search->branches.end() || !branch->sweep)
-            return std::unexpected(Failure(Code::InvalidInput, "flutter.branch"));
-        if (components > branch->sweep->maximum_points / 2)
-            return std::unexpected(Failure(Code::ResourceExceeded, "flutter.branch_points"));
-    }
+    // Transfer the final ranges on every exit without copying the journal
+    // or allocating in a failure path.
+    struct ReportRanges {
+        FlutterStatus* output;
+        io::FlutterQueue& schedule;
+        ~ReportRanges() {
+            if (output)
+                output->unresolved = std::move(schedule).release_ranges();
+        }
+    } report_ranges{status, *queue};
+    if (auto valid = check_ranges(*search, *queue); !valid)
+        return std::unexpected(valid.error());
     std::vector<io::CaseHistory::Parent> anchors(search->covered_branches.size());
+    if (restart) {
+        const auto stale = std::unexpected(Failure(Code::StaleGeneration, "flutter.anchors"));
+        if (restart->anchors.size() != anchors.size())
+            return stale;
+        const auto window = restart->budget.window().cumulative;
+        std::map<std::uint64_t, const io::FlutterTrial*> latest;
+        for (const auto& trial : restart->spectra) {
+            if (stop.stop_requested())
+                return std::unexpected(Failure(Code::Cancelled, "flutter.anchors"));
+            latest[trial.branch] = &trial;
+        }
+        for (std::size_t i = 0; i < anchors.size(); ++i) {
+            const auto id = search->covered_branches[i];
+            const auto entry = latest.find(id);
+            const auto& saved = restart->anchors[i];
+            if (entry == latest.end()) {
+                if (saved)
+                    return stale;
+                continue;
+            }
+            const auto* prior = entry->second;
+            if (!saved ||
+                !saved->matches(search->source.digest, search->requirements.digest, id,
+                                progress.start, window.limit.iterations - progress.iterations) ||
+                saved->speed() != prior->speed ||
+                saved->equilibrium().branch.conditions.key.generation != prior->attempt)
+                return stale;
+            anchors[i] = saved;
+        }
+        if (status && !restart->spectra.empty())
+            status->accepted = restart->spectra.back();
+    }
     for (;;) {
         auto scheduled = queue->next(stop);
         if (!scheduled)
@@ -408,9 +668,13 @@ numeric::Result<void> visit_flutter(const io::CheckedCase& checked, const std::f
         if (!data.window || data.source.digest != search->source.digest ||
             data.requirements.digest != search->requirements.digest)
             return std::unexpected(Failure(Code::StaleGeneration, "flutter.source"));
+        if (auto valid = rank_shape(data); !valid)
+            return valid;
         auto clock = numeric::ExecutionBudget::start(progress.start, point->numerics().execution);
         if (!clock)
             return std::unexpected(clock.error());
+        if (!progress.window())
+            progress = io::FlutterProgress(*clock);
         auto limits = material_controls(&point->numerics(), search->step, data.window->intervals);
         if (!limits)
             return std::unexpected(limits.error());
@@ -446,6 +710,9 @@ numeric::Result<void> visit_flutter(const io::CheckedCase& checked, const std::f
             status->residual.reset();
         }
         anchor = std::move(candidate);
+        auto saved = visitor.accepted(*queue, anchors, progress, stop);
+        if (!saved)
+            return std::unexpected(saved.error());
     }
     for (const auto& range : queue->ranges()) {
         if (range.state == io::FlutterState::PointLimit)
@@ -462,12 +729,298 @@ numeric::Result<void> visit_flutter(const io::CheckedCase& checked, const std::f
 } catch (...) {
     return std::unexpected(numeric::Failure(numeric::Code::InvalidInput, "flutter.visit"));
 }
-numeric::Result<io::FlutterTrack> track_flutter(const io::CheckedCase& checked,
-                                                const std::filesystem::path& si,
-                                                const std::stop_token& stop,
-                                                FlutterStatus* status) noexcept {
+numeric::Result<FlutterSession>
+prepare_flutter_session(const io::CheckedCase& checked, const std::filesystem::path& si,
+                        const std::filesystem::path* resume,
+                        numeric::ExecutionBudget::Clock::time_point validated,
+                        const std::stop_token& stop) noexcept try {
+    using namespace io::schema_detail;
+    using numeric::Code;
+    using numeric::Failure;
+    using U = std::uint64_t;
+    auto take = []<class T>(numeric::Result<T>&& x) -> T {
+        if (!x)
+            throw x.error();
+        return std::move(*x);
+    };
+    const auto root = ExternalAccess::root(checked.input().catalog());
+    const auto output_policy = field(root, "output");
+    const auto config = field(output_policy, "checkpoint");
+    const bool write = tag(config) == "on";
+    if (root.find("restart"))
+        throw Failure(resume ? Code::InvalidInput : Code::Unsupported, "flutter.restart");
+    std::optional<io::SourceDigest> requirements;
+    std::optional<FlutterArchive> archive;
+    std::optional<io::FlutterDirectory> loaded;
+    std::optional<RestoredSweep> restored;
+    U storage{};
+
+    if (resume || write) {
+        auto search = take(io::prepare_flutter_search(checked, si, files, stop));
+        requirements = search.requirements.digest;
+        const auto resources = field(root, "resources");
+        const auto available = integer(field(resources, "maximum_memory_bytes"));
+        const auto temporary = integer(field(resources, "checkpoint_temporary_bytes"));
+        if (available <= 0 || (write && temporary <= 0))
+            throw Failure(Code::ResourceExceeded, "flutter.checkpoint_bytes");
+        storage = std::min<U>(memory_bytes, static_cast<U>(available));
+        const auto capacity = std::min<U>(storage, write ? static_cast<U>(temporary) : storage);
+        io::checkpoint_detail::DirectoryLimits limits{
+            {acquisition.input, storage, 3 * trace.rows + 4, 4, capacity, capacity},
+            3 * trace.rows + 5,
+            1,
+            storage,
+            2 * capacity};
+        U stride{}, retain{};
+        std::string name;
+        if (write) {
+            const auto every = integer(field(config, "every_steps"));
+            const auto keep = integer(field(config, "retain"));
+            name = text(field(config, "directory"));
+            if (every <= 0 || keep <= 0 || name == text(field(output_policy, "directory")) ||
+                name.empty() || name.size() > 64 || !std::ranges::all_of(name, [](char c) {
+                    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+                }))
+                throw Failure(Code::Unsupported, "run.checkpoint_policy");
+            stride = static_cast<U>(every);
+            retain = static_cast<U>(keep);
+            (void)io::reference_detail::RestartAccess::root(checked.input());
+        }
+        // Only prepare the first Case, never re-solve it to derive the identity.
+        const auto first =
+            take(take(io::FlutterQueue::make(search, sweep_limits, stop)).next(stop));
+        if (!first)
+            throw Code::InvalidInput;
+        io::FlutterProgress initial;
+        initial.start = validated;
+        const auto input = take(io::prepare_flutter_point(checked, si, files, first->branch,
+                                                          first->speed, stop, initial));
+        const auto& data = input.plate().input().data();
+        if (!data.window || data.source.digest != search.source.digest ||
+            data.requirements.digest != search.requirements.digest)
+            throw Code::StaleGeneration;
+        if (auto valid = rank_shape(data); !valid)
+            throw valid.error();
+        const auto controls =
+            take(material_controls(&input.numerics(), search.step, data.window->intervals));
+        const auto ids = take(io::flutter_fingerprints(
+            input, controls.cfg, controls.controls.solve, std::nullopt, trace,
+            {10000, 1ULL << 24, 10000000, sweep_admission.each}, stop));
+        if (resume) {
+            loaded.emplace(
+                take(io::acquire_flutter(*resume, ids, limits, io::FlutterContents::AllPoints,
+                                         validated, input.numerics().execution, {}, stop)));
+            restored.emplace(take(restore_sweep(checked, si, loaded->schedule, loaded->spectra,
+                                                loaded->points, loaded->budget, capacity, stop,
+                                                io::CaseHistory::AnchorSlot::Trial)));
+            if (restored->trials.empty() || loaded->saved.number != restored->trials.back().attempt)
+                throw Code::CheckpointCorrupt;
+            (void)take(io::restore_flutter_scan_chunks(loaded->critical, restored->track,
+                                                       sweep_limits, trace, capacity, stop));
+        }
+        if (write) {
+            archive.emplace(FlutterArchive{checked,
+                                           std::move(search),
+                                           ids,
+                                           limits,
+                                           trace,
+                                           sweep_limits,
+                                           std::move(name),
+                                           stride,
+                                           retain,
+                                           capacity,
+                                           resume != nullptr,
+                                           io::reference_detail::Handle{},
+                                           {},
+                                           {}});
+            if (loaded) {
+                archive->points = std::move(loaded->points);
+                archive->spectra = std::move(loaded->spectra);
+                for (const auto* group : {&archive->points, &archive->spectra})
+                    for (const auto& record : *group) {
+                        if (record.bytes.size() > archive->remaining)
+                            throw Code::ResourceExceeded;
+                        archive->remaining -= record.bytes.size();
+                    }
+            }
+        }
+    }
+    if (loaded) {
+        loaded->critical = {};
+        loaded->spectra = {};
+        loaded->points = {};
+    }
+    return FlutterSession{requirements, std::move(archive), std::move(loaded), std::move(restored),
+                          storage};
+} catch (const numeric::Failure& failure) {
+    return std::unexpected(failure);
+} catch (numeric::Code code) {
+    return std::unexpected(numeric::Failure(code, "flutter.checkpoint"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(numeric::Failure(numeric::Code::ResourceExceeded, "flutter.checkpoint"));
+} catch (...) {
+    return std::unexpected(numeric::Failure(numeric::Code::InvalidInput, "flutter.checkpoint"));
+}
+namespace {
+using numeric::Code;
+using numeric::Failure;
+template <class T>
+T require_comparison(numeric::Result<T>&& result) {
+    if (!result)
+        throw result.error();
+    return std::move(*result);
+}
+void inspect(const FlutterSession& s, const std::stop_token& stop) {
+    if (!s.loaded || !s.restored || !s.requirements)
+        throw Failure(Code::CheckpointIncompatible, "flutter.comparison.missing");
+    (void)require_comparison(s.loaded->budget.inspect(stop));
+}
+const io::TrackedSpectrum& restored_point(const FlutterSession& s, std::uint64_t attempt,
+                                          const std::stop_token& stop) {
+    inspect(s, stop);
+    const auto& sweep = *s.restored;
+    if (sweep.trials.empty() || sweep.trials.size() != sweep.track.points().size() ||
+        s.loaded->saved.number != sweep.trials.back().attempt)
+        throw Code::CheckpointCorrupt;
+    std::size_t i = 0;
+    for (const auto& p : sweep.track.points()) {
+        if (stop.stop_requested())
+            throw Code::Cancelled;
+        if (p.trial != sweep.trials.at(i++) || p.trial.requirements != *s.requirements ||
+            !p.regularity || p.roots.empty() || p.modes.size() != p.roots.size())
+            throw Code::CheckpointCorrupt;
+        if (p.trial.attempt == attempt)
+            return p;
+    }
+    throw Failure(Code::CheckpointIncompatible, "flutter.comparison.trial");
+}
+template <class T, class F>
+numeric::Result<T> compare_saved(const FlutterSession& coarse, const FlutterSession& fine,
+                                 std::uint64_t attempt, const std::stop_token& stop,
+                                 io::RefinementAxis axis, const F& evaluate) noexcept try {
+    if (stop.stop_requested())
+        throw Code::Cancelled;
+    if (axis != io::RefinementAxis::Step && axis != io::RefinementAxis::Duration &&
+        !io::extraction_axis(axis))
+        throw Code::StaleGeneration;
+    const auto& a = restored_point(coarse, attempt, stop);
+    const auto& b = restored_point(fine, attempt, stop);
+    if (a.trial.branch != b.trial.branch || a.trial.speed != b.trial.speed ||
+        a.trial.parent != b.trial.parent || a.trial.from != b.trial.from ||
+        a.trial.step != (axis == io::RefinementAxis::Step ? 2 : 1) * b.trial.step)
+        throw Code::StaleGeneration;
+    auto cap = trace;
+    cap.bytes = std::min({cap.bytes, coarse.storage_bytes, fine.storage_bytes});
+    auto value = evaluate(a, b, cap);
+    inspect(coarse, stop);
+    inspect(fine, stop);
+    return value;
+} catch (const Failure& failure) {
+    return std::unexpected(failure);
+} catch (Code c) {
+    return std::unexpected(Failure(c, "flutter.comparison"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "flutter.comparison"));
+} catch (...) {
+    return std::unexpected(Failure(Code::InvalidInput, "flutter.comparison"));
+}
+} // namespace
+numeric::Result<io::StepComparison>
+compare_restored_trials(FlutterComparisonInput coarse, FlutterComparisonInput fine,
+                        std::uint64_t attempt, const std::stop_token& stop, io::RefinementAxis axis,
+                        const numeric::RootGroup* selection) noexcept {
+    return compare_saved<io::StepComparison>(
+        coarse.session, fine.session, attempt, stop, axis,
+        [&](const auto& a, const auto& b, const auto& cap) {
+            struct Prepared {
+                io::StaticInput input;
+                io::FlutterSearch search;
+                MaterialControls settings;
+                io::RefinementPoint point(const io::TrackedSpectrum& data) const& {
+                    return {input, search, data, settings.cfg, settings.controls.solve};
+                }
+            };
+            auto prepare_side = [&](FlutterComparisonInput side, const io::FlutterTrial& trial) {
+                const auto& budget = side.session.loaded->budget;
+                auto search = require_comparison(
+                    io::prepare_flutter_search(side.source, side.si, files, stop));
+                if (search.source.digest != trial.source ||
+                    search.requirements.digest != trial.requirements || search.step != trial.step)
+                    throw Code::StaleGeneration;
+                auto input = require_comparison(
+                    io::prepare_flutter_point(side.source, side.si, files, trial.branch,
+                                              trial.speed, stop, io::FlutterProgress(budget)));
+                const auto& data = input.plate().input().data();
+                if (auto shape = rank_shape(data); !shape)
+                    throw shape.error();
+                auto controls = require_comparison(
+                    material_controls(&input.numerics(), search.step, data.window->intervals));
+                inspect(side.session, stop);
+                return Prepared{std::move(input), std::move(search), std::move(controls)};
+            };
+            const auto left = prepare_side(coarse, a.trial), right = prepare_side(fine, b.trial);
+            return io::compare_steps(left.point(a), right.point(b), cap,
+                                     {10000, 1ULL << 24, 10000000, sweep_admission.each},
+                                     {{cap.rows, cap.actions}, cap.integer_bits, cap.bytes}, stop,
+                                     axis, selection);
+        });
+}
+numeric::Result<io::LoadComparison> compare_restored_loads(const io::StepComparison& steps,
+                                                           const FlutterSession& coarse,
+                                                           const FlutterSession& fine,
+                                                           std::size_t pair,
+                                                           const std::stop_token& stop) noexcept {
+    return compare_saved<io::LoadComparison>(coarse, fine, steps.coarse_source.trial.attempt, stop,
+                                             steps.axis,
+                                             [&](const auto& a, const auto& b, const auto& cap) {
+                                                 return steps.loads(a, b, pair, cap, stop);
+                                             });
+}
+numeric::Result<io::RefinementTrend>
+compare_restored_trend(io::StepChoice first, io::StepChoice second, const FlutterSession& coarse,
+                       const FlutterSession& middle, const FlutterSession& fine,
+                       const std::stop_token& stop) noexcept {
+    const auto attempt = first.comparison.coarse_source.trial.attempt;
+    return compare_saved<io::RefinementTrend>(
+        coarse, middle, attempt, stop, first.comparison.axis,
+        [&](const auto& a, const auto& b, auto cap) {
+            const auto& c = restored_point(fine, attempt, stop);
+            cap.bytes = std::min(cap.bytes, fine.storage_bytes);
+            auto result = io::compare_three_levels(first, second, a, b, c, cap, stop);
+            inspect(fine, stop);
+            return result;
+        });
+}
+numeric::Result<io::RefinementEdge>
+compare_restored_edge(io::StepChoice parent, io::StepChoice child, const FlutterSession& coarse,
+                      const FlutterSession& fine, const std::stop_token& stop) noexcept {
+    return compare_saved<io::RefinementEdge>(
+        coarse, fine, child.comparison.coarse_source.trial.attempt, stop, child.comparison.axis,
+        [&](const auto& a, const auto& b, const auto& cap) {
+            const auto id = parent.comparison.coarse_source.trial.attempt;
+            const io::AcceptedPair from{restored_point(coarse, id, stop),
+                                        restored_point(fine, id, stop)};
+            return io::compare_speed_edge(parent, from, child, {a, b}, cap, stop);
+        });
+}
+numeric::Result<io::FlutterTrack>
+track_flutter(const io::CheckedCase& checked, const std::filesystem::path& si,
+              const std::stop_token& stop, FlutterStatus* status,
+              const std::filesystem::path* resume,
+              numeric::ExecutionBudget::Clock::time_point validated) noexcept try {
+    if (status)
+        *status = {};
     struct CheckCandidates final : FlutterVisitor {
         FlutterStatus* report{};
+        FlutterArchive* archive{};
+        numeric::Result<void> accepted(const io::FlutterQueue& queue,
+                                       std::span<const io::CaseHistory::Parent>,
+                                       const io::FlutterProgress& progress,
+                                       const std::stop_token& token) noexcept override {
+            if (!archive)
+                return {};
+            return archive->publish(queue, spectra, progress, token);
+        }
         io::FlutterTrack spectra{trace, {trace.rows, trace.actions}};
         numeric::Result<void> visit(const io::FlutterSearch& search,
                                     const io::FlutterBranch& branch, const io::FlutterInterval&,
@@ -476,16 +1029,22 @@ numeric::Result<io::FlutterTrack> track_flutter(const io::CheckedCase& checked,
             const auto key = history->endpoint_key();
             // Local revisions for this fixed history layout, SI scaling,
             // two-word arithmetic, direct map and Arnoldi implementation.
-            const numeric::EigenStamp stamp{key.model, key.trial, key.generation, 1, 1, 1, 1, 1};
+            const auto stamp = sweep_stamp(key);
             const io::Rational gap(1, boost::multiprecision::cpp_int(1) << 80);
             const io::ExtractionWork work{stamp, trace, gap, gap, gap, 1e-12};
-            constexpr io::FlutterAdmission admission{{16384, 100000}, 1000000, 64ULL << 20, {}};
+            constexpr auto admission = sweep_admission;
             auto point = io::FlutterExtraction::prepare(std::move(history), admission, work, token);
             if (!point)
                 return std::unexpected(point.error());
             auto batch = (*point)->extract(token);
-            if (!batch)
+            if (!batch) {
+                if (report) {
+                    const auto& policy = (*point)->policy();
+                    report->extraction_failure = FlutterStatus::ExtractionFailure{
+                        batch.error().diagnostics, policy.forward, policy.limits.iterations};
+                }
                 return std::unexpected(batch.error().cause);
+            }
             const auto& limits = (*point)->policy().limits;
             if (batch->diagnostics.bytes > limits.bytes)
                 return std::unexpected(
@@ -497,7 +1056,7 @@ numeric::Result<io::FlutterTrack> track_flutter(const io::CheckedCase& checked,
                 token);
             if (!proof)
                 return std::unexpected(proof.error());
-            return spectra.append(
+            auto added = spectra.append(
                 search, trial, (*point)->history(), stamp, batch->candidates.size(),
                 [&](std::size_t i) {
                     std::optional<numeric::ResidualCheck> residual;
@@ -505,9 +1064,21 @@ numeric::Result<io::FlutterTrack> track_flutter(const io::CheckedCase& checked,
                                                       report ? &residual : nullptr);
                     if (!pair && report && residual)
                         report->residual = FlutterStatus::Rejection{i, *residual};
+                    if (pair) {
+                        const auto valid =
+                            check_candidate_normals((*point)->history(), *pair, stamp, token);
+                        if (!valid)
+                            return decltype(pair)(std::unexpected(valid.error()));
+                    }
                     return pair;
                 },
                 token, std::move(*proof));
+            if (!added || !archive)
+                return added;
+            const auto& h = (*point)->history();
+            const io::ModeBinding binding{trial, (*point)->policy(), stamp, (*point)->diagonal(),
+                                          key,   h.endpoint().origin};
+            return archive->capture(h, binding, spectra.points().back(), token);
         } catch (const std::bad_alloc&) {
             return std::unexpected(
                 numeric::Failure(numeric::Code::ResourceExceeded, "flutter.candidates"));
@@ -517,16 +1088,42 @@ numeric::Result<io::FlutterTrack> track_flutter(const io::CheckedCase& checked,
         }
     } candidates;
     candidates.report = status;
-    auto visited = visit_flutter(checked, si, candidates, stop, status);
-    if (!visited)
+    auto session = prepare_flutter_session(checked, si, resume, validated, stop);
+    if (!session)
+        return std::unexpected(session.error());
+    if (session->archive)
+        candidates.archive = &*session->archive;
+    std::optional<FlutterRestart> restart;
+    if (session->restored) {
+        auto& previous = *session->restored;
+        auto& loaded = *session->loaded;
+        restart.emplace(FlutterRestart{loaded.schedule, previous.trials, previous.parents,
+                                       loaded.budget, memory_bytes});
+        candidates.spectra = std::move(previous.track);
+    }
+    auto visited = visit_flutter(checked, si, candidates, stop, status,
+                                 restart ? &*restart : nullptr, validated, session->requirements);
+    if (!visited) {
+        if (status && status->accepted)
+            status->spectra.emplace(std::move(candidates.spectra));
         return std::unexpected(visited.error());
+    }
     return std::move(candidates.spectra);
+} catch (const numeric::Failure& failure) {
+    return std::unexpected(failure);
+} catch (numeric::Code code) {
+    return std::unexpected(numeric::Failure(code, "flutter.checkpoint"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(numeric::Failure(numeric::Code::ResourceExceeded, "flutter.checkpoint"));
+} catch (...) {
+    return std::unexpected(numeric::Failure(numeric::Code::InvalidInput, "flutter.checkpoint"));
 }
 numeric::Result<std::string> run_static(const io::CheckedCase& checked,
                                         const std::filesystem::path& si,
                                         std::optional<std::string_view> seconds, unsigned intervals,
                                         const std::stop_token& stop,
                                         const std::filesystem::path* resume) noexcept try {
+    const auto validated = numeric::ExecutionBudget::Clock::now();
     const auto& source = checked.input();
     auto origin = source.check_origin(resume ? io::CaseUse::Resume : io::CaseUse::Run);
     if (!origin)
@@ -535,16 +1132,18 @@ numeric::Result<std::string> run_static(const io::CheckedCase& checked,
         io::schema_detail::ExternalAccess::root(source.catalog()), "analysis");
     const bool transient = io::schema_detail::tag(analysis) == "transient" &&
                            io::schema_detail::tag(analysis, "physics") == "coupled";
-    if (resume && !transient)
+    if (resume && !transient && io::schema_detail::tag(analysis) != "flutter")
         return std::unexpected(numeric::Failure(numeric::Code::Unsupported, "resume.analysis"));
     if (io::schema_detail::tag(analysis) == "flutter") {
         if (seconds || intervals != 1)
             return std::unexpected(numeric::Failure(numeric::Code::InvalidInput, "run.no_wake"));
-        auto destination = static_destination(source);
+        auto destination = static_destination(source, true);
         if (!destination)
             return std::unexpected(destination.error());
         FlutterStatus status;
-        auto tracked = track_flutter(checked, si, stop, &status);
+        auto tracked = track_flutter(checked, si, stop, &status, resume, validated);
+        if (tracked)
+            status.spectra.emplace(std::move(*tracked));
         auto failure = tracked ? numeric::Failure(numeric::Code::EigenCoverageUnresolved,
                                                   "flutter.coverage_unresolved")
                                : tracked.error();

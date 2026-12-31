@@ -1,5 +1,6 @@
 #include "coupled/history_vector.hpp"
 
+#include "coupled/endpoint_radii.hpp"
 #include "coupled/history_comparison.hpp"
 #include "coupled/pg_grid.hpp"
 #include "structure/pg_chart_detail.hpp"
@@ -67,6 +68,236 @@ numeric::Result<std::size_t> history_dimension(const TransientModel& m,
         return n;
     });
 }
+namespace {
+StepVariation decode(const TransientModel& m, const TransientParent::Owner& parent,
+                     std::span<const Word> values, const TransientLimits& limits, Work& work,
+                     const std::stop_token& stop) {
+    const auto& chart = m.plate.trial.chart;
+    const auto& columns = chart.data().free_columns;
+    const auto& w = *parent->wake();
+    const auto released =
+        w.bands().first(w.bands().size() - w.geometry()->topology().trailing().size());
+    storage<aero::detail::PastMotion>(work, w.rows().size());
+    storage<aero::detail::BandVariation>(work, released.size());
+    storage<std::array<aero::detail::CirculationVariation, 2>>(work, w.circulation().size());
+    for (int i = 0; i < 2; ++i) {
+        storage<PgTriple>(work, columns.size(), 3);
+        storage<PgTriple>(work, chart.equations().data().columns, 3);
+    }
+    storage<PgTriple>(work, columns.size(), 3);
+    auto input = values;
+    auto read = [&] {
+        work.charge();
+        if (input.empty())
+            throw Code::InvalidInput;
+        const auto z = input.front();
+        input = input.subspan(1);
+        finite(z);
+        return z;
+    };
+    auto free_field = [&] {
+        PgValues field(columns.size());
+        for (auto& row : field)
+            for (auto& v : row) {
+                const auto z = read();
+                v = Q(z.hi) + Q(z.lo);
+                work.check(v);
+            }
+        return field;
+    };
+    auto tangent = [&](const PgValues& v) {
+        return checked(chart.tangent({chart.data().id, v}, limits.plate.chart, stop));
+    };
+    auto history = [&](const shell::PlateHistory& state) {
+        return shell::PlateHistory{state.id, state.time, free_field(), tangent(free_field()),
+                                   state.origin};
+    };
+    StepVariation d{};
+    d.owner = parent;
+    d.current = history(parent->current());
+    d.earlier = history(parent->earlier());
+    d.circulation.reserve(w.circulation().size());
+    d.prior.reserve(w.prior_circulation().size());
+    d.material.reserve(w.rows().size());
+    d.released.reserve(released.size());
+    for (const auto& g : w.circulation())
+        d.circulation.push_back({g.face, read()});
+    for (const auto& g : w.prior_circulation())
+        d.prior.push_back({g.face, read()});
+    for (const auto& r : w.rows())
+        d.material.push_back({r.id, {read(), read(), read()}, {read(), read(), read()}});
+    for (const auto& b : released)
+        d.released.push_back({b.trailing, b.epoch, read()});
+    if (!input.empty())
+        throw Code::InvalidInput;
+    return d;
+}
+} // namespace
+numeric::Result<HistoryNormals> history_normals(const TransientModel& m,
+                                                const TransientParent::Owner& parent,
+                                                std::span<const Word> values,
+                                                const TransientLimits& e,
+                                                const std::stop_token& stop) noexcept {
+    namespace flow = aero::detail;
+    return attempt([&] {
+        Work work{e.plate.integration, stop};
+        work.charge();
+        if (values.size() != checked(history_dimension(m, parent)))
+            throw Code::InvalidInput;
+        const auto& state = parent->current();
+        const auto& prior = parent->earlier();
+        if (state.position != prior.position || state.velocity != prior.velocity)
+            throw Failure(Code::InvalidInput, "j1.normal.equilibrium");
+        const auto& wake = parent->wake();
+        const auto width = wake->front().size();
+        const auto span = wake->geometry()->topology().trailing().size();
+        if (!width || !span || wake->rows().size() % width || wake->bands().size() % span ||
+            wake->rows().size() / width != (wake->bands().size() - span) / span)
+            throw Code::StaleGeneration;
+        auto d = decode(m, parent, values, e, work, stop);
+        const auto& trial = m.plate.trial;
+        const auto& chart = trial.chart;
+        const auto grid = parent->grid();
+        const auto columns = chart.equations().data().columns;
+        for (unsigned i = 0; i < 2; ++i)
+            storage<PgTriple>(work, columns, 3);
+        const auto q = checked(chart.position({state.id, state.position}, e.plate.chart, stop));
+        storage<flow::MaterialPosition>(work, d.material.size());
+        storage<flow::BandVariation>(work, d.released.size());
+        storage<flow::Motion>(work, wake->geometry()->topology().input().points.size());
+        for (unsigned i = 0; i < 3; ++i)
+            storage<flow::WingRowVariation>(work, d.circulation.size());
+        std::vector<flow::MaterialPosition> material(d.material.size());
+        std::vector<flow::BandVariation> released(d.released.size());
+        enum class Part { Current, Surviving, Retired };
+        const auto evaluate = [&](Part part) {
+            const bool now = part == Part::Current;
+            const bool tail = part == Part::Retired;
+            auto& v = now ? d.current : d.earlier;
+            auto& gamma = now ? d.circulation : d.prior;
+            if (tail) {
+                std::ranges::fill(v.position, PgTriple{});
+                std::ranges::fill(v.velocity, PgTriple{});
+                for (auto& g : gamma)
+                    g.delta = {};
+            }
+            const auto dq = checked(chart.tangent({v.id, v.position}, e.plate.chart, stop));
+            const auto measured = checked(
+                mapping::measured_wing(trial.patch, grid, {grid.key, q, state.velocity, {1}},
+                                       {grid.key, dq, v.velocity, {1}}, e.mapping, stop));
+            const auto& wing = measured.motion;
+            std::vector<flow::Motion> bound;
+            bound.reserve(wing.bound.size());
+            for (const auto& b : wing.bound) {
+                work.charge();
+                bound.push_back({b.point, b.location});
+            }
+            // Rows are oldest first. A surviving particle in row j-1
+            // was in age slot j one step ago, on the same trailing line.
+            for (std::size_t i = 0; i < material.size(); ++i) {
+                work.charge();
+                const auto& x = d.material[i];
+                material[i] = {x.id, {}};
+                if (now || (tail && i < width))
+                    material[i].position = x.position;
+                if (part == Part::Surviving && i >= width) {
+                    const auto& old = d.material[i - width];
+                    if (old.id.point != x.id.point || !x.id.epoch.value ||
+                        old.id.epoch.value != x.id.epoch.value - 1)
+                        throw Code::StaleGeneration;
+                    material[i].position = old.previous;
+                }
+            }
+            for (std::size_t i = 0; i < released.size(); ++i) {
+                work.charge();
+                const auto& b = d.released[i];
+                released[i] = {b.trailing, b.epoch, {}};
+                if (now || (tail && i < span))
+                    released[i].mu = b.mu;
+                if (part == Part::Surviving && i >= span) {
+                    const auto& old = d.released[i - span];
+                    if (old.trailing != b.trailing || !b.epoch.value ||
+                        old.epoch.value != b.epoch.value - 1)
+                        throw Code::StaleGeneration;
+                    released[i].mu = old.mu;
+                }
+            }
+            const flow::NormalDirection direction{bound, material, released, gamma, wing.stations};
+            auto result = checked(flow::normal_tangent(wake, wake->wind(), wing.value.stations,
+                                                       direction, e.flow, stop));
+            storage<Q>(work, gamma.size(), 1);
+            auto widths = checked(mapping::normal_radii(
+                m, parent, measured, direction,
+                {work.cap.rows, work.cap.integer_bits, work.cap.actions - work.actions}, stop));
+            work.charge(widths.actions);
+            if (widths.normal_speed.size() != result.rows.size())
+                throw Code::StaleGeneration;
+            return NormalContribution{std::move(result), std::move(widths.normal_speed)};
+        };
+        return HistoryNormals{evaluate(Part::Current), evaluate(Part::Surviving),
+                              evaluate(Part::Retired)};
+    });
+}
+numeric::Result<std::vector<ModalNormal>>
+combine_normals(const HistoryNormals& real, const HistoryNormals& imag, numeric::Multiplier z,
+                PgTraceLimits limits, const std::stop_token& stop) noexcept {
+    return attempt([&] {
+        Work work{limits, stop};
+        work.charge();
+        finite(z.real);
+        finite(z.imag);
+        const Q a = Q(z.real.hi) + Q(z.real.lo);
+        const Q b = Q(z.imag.hi) + Q(z.imag.lo);
+        work.check(a);
+        work.check(b);
+        const auto n = real.current.tangent.rows.size();
+        if ((a == 0 && b == 0) || !n)
+            throw Code::InvalidInput;
+        if (n > limits.rows)
+            throw Code::ResourceExceeded;
+        storage<ModalNormal>(work, n, 12);
+        std::vector<ModalNormal> out;
+        out.reserve(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            work.charge();
+            const auto face = real.current.tangent.rows[i].face;
+            auto read = [&](const NormalContribution& c) {
+                if (c.tangent.rows.size() != n || c.tangent.rows[i].face != face ||
+                    c.mapping.size() != n)
+                    throw Code::StaleGeneration;
+                const auto [value, local] = grid::read(c.tangent.rows[i].residual);
+                return NormalInterval{value, local, c.mapping[i]};
+            };
+            auto validate = [&](const NormalInterval& r) {
+                if (r.local < 0 || r.mapping < 0)
+                    throw Code::PrecisionUnresolved;
+                work.check(r.center);
+                work.check(r.local);
+                work.check(r.mapping);
+                work.check(abs(r.center) + r.local + r.mapping);
+            };
+            const auto u = read(real.surviving), v = read(imag.surviving);
+            validate(u);
+            validate(v);
+            auto previous = [&](const Q& x, const Q& y, NormalInterval tail) {
+                validate(tail);
+                tail.center += x * u.center + y * v.center;
+                tail.local += abs(x) * u.local + abs(y) * v.local;
+                tail.mapping += abs(x) * u.mapping + abs(y) * v.mapping;
+                validate(tail);
+                return tail;
+            };
+            auto r = read(real.current), s = read(imag.current);
+            validate(r);
+            validate(s);
+            out.push_back(
+                {face,
+                 {std::move(r), std::move(s)},
+                 {previous(a, -b, read(real.retired)), previous(b, a, read(imag.retired))}});
+        }
+        return out;
+    });
+}
 numeric::Result<HistoryProduct>
 apply_history_vector(const TransientModel& m, const TransientInput& x,
                      aero::detail::FixedAge window, std::span<const Word> values,
@@ -84,66 +315,11 @@ apply_history_vector(const TransientModel& m, const TransientInput& x,
             if (!valid)
                 throw valid.error();
         }
-        const auto& chart = m.plate.trial.chart;
-        const auto& columns = chart.data().free_columns;
-        const auto& w = *x.parent->wake();
-        const auto released =
-            w.bands().first(w.bands().size() - w.geometry()->topology().trailing().size());
         storage<Word>(work, values.size());
         storage<std::optional<double>>(work, values.size());
-        storage<aero::detail::PastMotion>(work, w.rows().size());
-        storage<aero::detail::BandVariation>(work, released.size());
-        storage<std::array<aero::detail::CirculationVariation, 2>>(work, w.circulation().size());
-        for (int i = 0; i < 2; ++i) {
-            storage<PgTriple>(work, columns.size(), 3);
-            storage<PgTriple>(work, chart.equations().data().columns, 3);
-        }
-        storage<PgTriple>(work, columns.size(), 3);
-        auto input = values;
-        auto read = [&] {
-            work.charge();
-            if (input.empty())
-                throw Code::InvalidInput;
-            const auto z = input.front();
-            input = input.subspan(1);
-            finite(z);
-            return z;
-        };
-        auto free_field = [&] {
-            PgValues field(columns.size());
-            for (auto& row : field)
-                for (auto& v : row) {
-                    const auto z = read();
-                    v = Q(z.hi) + Q(z.lo);
-                    work.check(v);
-                }
-            return field;
-        };
-        auto tangent = [&](const PgValues& v) {
-            return checked(chart.tangent({chart.data().id, v}, c.endpoint.plate.chart, stop));
-        };
-        auto history = [&](const shell::PlateHistory& state) {
-            return shell::PlateHistory{state.id, state.time, free_field(), tangent(free_field()),
-                                       state.origin};
-        };
-        StepVariation d{};
-        d.owner = x.parent;
-        d.current = history(x.parent->current());
-        d.earlier = history(x.parent->earlier());
-        d.circulation.reserve(w.circulation().size());
-        d.prior.reserve(w.prior_circulation().size());
-        d.material.reserve(w.rows().size());
-        d.released.reserve(released.size());
-        for (const auto& g : w.circulation())
-            d.circulation.push_back({g.face, read()});
-        for (const auto& g : w.prior_circulation())
-            d.prior.push_back({g.face, read()});
-        for (const auto& r : w.rows())
-            d.material.push_back({r.id, {read(), read(), read()}, {read(), read(), read()}});
-        for (const auto& b : released)
-            d.released.push_back({b.trailing, b.epoch, read()});
-        if (!input.empty())
-            throw Code::InvalidInput;
+        const auto& chart = m.plate.trial.chart;
+        const auto& columns = chart.data().free_columns;
+        auto d = decode(m, x.parent, values, c.endpoint, work, stop);
         auto step =
             checked(apply_fixed_age_linearization(m, x, d, window, c, stop, execution, reusable));
         std::optional<HistoryComparison::Bound> certified;
@@ -198,7 +374,8 @@ apply_history_vector(const TransientModel& m, const TransientInput& x,
             v.reserve(columns.size());
             for (const auto i : columns)
                 v.push_back(h->velocity.at(i));
-            if (tangent(v) != h->velocity)
+            if (checked(chart.tangent({chart.data().id, v}, c.endpoint.plate.chart, stop)) !=
+                h->velocity)
                 throw Failure(Code::PrecisionUnresolved, "j1.history.chart");
             pack(v, shift, true);
         }

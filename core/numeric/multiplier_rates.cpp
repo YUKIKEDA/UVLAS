@@ -113,6 +113,143 @@ Result<MultiplierRates> multiplier_rates(Multiplier z, const Q& step,
 } catch (...) {
     return std::unexpected(Failure(Code::PrecisionUnresolved, "j1.multiplier_rates"));
 }
+namespace {
+template <bool half>
+Result<RateInterval> growth_change(Multiplier coarse, Multiplier fine, const Q& step,
+                                   const std::stop_token& stop) noexcept try {
+    if (stop.stop_requested())
+        throw Code::Cancelled;
+    if (step <= 0)
+        throw Code::InvalidInput;
+    const Q a = exact(coarse.real), b = exact(coarse.imag);
+    const Q x = exact(fine.real), y = exact(fine.imag);
+    const Q c = a * a + b * b, f = x * x + y * y;
+    if (c == 0 || f == 0)
+        throw Code::EigenCoverageUnresolved;
+    // Take the ratio exactly before the logarithm. Individual logs may
+    // have overlapping enclosures even when the difference is nonzero.
+    const Q ratio = half ? Q(f * f / c) : Q(f / c);
+    return scale(half_log(ratio, stop), 1 / step);
+} catch (Code code) {
+    return std::unexpected(Failure(code, half ? "j1.half_step_growth" : "j1.same_step_growth"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(
+        Failure(Code::ResourceExceeded, half ? "j1.half_step_growth" : "j1.same_step_growth"));
+} catch (const std::length_error&) {
+    return std::unexpected(
+        Failure(Code::ResourceExceeded, half ? "j1.half_step_growth" : "j1.same_step_growth"));
+} catch (...) {
+    return std::unexpected(
+        Failure(Code::PrecisionUnresolved, half ? "j1.half_step_growth" : "j1.same_step_growth"));
+}
+template <bool half>
+Result<StepPhase> phase_change(Multiplier coarse, Multiplier fine, const Q& step,
+                               const std::stop_token& stop) noexcept try {
+    if (stop.stop_requested())
+        throw Code::Cancelled;
+    if (step <= 0)
+        throw Code::InvalidInput;
+    const Q a = exact(coarse.real), b = exact(coarse.imag);
+    const Q x = exact(fine.real), y = exact(fine.imag);
+    // Arg(fine^k * conj(coarse)), k=2 or 1, is the wrapped difference. Form the
+    // product exactly: subtracting rounded arguments can lose the sign
+    // across the cut, including when the low word alone breaks the tie.
+    const Q u = half ? Q(x * x - y * y) : x, v = half ? Q(2 * x * y) : y;
+    const Q real = u * a + v * b, imag = v * a - u * b;
+    if (imag == 0 && real <= 0)
+        throw Code::EigenCoverageUnresolved;
+    const I delta = argument(real, imag, stop);
+    const I c = argument(a, b, stop), f = scale(argument(x, y, stop), half ? 2 : 1);
+    const I winding = add(add(f, scale(c, -1)), scale(delta, -1));
+    const I pi = argument(-1, 0, stop);
+    // The winding is exactly one of -2pi, 0 and 2pi.
+    int turns = 0;
+    if (winding.lower > pi.upper)
+        turns = 1;
+    else if (winding.upper < -pi.upper)
+        turns = -1;
+    else if (winding.lower <= -pi.lower || winding.upper >= pi.lower)
+        throw Code::PrecisionUnresolved;
+    auto hz = [&](const I& angle) -> I {
+        const Q low = angle.lower > 0 ? angle.lower : angle.upper < 0 ? Q(-angle.upper) : Q(0);
+        const Q high = std::max(abs(angle.lower), abs(angle.upper));
+        return {low / (2 * pi.upper * step), high / (2 * pi.lower * step)};
+    };
+    return StepPhase{turns, scale(delta, 1 / step), hz(add(c, scale(pi, 2 * turns))), hz(f)};
+} catch (Code code) {
+    return std::unexpected(Failure(code, half ? "j1.half_step" : "j1.same_step"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, half ? "j1.half_step" : "j1.same_step"));
+} catch (const std::length_error&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, half ? "j1.half_step" : "j1.same_step"));
+} catch (...) {
+    return std::unexpected(
+        Failure(Code::PrecisionUnresolved, half ? "j1.half_step" : "j1.same_step"));
+}
+} // namespace
+Result<RateInterval> half_step_growth(Multiplier a, Multiplier b, const Q& h,
+                                      const std::stop_token& stop) noexcept {
+    return growth_change<true>(a, b, h, stop);
+}
+Result<StepPhase> compare_half_step(Multiplier a, Multiplier b, const Q& h,
+                                    const std::stop_token& stop) noexcept {
+    return phase_change<true>(a, b, h, stop);
+}
+Result<RateInterval> same_step_growth(Multiplier a, Multiplier b, const Q& h,
+                                      const std::stop_token& stop) noexcept {
+    return growth_change<false>(a, b, h, stop);
+}
+Result<StepPhase> compare_same_step(Multiplier a, Multiplier b, const Q& h,
+                                    const std::stop_token& stop) noexcept {
+    return phase_change<false>(a, b, h, stop);
+}
+static Result<PhaseLoop> phase_loop(StepMultipliers parent, StepMultipliers child, bool half,
+                                    const std::stop_token& stop) noexcept try {
+    if (stop.stop_requested())
+        throw Code::Cancelled;
+    struct Point {
+        Q x, y;
+    };
+    const auto read = [](Multiplier z) { return Point{exact(z.real), exact(z.imag)}; };
+    const auto a = read(parent.coarse), b = read(parent.fine);
+    const auto c = read(child.coarse), d = read(child.fine);
+    // Shift the second principal argument to be nearest to the first.
+    // Only a crossing of the negative real axis can require a turn.
+    const auto lift = [](const Point& from, const Point& to) {
+        const Q cross = from.x * to.y - from.y * to.x;
+        if (cross == 0 && from.x * to.x + from.y * to.y <= 0)
+            throw Code::EigenCoverageUnresolved;
+        if (from.y >= 0 && to.y < 0 && cross > 0)
+            return 1;
+        if (from.y < 0 && to.y >= 0 && cross < 0)
+            return -1;
+        return 0;
+    };
+    const auto refine = [&](const Point& coarse, const Point& fine) {
+        if (!half)
+            return lift(fine, coarse);
+        // Twice the fine angle lies in (-2pi,2pi]. At -pi the
+        // principal representative is +pi and must be shifted down.
+        const int turns = fine.y < 0 ? (fine.x <= 0 ? -1 : 0) : (fine.x < 0 ? 1 : 0);
+        return turns + lift({fine.x * fine.x - fine.y * fine.y, 2 * fine.x * fine.y}, coarse);
+    };
+    const int kc = lift(a, c), kf = lift(b, d), p = refine(a, b), q = refine(c, d);
+    return PhaseLoop{kc, kf, p, q, q - p + (half ? 2 : 1) * kf - kc};
+} catch (Code code) {
+    return std::unexpected(Failure(code, "j1.phase_loop"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "j1.phase_loop"));
+} catch (...) {
+    return std::unexpected(Failure(Code::PrecisionUnresolved, "j1.phase_loop"));
+}
+Result<PhaseLoop> compare_phase_loop(StepMultipliers a, StepMultipliers b,
+                                     const std::stop_token& stop) noexcept {
+    return phase_loop(a, b, true, stop);
+}
+Result<PhaseLoop> compare_duration_loop(StepMultipliers a, StepMultipliers b,
+                                        const std::stop_token& stop) noexcept {
+    return phase_loop(a, b, false, stop);
+}
 Result<CheckedRates> with_rates(Result<PairCheck>&& checked,
                                 const boost::multiprecision::cpp_rational& step,
                                 const std::stop_token& stop) noexcept {

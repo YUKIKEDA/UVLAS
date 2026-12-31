@@ -1,4 +1,5 @@
 #include "aero/scatter.hpp"
+#include "aero/scatter_replay.hpp"
 
 #include <boost/math/constants/constants.hpp>
 #include <boost/math/quadrature/gauss.hpp>
@@ -6,8 +7,10 @@
 #include <boost/multiprecision/cpp_dec_float.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <bit>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace {
 using namespace uvlas::aero;
@@ -37,7 +40,8 @@ struct Patch {
                                       Strength{{2}, z(-1, 2), z(.125, -.5)},
                                       Strength{{3}, z(2, -1), z(0, 1)}};
     Contact::Owner owner;
-    Patch() {
+    explicit Patch(double tip = 3) {
+        nodes[4] = xyz(tip, .5, .125);
         std::vector<Point> points;
         for (std::size_t i = 0; i < 5; ++i)
             points.push_back({{i}, {0}, 0, nodes[i], nodes[i]});
@@ -211,6 +215,162 @@ TEST_CASE("W-P1 shared induction agrees with an independently differentiated sur
             }
     }
 }
+TEST_CASE("Fixed vertex terms retain local P1 results and replay each new direction",
+          "[AE-03][UI-D04][UI-D05][J1-D05]") {
+    Patch patch;
+    auto input = patch.input();
+    input.source = SourceVertex{{2}};
+    const auto cost = plan_scatter_induction(input);
+    REQUIRE(cost);
+    const auto reserved = plan_p1(0, 3, 2);
+    REQUIRE(reserved);
+    FixedScatterTerms table;
+    table.prepare(*reserved, 3, 1);
+    auto record = [&] { return FixedScatterTerms::Cursor(table).scatter(input, accuracy, {}); };
+    auto replay = [&](ScatterAccuracy a = accuracy, std::stop_token stop = {}) {
+        return FixedScatterTerms::Cursor(std::as_const(table)).scatter(input, a, stop);
+    };
+    const auto first = record();
+    REQUIRE(first);
+    REQUIRE(first->usage.steps > 0);
+    patch.strengths[0].direction = z(2, -3);
+    patch.motions[4].direction = xyz(1, -1, .125);
+    auto same = [](const P1Enclosure& a, const P1Enclosure& b) {
+        auto bits = [](double x) { return std::bit_cast<std::uint64_t>(x); };
+        REQUIRE(bits(a.center.hi) == bits(b.center.hi));
+        REQUIRE(bits(a.center.lo) == bits(b.center.lo));
+        REQUIRE(bits(a.radius) == bits(b.radius));
+        REQUIRE(a.exponent == b.exponent);
+    };
+    auto compare = [&](ScatterAccuracy a) {
+        const auto fresh = scatter_p1(input, a);
+        REQUIRE(fresh);
+        const auto actual = replay(a);
+        REQUIRE(actual);
+        REQUIRE(actual->usage.reservation == fresh->usage.reservation);
+        for (std::size_t k = 0; k < 3; ++k) {
+            same(actual->velocity[k].real, fresh->velocity[k].real);
+            same(actual->velocity[k].imag, fresh->velocity[k].imag);
+            same(actual->jvp[k].real, fresh->jvp[k].real);
+            same(actual->jvp[k].imag, fresh->jvp[k].imag);
+        }
+        transpose(input, *actual);
+        return actual->usage.steps;
+    };
+    REQUIRE(compare(accuracy) == 0);
+    const auto reused = replay();
+    REQUIRE(reused);
+    REQUIRE(number(first->jvp[2]) != number(reused->jvp[2]));
+    auto limits = accuracy;
+    limits.local.budget = P1Limits{*cost, Admission::Estimate};
+    REQUIRE(compare(limits) == 0);
+    --limits.local.budget->capacity.result_bytes;
+    auto denied = replay(limits);
+    REQUIRE_FALSE(denied);
+    REQUIRE(denied.error().code == Code::ResourceExceeded);
+    std::stop_source stop;
+    stop.request_stop();
+    REQUIRE_FALSE(replay(accuracy, stop.get_token()));
+    auto changed = accuracy;
+    changed.local.basis_width *= 2;
+    REQUIRE(compare(changed) > 0);
+    input.radius.lo = 0x1p-64;
+    REQUIRE(compare(accuracy) > 0);
+    input.radius.lo = 0;
+    input.source = SourceVertex{{3}};
+    REQUIRE(compare(accuracy) > 0);
+    input.source = SourceVertex{{2}};
+    std::get<Triple>(patch.faces[1].columns)[0] = separate;
+    const auto partial = compare(accuracy);
+    REQUIRE(partial > 0);
+    const auto complete = scatter_p1(input, accuracy);
+    REQUIRE(complete);
+    REQUIRE(partial < complete->usage.steps);
+    // A separate owner may contain identical coordinates.
+    const Patch replacement;
+    input.snapshot = replacement.owner;
+    REQUIRE(compare(accuracy) == complete->usage.steps);
+    input.snapshot = patch.owner;
+    // The two owners may coexist and the current local result is live.
+    const auto grant = 3 * FixedScatterTerms::entry_bytes();
+    auto cap = *reserved;
+    cap.workspace_bytes = 1;
+    cap.result_bytes = 2 * grant + sizeof(P1Result);
+    auto replay_steps = [&](std::uint64_t bytes) {
+        table.prepare(cap, 3, 1, 0, 0, bytes);
+        REQUIRE(record());
+        const auto trial = replay();
+        REQUIRE(trial);
+        return trial->usage.steps;
+    };
+    REQUIRE(replay_steps(grant) == 0);
+    REQUIRE(replay_steps(grant - 1) > 0);
+    REQUIRE(replay_steps(0) == complete->usage.steps);
+    --cap.result_bytes;
+    REQUIRE(replay_steps(grant) > 0);
+    // An incomplete table must still charge any missing terms.
+    table.prepare(*cost, 3, 1);
+    REQUIRE(record());
+    REQUIRE(compare(accuracy) > 0);
+}
+
+TEST_CASE("A bounded replay table retains far pairs ahead of earlier near pairs",
+          "[AE-03][UI-D04][UI-D05][UI-D06][J1-D05]") {
+    Patch patch(9);
+    auto input = patch.input();
+    const auto allowance = plan_p1(0, 3, 2);
+    REQUIRE(allowance);
+    auto match = [](const P1Enclosure& a, const P1Enclosure& b) {
+        auto bits = [](double x) { return std::bit_cast<std::uint64_t>(x); };
+        REQUIRE(bits(a.center.hi) == bits(b.center.hi));
+        REQUIRE(bits(a.center.lo) == bits(b.center.lo));
+        REQUIRE(bits(a.radius) == bits(b.radius));
+        REQUIRE(a.exponent == b.exponent);
+    };
+    for (std::size_t slots : {0U, 1U, 2U, 4U}) {
+        CAPTURE(slots);
+        auto budget = *allowance;
+        // Leave one P1Result live. The space for one extra result covers
+        // all metadata but cannot hold another complete entry.
+        budget.result_bytes = (slots + 2) * sizeof(P1Result);
+        FixedScatterTerms table;
+        table.prepare(budget, 3, 2);
+        FixedScatterTerms::Cursor save(table);
+        input.source = SourceVertex{{2}};
+        const auto first = save.scatter(input, accuracy, {});
+        REQUIRE(first);
+        REQUIRE(first->usage.gauss_calls == 0);
+        input.source = SourceVertex{{4}};
+        const auto second = save.scatter(input, accuracy, {});
+        REQUIRE(second);
+        REQUIRE(second->usage.gauss_calls == 2);
+        patch.strengths[0].direction = z(-2, 3);
+        patch.motions[4].direction = xyz(.5, .125, -1);
+        FixedScatterTerms::Cursor read(std::as_const(table));
+        for (auto vertex : {2U, 4U}) {
+            input.source = SourceVertex{{vertex}};
+            const auto replay = read.scatter(input, accuracy, {});
+            const auto cold = scatter_p1(input, accuracy);
+            REQUIRE(replay);
+            REQUIRE(cold);
+            REQUIRE(replay->usage.reservation == cold->usage.reservation);
+            if (vertex == 2) {
+                REQUIRE(replay->usage.analytic_calls == (slots == 4 ? 1 : 3));
+            } else {
+                REQUIRE(replay->usage.gauss_calls == 2 - std::min<std::size_t>(slots, 2));
+                REQUIRE(replay->usage.analytic_calls == 1);
+            }
+            for (std::size_t j = 0; j < 3; ++j) {
+                match(replay->velocity[j].real, cold->velocity[j].real);
+                match(replay->velocity[j].imag, cold->velocity[j].imag);
+                match(replay->jvp[j].real, cold->jvp[j].real);
+                match(replay->jvp[j].imag, cold->jvp[j].imag);
+            }
+            transpose(input, *replay);
+        }
+    }
+}
+
 TEST_CASE("Mixed analytic and Gauss neighbors retain the explicit boundary line",
           "[AE-03][UI-D05][UI-D06]") {
     Patch patch;
@@ -239,6 +399,48 @@ TEST_CASE("Mixed analytic and Gauss neighbors retain the explicit boundary line"
     REQUIRE(result->facets[2].branch == P1Branch::Analytic);
     REQUIRE_FALSE(result->facets[2].cancelled[0]);
     transpose(input, *result);
+}
+TEST_CASE("Real forward scatter agrees bitwise with the complex adjoint path",
+          "[AE-03][UI-D04][UI-D05][J1-D05]") {
+    Patch patch(9);
+    auto input = patch.input();
+    for (auto& strength : patch.strengths) {
+        strength.value.imag = {};
+        strength.direction.imag = {};
+    }
+    auto same = [](const P1Enclosure& a, const P1Enclosure& b) {
+        auto bits = [](double x) { return std::bit_cast<std::uint64_t>(x); };
+        REQUIRE(bits(a.center.hi) == bits(b.center.hi));
+        REQUIRE(bits(a.center.lo) == bits(b.center.lo));
+        REQUIRE(bits(a.radius) == bits(b.radius));
+        REQUIRE(a.exponent == b.exponent);
+    };
+    for (auto vertex : {2U, 4U}) {
+        input.source = SourceVertex{{vertex}};
+        input.dual[0] = z(1., -1.);
+        const auto complex = scatter_p1(input, accuracy);
+        REQUIRE(complex);
+        input.dual = {};
+        const auto direct = scatter_p1(input, accuracy);
+        REQUIRE(direct);
+        REQUIRE(direct->usage.reservation == complex->usage.reservation);
+        REQUIRE(direct->usage.steps == complex->usage.steps);
+        for (std::size_t j = 0; j < 3; ++j) {
+            same(direct->velocity[j].real, complex->velocity[j].real);
+            same(direct->velocity[j].imag, complex->velocity[j].imag);
+            same(direct->jvp[j].real, complex->jvp[j].real);
+            same(direct->jvp[j].imag, complex->jvp[j].imag);
+        }
+        for (const auto& g : direct->points)
+            for (const auto& y : g.gradient)
+                same(y, {});
+        for (const auto& g : direct->strengths) {
+            same(g.gradient.real, {});
+            same(g.gradient.imag, {});
+        }
+        same(direct->radius_gradient, {});
+        transpose(input, *direct);
+    }
 }
 TEST_CASE("All material occurrences move together and the physical adjoint is real",
           "[AE-03][UI-D03][UI-D04]") {

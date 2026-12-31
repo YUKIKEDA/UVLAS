@@ -1,5 +1,6 @@
 #include "io/flutter_mode.hpp"
 
+#include "io/flutter_normal.hpp"
 #include "structure/pg_chart_detail.hpp"
 #include "structure/pg_dynamics.hpp"
 
@@ -31,6 +32,75 @@ numeric::Result<T> checked(F&& f) noexcept try {
     return std::unexpected(Failure(Code::PrecisionUnresolved, "flutter.mode"));
 }
 } // namespace
+numeric::Result<void> check_modal_normals(const StaticNumerics& policy, numeric::Multiplier z,
+                                          std::size_t faces,
+                                          std::span<const coupled::j1::ModalNormal> rows,
+                                          structure::PgTraceLimits cap,
+                                          const std::stop_token& stop) noexcept {
+    return checked<void>([&]() -> numeric::Result<void> {
+        structure::chart_detail::Work work{cap, stop};
+        work.charge();
+        if (!policy.scales.aero || policy.scales.aero->aero_residual <= 0 || !faces ||
+            rows.size() != faces)
+            throw Code::InvalidInput;
+        if (faces > cap.rows)
+            throw Code::ResourceExceeded;
+        auto square = [&](const Rational& value) -> Rational {
+            work.check(value);
+            Rational y = value * value;
+            work.check(y);
+            return y;
+        };
+        auto part = [&](numeric::WordPair value) {
+            if (!std::isfinite(value.hi) || !std::isfinite(value.lo))
+                throw Code::Nonfinite;
+            return square(Rational(value.hi) + Rational(value.lo));
+        };
+        const Rational norm2 = part(z.real) + part(z.imag);
+        work.check(norm2);
+        if (!norm2)
+            throw Code::InvalidInput;
+        const Rational bound = square(policy.scales.aero->aero_residual / 100000000000LL);
+        const Rational prior = norm2 * bound;
+        work.check(prior);
+        for (std::size_t i = 0; i < faces; ++i) {
+            work.charge();
+            const auto& row = rows[i];
+            if (row.face.value != i)
+                throw Code::StaleGeneration;
+            auto check = [&](const auto& frame, const Rational& limit, bool earlier) {
+                Rational lower{}, upper{};
+                for (const auto& x : frame) {
+                    if (x.local < 0 || x.mapping < 0)
+                        throw Code::InvalidInput;
+                    work.check(x.center);
+                    work.check(x.local);
+                    work.check(x.mapping);
+                    const Rational width = x.local + x.mapping;
+                    const Rational mag = abs(x.center);
+                    if (mag > width)
+                        lower += square(mag - width);
+                    upper += square(mag + width);
+                }
+                work.check(lower);
+                work.check(upper);
+                if (upper > limit) {
+                    const auto reason =
+                        lower > limit ? Code::EigenCoverageUnresolved : Code::PrecisionUnresolved;
+                    auto f = earlier ? Failure(reason, "flutter.normal.previous")
+                                     : Failure(reason, "flutter.normal.current");
+                    f.id = numeric::PhysicalId{row.face.value};
+                    throw f;
+                }
+            };
+            check(row.current, bound, false);
+            // A complex rotation preserves the norm. Avoid dividing a
+            // component enclosure by a nearly zero complex multiplier.
+            check(row.scaled_previous, prior, true);
+        }
+        return {};
+    });
+}
 FlutterMode::FlutterMode(const PlateFields& data, structure::PgTraceId id,
                          numeric::EigenStamp stamp)
     : source_(data.source.digest),
@@ -40,25 +110,71 @@ FlutterMode::FlutterMode(const PlateFields& data, structure::PgTraceId id,
       speed_(data.speed),
       step_(data.window->step),
       branch_(data.branch) {}
+numeric::Result<std::vector<coupled::j1::ModalNormal>>
+FlutterMode::normal_rows(const CaseHistory& point, const numeric::PairCheck& pair,
+                         numeric::EigenStamp expected, structure::PgTraceLimits cap,
+                         const std::stop_token& stop) noexcept {
+    return checked<std::vector<coupled::j1::ModalNormal>>([&] {
+        (void)take(point.execution_budget().inspect(stop));
+        const auto key = point.endpoint_key();
+        if (pair.stamp != expected || expected.model != key.model ||
+            expected.generation != key.generation || expected.trial != key.trial)
+            throw Code::StaleGeneration;
+        if (pair.side != numeric::PairSide::Right || pair.vector.size() != point.order())
+            throw Code::InvalidInput;
+        using namespace structure::chart_detail;
+        Work work{cap, stop};
+        storage<numeric::WordPair>(work, point.order());
+        const auto n = point.endpoint().parent->wake()->circulation().size();
+        for (int i = 0; i < 6; ++i) {
+            storage<aero::detail::WingRowVariation>(work, n);
+            storage<Rational>(work, n, 1);
+        }
+        std::vector<numeric::WordPair> input(point.order());
+        auto evaluate = [&](auto member) {
+            (void)take(point.execution_budget().inspect(stop));
+            for (std::size_t i = 0; i < input.size(); ++i) {
+                work.charge();
+                input[i] = pair.vector[i].*member;
+            }
+            return take(coupled::j1::history_normals(point.model(), point.endpoint().parent, input,
+                                                     point.limits(), stop));
+        };
+        const auto real = evaluate(&numeric::Multiplier::real);
+        const auto imaginary = evaluate(&numeric::Multiplier::imag);
+        auto rows = take(coupled::j1::combine_normals(real, imaginary, pair.eigenvalue, cap, stop));
+        (void)take(point.execution_budget().inspect(stop));
+        return rows;
+    });
+}
 numeric::Result<FlutterMode> FlutterMode::prepare(const CaseHistory& point,
                                                   const numeric::PairCheck& pair,
                                                   numeric::EigenStamp expected,
                                                   structure::PgTraceLimits cap,
                                                   const std::stop_token& stop) noexcept {
+    return prepare(
+        Frame{point.input(), point.execution_budget(), point.endpoint_key(), point.order()}, pair,
+        expected, cap, stop);
+}
+numeric::Result<FlutterMode> FlutterMode::prepare(const Frame& point,
+                                                  const numeric::PairCheck& pair,
+                                                  numeric::EigenStamp expected,
+                                                  structure::PgTraceLimits cap,
+                                                  const std::stop_token& stop) noexcept {
     return checked<FlutterMode>([&] {
-        (void)take(point.execution(stop));
-        const auto key = point.endpoint_key();
+        (void)take(point.budget.inspect(stop));
+        const auto key = point.key;
         if (pair.stamp != expected || expected.model != key.model ||
             expected.generation != key.generation || expected.trial != key.trial)
             throw Code::StaleGeneration;
-        const auto& plate = point.input().plate();
+        const auto& plate = point.input.plate();
         const auto& data = plate.input().data();
         const auto trial = plate.trial();
         const auto& chart = trial.chart;
         const auto& id = chart.data().id;
         const auto n = chart.data().free_columns.size();
         if (!data.window || pair.side != numeric::PairSide::Right ||
-            pair.vector.size() != point.order() || n > point.order() / 3)
+            pair.vector.size() != point.order || n > point.order / 12)
             throw Code::InvalidInput;
         using namespace structure::chart_detail;
         Work work{cap, stop};
@@ -69,8 +185,11 @@ numeric::Result<FlutterMode> FlutterMode::prepare(const CaseHistory& point,
         // The leading frame starts with current free positions, in SI.
         // The affine reference belongs to the equilibrium, not its variation.
         structure::PgValues free(n);
-        auto recover = [&](auto member, structure::PgValues& field, structure::PgValues& inertia) {
-            std::size_t index = 0;
+        // Position and velocity in both BDF frames use the same linear
+        // PG constraints. tangent() checks every original row, including
+        // dependent rows. Only the current displacement is retained.
+        auto lift = [&](auto member, std::size_t block) {
+            std::size_t index = block * 3 * n;
             for (auto& triple : free)
                 for (auto& x : triple) {
                     const auto word = pair.vector[index++].*member;
@@ -79,13 +198,20 @@ numeric::Result<FlutterMode> FlutterMode::prepare(const CaseHistory& point,
                     x = Rational(word.hi) + Rational(word.lo);
                     work.check(x);
                 }
-            field = take(chart.tangent({id, free}, cap, stop));
+            return take(chart.tangent({id, free}, cap, stop));
+        };
+        auto recover = [&](auto member, structure::PgValues& field, structure::PgValues& inertia) {
+            for (std::size_t block = 1; block < 4; ++block) {
+                (void)take(point.budget.inspect(stop));
+                (void)lift(member, block);
+            }
+            field = lift(member, 0);
             inertia =
                 take(structure::shell::plate_mass(trial, data.density, {id, field}, cap, stop));
         };
         recover(&numeric::Multiplier::real, result.real_, result.mass_real_);
         recover(&numeric::Multiplier::imag, result.imag_, result.mass_imag_);
-        (void)take(point.execution(stop));
+        (void)take(point.budget.inspect(stop));
         return result;
     });
 }

@@ -175,6 +175,21 @@ PYBIND11_MODULE(uvlas, m) {
         py::arg("path"), py::kw_only(), py::arg("si_requirements"));
     m.def(
         "resume",
+        [](py::handle checkpoint, py::handle path, py::handle si) {
+            return with_path(checkpoint, [&](const auto& selected) {
+                return with_path(path, [&](const auto& input) {
+                    return with_path(si, [&](const auto& requirements) {
+                        return invoke([&] {
+                            return app::run_static(input, requirements, std::nullopt, 1, {},
+                                                   &selected);
+                        });
+                    });
+                });
+            });
+        },
+        py::arg("checkpoint"), py::kw_only(), py::arg("case"), py::arg("si_requirements"));
+    m.def(
+        "resume",
         [](py::handle checkpoint, py::handle path, py::handle si, py::handle age,
            py::handle count) {
             return with_path(checkpoint, [&](const auto& selected) {

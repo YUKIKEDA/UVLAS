@@ -1,5 +1,6 @@
 #include "coupled/static_rank.hpp"
 
+#include "aero/scatter_replay.hpp"
 #include "coupled/measured_wing.hpp"
 #include "coupled/pg_grid.hpp"
 
@@ -39,7 +40,7 @@ struct Point {
     const MappingLimits map;
     const std::stop_token& stop;
     const PlateGrid plan;
-    const std::size_t p, v, m, n;
+    const std::size_t p, v, wake, m, n;
     const Q& speed;
     const Q& projection;
     const ComparisonLimits& cap;
@@ -80,7 +81,8 @@ struct Point {
         return result;
     }
     std::vector<ComparisonEntry> column(std::size_t j, const shell::PlateSystem& K,
-                                        const std::vector<Q>& T) const {
+                                        const std::vector<Q>& T, flow::StaticReplay terms,
+                                        flow::FixedScatterTerms& wing_table) const {
         poll();
         const auto& base = eq.branch.solution;
         const auto& wing = base.wing;
@@ -106,7 +108,7 @@ struct Point {
                     real(points[i].current) == measured.points[i].value);
             motion.push_back({b.point, b.location, {}});
         }
-        for (std::size_t i = 0; i < v; ++i) {
+        for (std::size_t i = 0; i < wake; ++i) {
             const auto& w = eq.wake[i];
             require(w.id.value == v + i && points[v + i].id == w.id &&
                     real(points[v + i].current) == real(w.current));
@@ -155,15 +157,22 @@ struct Point {
                                         {},
                                         {},
                                         std::span<const flow::CirculationVariation>(circulation)};
+        // Station terms arrive first, followed by load midpoints.
+        // Charge the actual payload before offering any space to the wake.
+        const flow::StaticReplay wing_replay{wing_table, terms.populate_bytes};
         const auto response = take(flow::linearize_wing(
             input, delta,
-            {limits.value.wing, limits.induction, limits.residual_scale, limits.output_width},
-            stop));
+            {limits.value.wing, limits.induction, limits.residual_scale, limits.output_width}, stop,
+            &wing_replay));
+        if (terms.populate_bytes) {
+            require(wing_table.bytes() <= *terms.populate_bytes, Code::ResourceExceeded);
+            *terms.populate_bytes -= wing_table.bytes();
+        }
         for (std::size_t i = 0; i < p; ++i)
             require(response.value.rows.at(i).circulation == wing.rows[i].circulation &&
                     exact(response.rows.at(i).circulation) == exact(circulation[i].delta));
-        const auto age =
-            take(detail::age_action(response.value, a, limits, motion, response.rows, stop, wind));
+        const auto age = take(detail::age_action(response.value, a, limits, motion, response.rows,
+                                                 stop, wind, terms));
         std::vector<mapping::Facet> facets;
         for (const auto& f : top.facets())
             facets.push_back({std::holds_alternative<aero::Bound>(f.role),
@@ -211,12 +220,14 @@ struct Point {
             const auto [y, r] = grid::read(response.rows[i].residual);
             rows[m + i] = {y, r + width.normal_speed.at(i)};
         }
-        for (std::size_t i = 0; i < v; ++i) {
+        for (std::size_t i = 0; i < wake; ++i) {
             Q gap = width.material_speed.at(i);
             if (i <= p)
                 gap = (gap + width.trailing_speed.at(i)) / 2 +
                       measured.points[p + 1 + i].direction_gap / a.step;
-            else
+            else if (i < v)
+                // Only age 2 still sees the trailing edge in its BDF2 stencil.
+                // All three positions from age 3 on are material coordinates.
                 gap += measured.points[i].direction_gap / (2 * a.step);
             for (unsigned k = 0; k < 3; ++k)
                 rows[m + p + 3 * i + k] = {age.residual.at(i)[k],
@@ -235,15 +246,12 @@ Result<StaticRank> static_rank(const shell::PlateTrial& trial, const FreeEquilib
     const auto& wing = b.solution.wing;
     const auto& limits = cfg.tangent.value;
     require(speed > 0 && a.step > 0, Code::InvalidInput);
-    require(a.chordwise == 1 && a.intervals == 2 && a.spanwise && a.spanwise <= 2,
-            Code::Unsupported);
-    const std::size_t p = a.spanwise, v = 2 * (p + 1);
-    require(b.free.size() <= cap.order / 3 &&
-                b.free.size() <= std::numeric_limits<std::size_t>::max() / 6,
+    require(supports_static_rank(a.chordwise, a.spanwise, a.intervals), Code::Unsupported);
+    const auto order = static_rank_order(b.free.size(), a.spanwise, a.intervals);
+    require(order && *order <= cap.order && *order <= limits.bytes / sizeof(ComparisonEntry),
             Code::ResourceExceeded);
-    const auto m = 3 * b.free.size(), n = m + p + 3 * v;
-    require(m > 0 && n <= cap.order && n <= limits.bytes / sizeof(ComparisonEntry),
-            Code::ResourceExceeded);
+    const std::size_t p = a.spanwise, v = 2 * (p + 1), wake = a.intervals * (p + 1);
+    const auto m = 3 * b.free.size(), n = *order;
     const Point x{
         trial,
         eq,
@@ -254,6 +262,7 @@ Result<StaticRank> static_rank(const shell::PlateTrial& trial, const FreeEquilib
         {a.key, 1, a.spanwise},
         p,
         v,
+        wake,
         m,
         n,
         speed,
@@ -264,8 +273,8 @@ Result<StaticRank> static_rank(const shell::PlateTrial& trial, const FreeEquilib
     require(b.chart == trial.chart.data().id && b.solution.key == a.key &&
             b.material.young == trial.material.young &&
             b.material.poisson == trial.material.poisson && wing.geometry && wing.mapping &&
-            wing.geometry->topology().input().points.size() == 2 * v && wing.rows.size() == p &&
-            eq.wake.size() == v && real(wing.wind) == real(a.wind) &&
+            wing.geometry->topology().input().points.size() == v + wake && wing.rows.size() == p &&
+            eq.wake.size() == wake && real(wing.wind) == real(a.wind) &&
             exact(wing.radius) == exact(a.core_radius) && wing.density == a.density);
     const auto check_bits = [&](const Q& y) {
         require(boost::multiprecision::msb(denominator(y)) < cap.input_bits &&
@@ -292,8 +301,23 @@ Result<StaticRank> static_rank(const shell::PlateTrial& trial, const FreeEquilib
     require(K.order == m);
     const auto T = x.transpose();
     StaticRank result{};
+    flow::FixedScatterTerms terms, wing_table;
+    // All columns use the same static geometry and age stencil. Keep
+    // only the spare payload after reserving the complete comparison.
+    const auto plan = take(comparison_plan(n));
+    require(cap.bytes >= plan.preparation_bytes, Code::ResourceExceeded);
+    auto available = cap.bytes - plan.preparation_bytes;
+    // Both tables can coexist. Respect any shared P1 result limit,
+    // leaving one local result live while evaluating either block.
+    if (const auto& limit = cfg.tangent.induction.local.budget) {
+        const auto bytes = limit->capacity.result_bytes;
+        available = std::min<std::uint64_t>(
+            available, bytes > sizeof(flow::P1Result) ? bytes - sizeof(flow::P1Result) : 0);
+    }
+    flow::StaticReplay replay{terms, available};
     for (std::size_t j = 0; j <= n; ++j) {
-        auto rows = x.column(j, K, T);
+        auto rows = x.column(j, K, T, replay, wing_table);
+        replay.populate_bytes.reset();
         for (std::size_t i = 0; i < n; ++i) {
             if (j == n) {
                 check_bits(rows[i].center);

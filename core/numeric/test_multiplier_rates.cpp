@@ -16,6 +16,31 @@ void encloses(const RateInterval& r, const Ref& value) {
     REQUIRE(Ref(r.upper) >= value);
     REQUIRE(Ref(r.upper - r.lower) <= ldexp(abs(value), -190));
 }
+TEST_CASE("Wake duration comparison preserves the common sample rate", "[J1-D07][N4-06]") {
+    const Multiplier one{{1, 0}, {}}, y{{}, {2, 0}}, opposite{{-1, 0}, {}};
+    const Q h(1, 4);
+    const auto g = same_step_growth(one, y, h);
+    REQUIRE(g);
+    encloses(*g, 4 * log(Ref(2)));
+    const auto phase = compare_same_step(one, y, h);
+    REQUIRE(phase);
+    encloses(phase->angular_difference, 2 * acos(Ref(-1)));
+    encloses(phase->fine_hz, 1);
+    REQUIRE(phase->coarse_turns == 0);
+    const auto ties = same_step_growth(one, opposite, h);
+    REQUIRE(ties);
+    REQUIRE(ties->lower == 0);
+    REQUIRE(ties->upper == 0);
+    REQUIRE_FALSE(compare_same_step(one, opposite, h));
+    REQUIRE_FALSE(same_step_growth(one, {}, h));
+    const auto small = same_step_growth(one, {{1, 0x1p-90}, {}}, h);
+    REQUIRE(small);
+    encloses(*small, 4 * log(Ref(1) + ldexp(Ref(1), -90)));
+    const auto cut = compare_same_step({{-1, 0}, {0x1p-80, 0}}, {{-1, 0}, {-0x1p-80, 0}}, h);
+    REQUIRE(cut);
+    REQUIRE(cut->coarse_turns == -1);
+    encloses(cut->angular_difference, 8 * atan(ldexp(Ref(1), -80)));
+}
 TEST_CASE("Physical multipliers retain both words across all quadrants", "[J1-D07][N4-06]") {
     const Q step(7, 23);
     const Ref inverse = Ref(23) / 7;
@@ -131,6 +156,195 @@ TEST_CASE("Rate conversion rejects invalid time and nonfinite words", "[J1-D07][
     std::stop_source source;
     source.request_stop();
     const auto cancelled = multiplier_rates({}, 1, source.get_token());
+    REQUIRE_FALSE(cancelled);
+    REQUIRE(cancelled.error().code == Code::Cancelled);
+}
+TEST_CASE("Half-step matching retains relative turns and cycles per second", "[J1-D07][N4-06]") {
+    const Ref pi = acos(Ref(-1));
+    const Q step(1, 4);
+    for (double sign : {-1., 1.}) {
+        // The fine phase is ±3pi/4, and the coarse principal phase has
+        // the opposite sign. Both represent three cycles per second.
+        const Multiplier coarse{{0, 0}, {-sign, 0}}, fine{{-1, 0}, {sign, 0}};
+        const auto match = compare_half_step(coarse, fine, step);
+        REQUIRE(match);
+        REQUIRE(match->coarse_turns == sign);
+        REQUIRE(match->angular_difference == RateInterval{});
+        encloses(match->coarse_hz, 3);
+        encloses(match->fine_hz, 3);
+        const auto cut = compare_half_step({{-1, 0}, {}}, {{}, {sign, 0}}, step);
+        REQUIRE(cut);
+        REQUIRE(cut->coarse_turns == (sign > 0 ? 0 : -1));
+        encloses(cut->coarse_hz, 2);
+        encloses(cut->fine_hz, 2);
+        REQUIRE(cut->angular_difference == RateInterval{});
+        const auto shifted = compare_half_step({{2, 0}, {sign, 0}}, {{1, 0}, {sign, 0}}, step);
+        REQUIRE(shifted);
+        REQUIRE(shifted->coarse_turns == 0);
+        encloses(shifted->coarse_hz, 2 * atan(Ref(1) / 2) / pi);
+        encloses(shifted->fine_hz, 1);
+        encloses(shifted->angular_difference, sign * 4 * atan(Ref(2)));
+        // Only the low word moves the fine phase from the exact tie.
+        const auto edge = compare_half_step({{1, 0}, {}}, {{0, sign * 0x1p-90}, {1, 0}}, step);
+        REQUIRE(edge);
+        REQUIRE(edge->coarse_turns == (sign > 0 ? 0 : 1));
+        encloses(edge->coarse_hz, sign > 0 ? 0 : 4);
+        encloses(edge->angular_difference, sign * 8 * atan(ldexp(Ref(1), 90)));
+    }
+}
+TEST_CASE("Half-step comparison rejects absent and equally close aliases", "[J1-D07][N4-08]") {
+    const Multiplier one{{1, 0}, {}}, axis{{}, {1, 0}};
+    for (const auto& r :
+         {compare_half_step({}, one, 1), compare_half_step(one, {}, 1),
+          compare_half_step(one, axis, 1), compare_half_step({{-1, 0}, {}}, one, 1)}) {
+        REQUIRE_FALSE(r);
+        REQUIRE(r.error().code == Code::EigenCoverageUnresolved);
+    }
+    const auto bad_step = compare_half_step(one, one, 0);
+    REQUIRE_FALSE(bad_step);
+    REQUIRE(bad_step.error().code == Code::InvalidInput);
+    const auto inf = std::numeric_limits<double>::infinity();
+    const auto nonfinite = compare_half_step(one, {{1, inf}, {}}, 1);
+    REQUIRE_FALSE(nonfinite);
+    REQUIRE(nonfinite.error().code == Code::Nonfinite);
+    std::stop_source source;
+    source.request_stop();
+    const auto cancelled = compare_half_step(one, one, 1, source.get_token());
+    REQUIRE_FALSE(cancelled);
+    REQUIRE(cancelled.error().code == Code::Cancelled);
+}
+TEST_CASE("Half-step growth is resolved independently of the phase cut", "[J1-D07][N4-06]") {
+    const Multiplier one{{1, 0}, {}}, axis{{}, {1, 0}}, two{{2, 0}, {}};
+    const Q step(1, 4);
+    const auto tie = half_step_growth(one, axis, step);
+    REQUIRE(tie);
+    REQUIRE(*tie == RateInterval{});
+    const auto z = half_step_growth({{3, 0}, {4, 0}}, {{1, 0}, {2, 0}}, step);
+    REQUIRE(z);
+    REQUIRE(*z == RateInterval{});
+    for (double sign : {-1., 1.}) {
+        const auto tiny = half_step_growth({{4, sign * 0x1p-260}, {}}, two, step);
+        REQUIRE(tiny);
+        encloses(*tiny, -4 * log1p(Ref(sign) * ldexp(Ref(1), -262)));
+    }
+    const auto mixed = half_step_growth({{1, 0}, {2, 0}}, {{1, 0}, {-3, 0}}, step);
+    REQUIRE(mixed);
+    encloses(*mixed, 2 * log(Ref(20)));
+    for (auto result : {half_step_growth({}, one, step), half_step_growth(one, {}, step)}) {
+        REQUIRE_FALSE(result);
+        REQUIRE(result.error().code == Code::EigenCoverageUnresolved);
+    }
+    const auto bad = half_step_growth(one, one, 0);
+    REQUIRE_FALSE(bad);
+    REQUIRE(bad.error().code == Code::InvalidInput);
+    const auto inf =
+        half_step_growth(one, {{}, {0, std::numeric_limits<double>::infinity()}}, step);
+    REQUIRE_FALSE(inf);
+    REQUIRE(inf.error().code == Code::Nonfinite);
+    std::stop_source cancel;
+    cancel.request_stop();
+    const auto stopped = half_step_growth(one, one, step, cancel.get_token());
+    REQUIRE_FALSE(stopped);
+    REQUIRE(stopped.error().code == Code::Cancelled);
+}
+TEST_CASE("Nearest phase lifts commute only for compatible speed and step choices",
+          "[J1-D07][N4-08]") {
+    // Eighth turns: exact integer angles independent of the Cartesian algorithm.
+    const std::array<Multiplier, 8> z{{{{-1, 0}, {-1, 0}},
+                                       {{}, {-1, 0}},
+                                       {{1, 0}, {-1, 0}},
+                                       {{1, 0}, {}},
+                                       {{1, 0}, {1, 0}},
+                                       {{}, {1, 0}},
+                                       {{-1, 0}, {1, 0}},
+                                       {{-1, 0}, {}}}};
+    const auto nearest = [](int delta) -> std::optional<int> {
+        for (int k = -1; k <= 1; ++k)
+            if (std::abs(delta - 8 * k) < 4)
+                return k;
+        return std::nullopt;
+    };
+    std::array<bool, 5> seen{};
+    for (int a = -3; a <= 4; ++a)
+        for (int b = -3; b <= 4; ++b)
+            for (int c = -3; c <= 4; ++c)
+                for (int d = -3; d <= 4; ++d) {
+                    CAPTURE(a, b, c, d);
+                    auto at = [&](int t) { return z.at(static_cast<std::size_t>(t + 3)); };
+                    const auto duration = compare_duration_loop({at(a), at(b)}, {at(c), at(d)});
+                    auto left = nearest(a - c), right = nearest(b - d), before = nearest(b - a),
+                         after = nearest(d - c);
+                    if (left && right && before && after) {
+                        REQUIRE(duration);
+                        REQUIRE(duration->coarse_speed == *left);
+                        REQUIRE(duration->fine_speed == *right);
+                        REQUIRE(duration->parent_refinement == *before);
+                        REQUIRE(duration->child_refinement == *after);
+                        REQUIRE(duration->mismatch == *after - *before + *right - *left);
+                    } else {
+                        REQUIRE_FALSE(duration);
+                        REQUIRE(duration.error().code == Code::EigenCoverageUnresolved);
+                    }
+                    const auto loop = compare_phase_loop({at(a), at(b)}, {at(c), at(d)});
+                    auto kc = nearest(a - c), kf = nearest(b - d), p = nearest(2 * b - a),
+                         q = nearest(2 * d - c);
+                    if (!kc || !kf || !p || !q) {
+                        REQUIRE_FALSE(loop);
+                        REQUIRE(loop.error().code == Code::EigenCoverageUnresolved);
+                        continue;
+                    }
+                    REQUIRE(loop);
+                    REQUIRE(loop->coarse_speed == *kc);
+                    REQUIRE(loop->fine_speed == *kf);
+                    REQUIRE(loop->parent_refinement == *p);
+                    REQUIRE(loop->child_refinement == *q);
+                    const int direct = c + 8 * (*p + *kc);
+                    const int refined = c + 8 * (*q + 2 * *kf);
+                    REQUIRE(8 * loop->mismatch == refined - direct);
+                    seen.at(static_cast<std::size_t>(loop->mismatch + 2)) = true;
+                }
+    // Eighth turns cannot reach either extreme without an antipodal tie.
+    // The angle of 1+2i lies strictly between pi/4 and pi/2.
+    for (int sign : {-1, 1}) {
+        const double t = sign;
+        const Multiplier a{{-1, 0}, {-t, 0}}, b{{1, 0}, {}}, c{{1, 0}, {2 * t, 0}},
+            d{{-1, 0}, {t, 0}};
+        const auto loop = compare_phase_loop({a, b}, {c, d});
+        REQUIRE(loop);
+        REQUIRE(loop->coarse_speed == -sign);
+        REQUIRE(loop->fine_speed == 0);
+        REQUIRE(loop->parent_refinement == 0);
+        REQUIRE(loop->child_refinement == sign);
+        REQUIRE(loop->mismatch == 2 * sign);
+        seen.at(static_cast<std::size_t>(loop->mismatch + 2)) = true;
+    }
+    for (bool hit : seen)
+        REQUIRE(hit);
+}
+TEST_CASE("Phase lift across speed retains the low word at an antipode", "[J1-D07][N4-08]") {
+    const Multiplier cut{{-1, 0}, {}}, up{{}, {1, 0}}, down{{}, {-1, 0}};
+    const StepMultipliers parent{cut, up};
+    for (double sign : {-1., 1.}) {
+        const Multiplier child{{0, sign * 0x1p-90}, {-1, 0}};
+        const auto loop = compare_phase_loop(parent, {cut, child});
+        REQUIRE(loop);
+        REQUIRE(loop->fine_speed == (sign > 0 ? 0 : 1));
+        REQUIRE(loop->mismatch == (sign > 0 ? -1 : 1));
+    }
+    for (auto point :
+         {StepMultipliers{cut, down}, StepMultipliers{{}, up}, StepMultipliers{cut, {}}}) {
+        const auto r = compare_phase_loop(parent, point);
+        REQUIRE_FALSE(r);
+        REQUIRE(r.error().code == Code::EigenCoverageUnresolved);
+    }
+    auto invalid = parent;
+    invalid.coarse.imag.lo = std::numeric_limits<double>::infinity();
+    const auto bad = compare_phase_loop(invalid, parent);
+    REQUIRE_FALSE(bad);
+    REQUIRE(bad.error().code == Code::Nonfinite);
+    std::stop_source stop;
+    stop.request_stop();
+    const auto cancelled = compare_phase_loop(parent, parent, stop.get_token());
     REQUIRE_FALSE(cancelled);
     REQUIRE(cancelled.error().code == Code::Cancelled);
 }

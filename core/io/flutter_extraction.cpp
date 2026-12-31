@@ -1,9 +1,14 @@
 #include "io/flutter_extraction.hpp"
 
+#include "aero/scatter_replay.hpp"
 #include "io/external_detail.hpp"
+#include "io/flutter_accuracy_detail.hpp"
+#include "io/flutter_mode_chunk.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
+#include <limits>
 #include <new>
 #include <utility>
 
@@ -24,7 +29,41 @@ struct Release {
         busy.clear();
     }
 };
+constexpr auto pair_stride = 2 * sizeof(numeric::Multiplier) + sizeof(double) +
+                             sizeof(numeric::WordPair) + 2 * sizeof(numeric::BoundedWord);
 } // namespace
+std::uint64_t flutter_detail::replay_allowance(std::size_t history, std::size_t order,
+                                               std::size_t p, std::size_t m, std::size_t faces,
+                                               const numeric::ArnoldiLimits& limits) noexcept {
+    // Do not crowd out a candidate, either matrix or its load columns.
+    // A candidate batch fits within the backend estimate: both count the
+    // same complex vectors, and n >= nev + 1 covers the remaining headers.
+    static_assert(sizeof(numeric::RitzCandidate) + sizeof(unsigned char) + sizeof(double) <=
+                  16 * sizeof(std::complex<double>));
+    const auto matrix = numeric::comparison_plan(order);
+    if (!matrix)
+        return 0;
+    auto spare = limits.bytes;
+    auto keep = [&](std::uint64_t n, std::uint64_t stride) {
+        if (n > spare / stride)
+            return false;
+        spare -= n * stride;
+        return true;
+    };
+    if (!keep(limits.backend_estimate_bytes, 2) || !keep(history, pair_stride) ||
+        !keep(order, sizeof(std::array<double, 6>)) ||
+        !keep(std::max(matrix->preparation_bytes, matrix->bound_bytes), 1))
+        return 0;
+    // One chordwise strip. Targets are all material vertices, the two
+    // trailing rows, 2p+1 physical edge midpoints and p stations.
+    constexpr auto entry = aero::detail::FixedScatterTerms::entry_bytes();
+    const auto slots = spare / 2 / entry;
+    if (!faces || p > (std::numeric_limits<std::size_t>::max() - 3) / 5 ||
+        m > std::numeric_limits<std::size_t>::max() - 5 * p - 3)
+        return 0;
+    const auto targets = m + 5 * p + 3;
+    return (targets > slots / faces ? slots : std::uint64_t(targets) * faces) * entry;
+}
 numeric::Result<FlutterExtraction::Owner>
 FlutterExtraction::prepare(CaseHistory::Owner point, FlutterAdmission admission,
                            const ExtractionWork& work, const std::stop_token& stop) noexcept try {
@@ -54,6 +93,18 @@ FlutterExtraction::prepare(CaseHistory::Owner point, FlutterAdmission admission,
     auto policy = read_flutter_arnoldi(point->input(), point->order(), admission, stop);
     if (!policy)
         return std::unexpected(policy.error());
+    const auto order = regular_spectrum_order(point->input());
+    const auto& wake = *point->endpoint().parent->wake();
+    const auto table =
+        order ? flutter_detail::replay_allowance(
+                    point->order(), *order, wake.circulation().size(), wake.rows().size(),
+                    wake.geometry()->topology().facets().size(), policy->limits)
+              : 0;
+    if (!point->workspace_.discard())
+        throw Code::InvalidInput;
+    point->controls_.endpoint.flow.fixed_replay_bytes = table;
+    // Implicit full-history and explicit comparison tables coexist.
+    policy->limits.bytes -= 2 * table;
     policy->limits.combined_bytes = policy->limits.bytes;
     if (policy->subspace)
         throw Code::Unsupported;
@@ -157,25 +208,11 @@ FlutterExtraction::check_right(const numeric::ArnoldiCandidates& batch, std::siz
     Release release{busy_};
     if (auto clock = point_->execution(stop); !clock)
         return std::unexpected(clock.error());
-    const auto convert = [scope](const FlutterTolerance& t) {
-        // Round towards zero so the binary budget never exceeds the exact Case budget.
-        auto b = t.budget.convert_to<double>();
-        if (!std::isfinite(b) || t.budget < 0)
-            throw Code::PrecisionUnresolved;
-        if (Rational(b) > t.budget)
-            b = std::nextafter(b, 0.);
-        return numeric::EigenTolerance{b, t.observation, scope};
-    };
-    const auto& req = policy_.checks;
-    numeric::PairAccuracy accuracy{convert(req.residual), convert(req.normalization), {}};
-    if (req.backward)
-        accuracy.backward = convert(*req.backward);
+    const auto accuracy = flutter_detail::accuracy_for(policy_.checks, scope);
     if (batch.diagnostics.bytes > policy_.limits.bytes)
         throw Code::ResourceExceeded;
     // Restore the Ritz vector, then keep the physical input and both
     // outputs live during the comparison. PG work has its own trace cap.
-    constexpr auto pair_stride = 2 * sizeof(numeric::Multiplier) + sizeof(double) +
-                                 sizeof(numeric::WordPair) + 2 * sizeof(numeric::BoundedWord);
     const auto remaining = policy_.limits.bytes - batch.diagnostics.bytes;
     if (diagonal_.size() > remaining / pair_stride)
         throw Code::ResourceExceeded;

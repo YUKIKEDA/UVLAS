@@ -72,6 +72,17 @@ struct Equilibrium;
 class FixedAgeWorkspace final {
     std::atomic_flag busy_{};
     std::shared_ptr<step_detail::Equilibrium> prepared_;
+
+public:
+    // Drop a previous owner's retained factor and replay table before
+    // admitting a new extraction on the same prepared history.
+    [[nodiscard]] bool discard() noexcept {
+        if (busy_.test_and_set())
+            return false;
+        prepared_.reset();
+        busy_.clear();
+        return true;
+    }
     friend numeric::Result<StepLinearization>
     apply_fixed_age_linearization(const TransientModel&, const TransientInput&,
                                   const StepVariation&, aero::detail::FixedAge,

@@ -2,6 +2,7 @@
 #include "aero/wing.hpp"
 
 namespace uvlas::aero::detail {
+struct StaticReplay;
 struct PointVariation {
     PointId point;
     Position location, velocity;
@@ -51,6 +52,6 @@ struct WingTangent {
 [[nodiscard]] numeric::Result<P1Cost> plan_wing_induction(const WingInput&,
                                                           const WingDirection&) noexcept;
 [[nodiscard]] numeric::Result<WingTangent> linearize_wing(const WingInput&, const WingDirection&,
-                                                          WingTangentLimits,
-                                                          std::stop_token = {}) noexcept;
+                                                          WingTangentLimits, std::stop_token = {},
+                                                          const StaticReplay* = nullptr) noexcept;
 } // namespace uvlas::aero::detail

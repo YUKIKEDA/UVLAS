@@ -1,5 +1,5 @@
 #pragma once
-#include "io/checkpoint_chunk.hpp"
+#include "io/checkpoint_manifest.hpp"
 #include "numeric/execution.hpp"
 
 #include <span>
@@ -17,4 +17,14 @@ execution_chunk(std::span<const unsigned char> endpoint, const numeric::Executio
     const CheckpointChunk&, const CheckpointChunk& binding, std::span<const unsigned char> endpoint,
     numeric::ExecutionBudget::Clock::time_point validated, numeric::ExecutionLimit current,
     std::optional<std::uint64_t> host_nanoseconds = {}, const std::stop_token& stop = {}) noexcept;
+// Bind cumulative execution to all non-budget chunks of this search,
+// including the queue. The caller supplies current, prepared fingerprints.
+// Semantic replay of each component is required before using the result.
+[[nodiscard]] numeric::Result<ExecutionChunks>
+flutter_execution_chunks(const Fingerprints&, std::span<const CheckpointChunk>, ManifestLimits,
+                         const numeric::ExecutionBudget&, const std::stop_token& = {}) noexcept;
+[[nodiscard]] numeric::Result<numeric::ExecutionBudget> resume_flutter_execution(
+    const Fingerprints&, std::span<const CheckpointChunk>, ManifestLimits, const ExecutionChunks&,
+    numeric::ExecutionBudget::Clock::time_point validated, numeric::ExecutionLimit current,
+    std::optional<std::uint64_t> host_nanoseconds = {}, const std::stop_token& = {}) noexcept;
 } // namespace uvlas::io

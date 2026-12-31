@@ -1,7 +1,10 @@
+#include "aero/scatter_replay.hpp"
 #include "aero/test_wing_support.hpp"
 #include "aero/wing_tangent.hpp"
 
 #include <boost/math/quadrature/gauss.hpp>
+
+#include <bit>
 
 namespace {
 using namespace uvlas::aero::wing_test;
@@ -213,6 +216,59 @@ TEST_CASE("Prescribed circulation directions expose every uncondensed two-wing i
     }
     for (Ord i = 0; i < 4; ++i)
         CHECK(std::abs(center(fixed.rows[i].residual) + correction[i]) < 1e-10);
+}
+TEST_CASE("Explicit wing columns charge station and load entries against the static allowance",
+          "[J1-D04][AE-03][UI-D04]") {
+    Experiment test;
+    const auto x = test.input();
+    auto d = test.direction();
+    std::vector<CirculationVariation> g;
+    for (const auto& s : x.stations)
+        g.push_back({s.face, {}});
+    d.circulation = std::span<const CirculationVariation>(g);
+    g.front().delta = {1., 0};
+    const auto reference = tangent(x, d);
+    auto cfg = tolerances;
+    const auto cost = reference.induction.reservation;
+    cfg.induction.local.budget = P1Limits{cost, Admission::Estimate};
+    const auto unit = FixedScatterTerms::entry_bytes();
+    const auto calls = reference.induction.contour_calls;
+    REQUIRE(calls == 224);
+    auto check = [](const P1Enclosure& a, const P1Enclosure& b) {
+        auto bits = [](double y) { return std::bit_cast<std::uint64_t>(y); };
+        REQUIRE(bits(a.center.hi) == bits(b.center.hi));
+        REQUIRE(bits(a.center.lo) == bits(b.center.lo));
+        REQUIRE(bits(a.radius) == bits(b.radius));
+        REQUIRE(a.exponent == b.exponent);
+    };
+    for (const auto bytes : {unit - 1, 64 * unit, 65 * unit - 1, cost.result_bytes}) {
+        CAPTURE(bytes);
+        FixedScatterTerms table;
+        const StaticReplay save{table, bytes}, read{table, {}};
+        g.front().delta = {};
+        const auto first = linearize_wing(x, d, cfg, {}, &save);
+        REQUIRE(first);
+        REQUIRE(first->induction.contour_calls == calls);
+        const auto kept = std::min<std::uint64_t>(calls, bytes / unit);
+        REQUIRE(table.bytes() == kept * unit);
+        g.front().delta = {1., 0};
+        const auto result = linearize_wing(x, d, cfg, {}, &read);
+        REQUIRE(result);
+        REQUIRE(result->induction.contour_calls == calls - kept);
+        REQUIRE(result->induction.reservation == cost);
+        REQUIRE(result->vertices.size() == reference.vertices.size());
+        REQUIRE(result->rows.size() == reference.rows.size());
+        for (Ord i = 0; i < reference.rows.size(); ++i)
+            check(result->rows[i].residual, reference.rows[i].residual);
+        for (Ord i = 0; i < reference.vertices.size(); ++i)
+            for (Ord k = 0; k < 3; ++k)
+                check(result->vertices[i].force[k], reference.vertices[i].force[k]);
+        auto small = cfg;
+        --small.induction.local.budget->capacity.result_bytes;
+        const auto denied = linearize_wing(x, d, small, {}, &read);
+        REQUIRE_FALSE(denied);
+        REQUIRE(denied.error().code == Code::ResourceExceeded);
+    }
 }
 TEST_CASE("Common translation preserves all steady outputs and a failed tangent can be retried",
           "[AE-03][UI-D05][UW-D06][J1-D04][N4-08]") {

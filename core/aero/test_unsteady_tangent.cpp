@@ -1,5 +1,9 @@
+#include "aero/scatter_replay.hpp"
 #include "aero/test_wake_support.hpp"
 #include "aero/unsteady_tangent.hpp"
+
+#include <bit>
+#include <utility>
 
 namespace {
 using namespace uvlas::aero::wake_test;
@@ -383,6 +387,153 @@ TEST_CASE("Independent circulation column and retry use the same endpoint",
     REQUIRE(Samples(*retry).data == Samples(*result).data);
     REQUIRE(p.parent->rows().empty());
 }
+TEST_CASE("Fixed load midpoints preserve exclusion and reject invalid edge queries on replay",
+          "[aero][UI-D04][UI-D05][UW-D08][J1-D05]") {
+    const Plate plate(flat());
+    const auto& shape = std::get<Quad>(plate.top->input().faces.front().shape);
+    const auto edge = shape.boundary[0].id;
+    const std::array traces{FaceTrace{face, BoundColumn{{{0}, 1}}}};
+    std::array strengths{Strength{{0}, {{1, 0}, {}}, {{.125, 0}, {}}}};
+    std::array<Motion, 4> motions{};
+    for (std::size_t i = 0; i < motions.size(); ++i)
+        motions[i].point = {i};
+    ScatterInput input{plate.bound, {1},    SourceEdge{edge, {.5, 0}},
+                       {.75, 0},    traces, strengths,
+                       motions,     {},     FixedRadius{},
+                       {},          edge};
+    const auto cost = plan_p1(2, 0, 3);
+    REQUIRE(cost);
+    FixedScatterTerms table;
+    table.prepare(*cost, 2, 0, 1);
+    const auto write = [&]() {
+        return FixedScatterTerms::Cursor(table).scatter(input, budget.scatter, {});
+    };
+    const auto read = [&]() {
+        return FixedScatterTerms::Cursor(std::as_const(table)).scatter(input, budget.scatter, {});
+    };
+    const auto initial = write();
+    REQUIRE(initial);
+    REQUIRE(initial->usage.steps > 0);
+    strengths[0].direction.real = {-.5, 0x1p-60};
+    motions[2].direction = xyz(0, .25, .5);
+    const auto replay = read();
+    const auto fresh = scatter_p1(input, budget.scatter);
+    REQUIRE(replay);
+    REQUIRE(fresh);
+    REQUIRE(replay->usage.steps == 0);
+    REQUIRE(replay->usage.reservation == fresh->usage.reservation);
+    REQUIRE(replay->facets.size() == 2);
+    for (std::size_t i = 0; i < 2; ++i)
+        REQUIRE(replay->facets[i].midpoint_excluded == fresh->facets[i].midpoint_excluded);
+    for (std::size_t k = 0; k < 3; ++k) {
+        auto a = replay->jvp[k].real, b = fresh->jvp[k].real;
+        REQUIRE(a.center.hi == b.center.hi);
+        REQUIRE(a.center.lo == b.center.lo);
+        REQUIRE(a.radius == b.radius);
+        REQUIRE(a.exponent == b.exponent);
+    }
+    input.source = SourceEdge{edge, {.5, 0x1p-60}};
+    REQUIRE_FALSE(read());
+    const auto change = [&](EdgeId id) {
+        input.source = SourceEdge{id, {.5, 0}};
+        input.load_midpoint = id;
+    };
+    change(plate.te);
+    REQUIRE_FALSE(read());
+    change(shape.diagonal.id);
+    REQUIRE_FALSE(read());
+    change(shape.boundary[1].id);
+    const auto moved = read();
+    REQUIRE(moved);
+    REQUIRE(moved->usage.steps > 0);
+    change(edge);
+    input.load_midpoint.reset();
+    const auto ordinary = read();
+    REQUIRE(ordinary);
+    REQUIRE(ordinary->usage.steps > 0);
+    // Exactly one query can be retained. The transport entry wins.
+    const auto tight = plan_p1(2, 0, 2);
+    REQUIRE(tight);
+    table.prepare(*tight, 2, 1, 1);
+    input.source = SourceVertex{{1}};
+    auto store = FixedScatterTerms::Cursor(table);
+    REQUIRE(store.scatter(input, budget.scatter, {}));
+    change(edge);
+    REQUIRE(store.scatter(input, budget.scatter, {}));
+    auto visit = FixedScatterTerms::Cursor(std::as_const(table));
+    input.source = SourceVertex{{1}};
+    input.load_midpoint.reset();
+    const auto vertex = visit.scatter(input, budget.scatter, {});
+    REQUIRE(vertex);
+    REQUIRE(vertex->usage.steps == 0);
+    change(edge);
+    const auto uncached = visit.scatter(input, budget.scatter, {});
+    REQUIRE(uncached);
+    REQUIRE(uncached->usage.steps > 0);
+}
+
+TEST_CASE("Fixed station terms recheck contact and both words of each coordinate",
+          "[aero][UI-D04][UI-D05][UW-D08][J1-D05]") {
+    const Plate plate(flat());
+    const std::array traces{FaceTrace{face, BoundColumn{{{0}, 1}}}};
+    std::array strengths{Strength{{0}, {{1, 0}, {}}, {{.125, 0}, {}}}};
+    std::array<Motion, 4> motions{};
+    for (std::size_t i = 0; i < motions.size(); ++i)
+        motions[i].point = {i};
+    const auto x = xyz(.625, .375, 0);
+    ScatterInput input{plate.bound,   {0},       FreePoint{x}, {.75, 0},
+                       traces,        strengths, motions,      xyz(.5, .125, .25),
+                       FixedRadius{}, {},        {},           MappedStation{face, 10000}};
+    const auto cost = plan_p1(2, 0, 2);
+    REQUIRE(cost);
+    FixedScatterTerms table;
+    table.prepare(*cost, 2, 0, 0, 1);
+    auto save = FixedScatterTerms::Cursor(table);
+    REQUIRE(save.read_only().scatter(input, budget.scatter, {}));
+    const auto initial = save.scatter(input, budget.scatter, {});
+    REQUIRE(initial);
+    const auto get = [&]() {
+        return FixedScatterTerms::Cursor(std::as_const(table)).scatter(input, budget.scatter, {});
+    };
+    strengths[0].direction.real = {-.5, 0x1p-62};
+    input.free_direction = xyz(-.125, .25, .5);
+    const auto cached = get();
+    REQUIRE(cached);
+    REQUIRE(cached->usage.steps == 0);
+    const auto exact = scatter_p1(input, budget.scatter);
+    REQUIRE(exact);
+    for (std::size_t k = 0; k < 3; ++k) {
+        auto a = cached->jvp[k].real, b = exact->jvp[k].real;
+        REQUIRE(a.center.hi == b.center.hi);
+        REQUIRE(a.center.lo == b.center.lo);
+        REQUIRE(a.radius == b.radius);
+        REQUIRE(a.exponent == b.exponent);
+    }
+    input.station->probe_steps = 0;
+    REQUIRE_FALSE(get());
+    input.station->probe_steps = 10000;
+    input.station->face = {99};
+    REQUIRE_FALSE(get());
+    input.station->face = face;
+    for (std::size_t k = 0; k < 2; ++k) {
+        auto moved = x;
+        moved[k].lo = 0x1p-62;
+        input.source = FreePoint{moved};
+        const auto different = get();
+        REQUIRE(different);
+        REQUIRE(different->usage.steps > 0);
+    }
+    input.source = FreePoint{xyz(.625, .375, .01)};
+    const auto detached = get();
+    REQUIRE(detached);
+    REQUIRE(detached->usage.steps > 0);
+    table.prepare(*cost, 2, 1, 0, 1);
+    input.source = FreePoint{x};
+    REQUIRE(FixedScatterTerms::Cursor(table).scatter(input, budget.scatter, {}));
+    const auto shortfall = get();
+    REQUIRE(shortfall);
+    REQUIRE(shortfall->usage.steps > 0);
+}
 TEST_CASE("An implicit fixed window reuses only its own checked circulation factor",
           "[aero][UW-D08][J1-D04][J1-D05]") {
     Problem p(0., 2, Transport::Free, true);
@@ -412,11 +563,42 @@ TEST_CASE("An implicit fixed window reuses only its own checked circulation fact
     REQUIRE(next->value.candidate == value.candidate);
     REQUIRE(next->value.mapping == x.mapping);
     REQUIRE(next->value.usage.reservation == fresh->value.usage.reservation);
-    REQUIRE(next->value.usage.steps > 0);
+    const auto& used = next->value.usage;
+    REQUIRE(used.steps == 0);
+    REQUIRE(used.contour_calls + used.analytic_calls + used.gauss_calls == 0);
     REQUIRE(next->value.usage.steps < fresh->value.usage.steps);
     REQUIRE(Samples(*next).data == Samples(*fresh).data);
     REQUIRE(Samples(next->value, 0).data == Samples(fresh->value, 0).data);
     REQUIRE(Samples(*next).data != Samples(*first).data);
+    // A changed grant invalidates the previous operator. A replacement
+    // cannot overlap the old table under one owner reservation.
+    {
+        FixedTangentPoint limited = point;
+        auto granted = [&](UnsteadyLimits grant) {
+            return linearize_unsteady(x, d, grant, 10., {}, &limited);
+        };
+        auto limits = cap;
+        limits.fixed_replay_bytes = 0;
+        const auto reset = granted(limits);
+        REQUIRE(reset);
+        REQUIRE(reset->value.candidate != value.candidate);
+        const auto disabled = granted(limits);
+        REQUIRE(disabled);
+        REQUIRE(disabled->value.usage.steps > 0);
+        REQUIRE(Samples(*disabled).data == Samples(*fresh).data);
+        limits.fixed_replay_bytes = value.usage.reservation.result_bytes;
+        REQUIRE(granted(limits));
+        const auto changed_owner = granted(limits);
+        REQUIRE(changed_owner);
+        REQUIRE(changed_owner->value.usage.steps > 0);
+        REQUIRE(Samples(*changed_owner).data == Samples(*fresh).data);
+        FixedTangentPoint clean;
+        REQUIRE(linearize_unsteady(x, d, limits, 10., {}, &clean));
+        const auto replay = linearize_unsteady(x, d, limits, 10., {}, &clean);
+        REQUIRE(replay);
+        REQUIRE(replay->value.usage.steps == 0);
+        REQUIRE(Samples(*replay).data == Samples(*fresh).data);
+    }
     auto low = cap;
     low.growth.scatter.local.budget = P1Limits{value.usage.reservation, Admission::Estimate};
     --low.growth.scatter.local.budget->capacity.steps;
@@ -469,6 +651,173 @@ TEST_CASE("An implicit fixed window reuses only its own checked circulation fact
     const auto retry = apply();
     REQUIRE(retry);
     REQUIRE(retry->value.candidate == remapped->value.candidate);
+}
+
+TEST_CASE("Explicit fixed-window columns share only a matching primal reservation",
+          "[aero][UW-D08][J1-D04][J1-D05]") {
+    Problem p(0., 2, Transport::Free, true);
+    p.positions.erase(p.positions.begin(), p.positions.begin() + 2);
+    p.dp.erase(p.dp.begin(), p.dp.begin() + 2);
+    auto x = p.input();
+    x.window = FixedAge{1};
+    auto d = p.direction();
+    FixedTangentPoint point;
+    const auto apply = [&]() { return linearize_unsteady(x, d, cap, 10., {}, &point); };
+    auto implicit = apply();
+    REQUIRE(implicit);
+    std::array<CirculationVariation, 1> dg{{{face, {0., 0.}}}};
+    d.circulation = std::span<const CirculationVariation>(dg);
+    const auto first = apply();
+    REQUIRE(first);
+    REQUIRE(first->value.candidate != implicit->value.candidate);
+    REQUIRE_FALSE(first->value.usage.reservation == implicit->value.usage.reservation);
+    dg[0].delta = {1., 0x1p-60};
+    const auto fresh = linearize_unsteady(x, d, cap, 10.);
+    REQUIRE(fresh);
+    const auto next = apply();
+    REQUIRE(next);
+    REQUIRE(next->value.candidate == first->value.candidate);
+    REQUIRE(next->value.usage.reservation == fresh->value.usage.reservation);
+    REQUIRE(next->value.usage.steps < fresh->value.usage.steps);
+    const auto& used = next->value.usage;
+    REQUIRE(used.steps == 0);
+    REQUIRE(used.contour_calls + used.analytic_calls + used.gauss_calls == 0);
+    REQUIRE(Samples(*next).data != Samples(*first).data);
+    REQUIRE(Samples(*next).data == Samples(*fresh).data);
+    REQUIRE(Samples(next->value, 0).data == Samples(fresh->value, 0).data);
+    auto equal = [](const P1Enclosure& a, const P1Enclosure& b) {
+        auto bits = [](double y) { return std::bit_cast<std::uint64_t>(y); };
+        REQUIRE(bits(a.center.hi) == bits(b.center.hi));
+        REQUIRE(bits(a.center.lo) == bits(b.center.lo));
+        REQUIRE(bits(a.radius) == bits(b.radius));
+        REQUIRE(a.exponent == b.exponent);
+    };
+    equal(next->rows.at(0).equation.residual, fresh->rows.at(0).equation.residual);
+    equal(next->rows.at(0).rate, fresh->rows.at(0).rate);
+    REQUIRE(next->transport.size() == fresh->transport.size());
+    REQUIRE_FALSE(next->transport.empty());
+    for (std::size_t i = 0; i < next->transport.size(); ++i)
+        for (unsigned k = 0; k < 3; ++k)
+            equal(next->transport[i].residual[k], fresh->transport[i].residual[k]);
+    REQUIRE(next->generalized.size() == fresh->generalized.size());
+    for (std::size_t i = 0; i < next->generalized.size(); ++i)
+        equal(next->generalized[i].force, fresh->generalized[i].force);
+    auto low = cap;
+    low.growth.scatter.local.budget = P1Limits{first->value.usage.reservation, Admission::Estimate};
+    --low.growth.scatter.local.budget->capacity.steps;
+    const auto denied = linearize_unsteady(x, d, low, 10., {}, &point);
+    REQUIRE_FALSE(denied);
+    REQUIRE(denied.error().code == Code::ResourceExceeded);
+    const auto retry = apply();
+    REQUIRE(retry);
+    REQUIRE(retry->value.candidate == first->value.candidate);
+    d.circulation = EliminateCirculation{};
+    const auto resumed = apply();
+    REQUIRE(resumed);
+    REQUIRE(resumed->value.candidate != first->value.candidate);
+    REQUIRE(resumed->value.usage.steps == implicit->value.usage.steps);
+    REQUIRE(Samples(*resumed).data == Samples(*implicit).data);
+}
+// Independently integrate the doublet density in a frame rotated by t
+// about -y. The normal component of its field is invariant under rotation.
+// The free-stream term contributes -(2-.5) and the station rate contributes
+// -.25 to the derivative. Only the field needs numerical differentiation.
+template <unsigned N>
+double normal_reference(double h) {
+    const auto field = [](double t) {
+        const auto chord = 1 + .5 * t, tail = 2 - .25 * t;
+        const Vec p(.625 * chord, .375, 0);
+        auto strip = [&](double x, double y, double front, double rear) {
+            const Vec a(x, 0, 0), b(x, 1, 0), c(y, 1, 0), d(y, 0, 0);
+            return (integral<N>(p, a, c, b, front, rear, front) +
+                    integral<N>(p, a, d, c, front, rear, rear))
+                .z();
+        };
+        const auto g = .5 - .125 * t;
+        return strip(0, chord, g, g) + strip(chord, tail, g, .25 + .375 * t);
+    };
+    return -1.75 + (8 * (field(h) - field(-h)) - (field(2 * h) - field(-2 * h))) / (12 * h);
+}
+TEST_CASE("Stored normal rows keep bound and released strengths without another solve",
+          "[aero][UW-D03][UW-D06][J1-D05]") {
+    const Problem p(0., 2, Transport::Free, true);
+    const auto& w = p.parent;
+    const Station s{face, xyz(.625, .375, 0), xyz(1, 0, 0), xyz(0, 1, 0), xyz(.5, 0, 0)};
+    Station ds{face, xyz(.3125, 0, .625), xyz(.5, 0, 1), {}, xyz(0, 0, .25)};
+    auto bound = p.old_points;
+    for (auto& x : bound)
+        x.direction = x.point.value < 2 ? Position{} : xyz(.5, 0, 1);
+    std::vector<MaterialPosition> material;
+    for (const auto& r : w->rows())
+        material.push_back({r.id, xyz(-.25, 0, 2)});
+    std::ranges::reverse(material);
+    auto released = p.old_bands;
+    released.at(0).mu = {.375, 0};
+    auto gamma = p.gamma;
+    const NormalDirection d{bound, material, released, gamma, {&ds, 1}};
+    const auto run = [&](UnsteadyLimits l = cap, std::stop_token token = {}) {
+        return normal_tangent(w, w->wind(), {&s, 1}, d, l, token);
+    };
+    const auto check = run();
+    if (!check)
+        FAIL(check.error().operation.data() << " " << static_cast<int>(check.error().code));
+    REQUIRE(check->rows.size() == 1);
+    const auto& row = check->rows[0];
+    REQUIRE(row.face == face);
+    REQUIRE(row.circulation.hi == -.125);
+    REQUIRE(center(row.normal[0]) == -1);
+    const auto reference = normal_reference<48>(0x1p-11);
+    REQUIRE(std::abs(reference - normal_reference<32>(0x1p-10)) < 1e-11);
+    REQUIRE(std::abs(reference) > 1.);
+    REQUIRE(std::abs(center(row.residual) - reference) < 1e-10);
+    REQUIRE(row.residual.radius > 0);
+    REQUIRE(check->usage.steps > 0);
+    REQUIRE(check->usage.steps <= check->usage.reservation.steps);
+    const auto expected = plan_p1(2, 2, 1);
+    REQUIRE(expected);
+    REQUIRE(check->usage.reservation == *expected);
+    auto reject = [](const auto& r, Code c) {
+        REQUIRE_FALSE(r);
+        REQUIRE(r.error().code == c);
+    };
+    auto limited = cap;
+    limited.growth.scatter.local.budget = P1Limits{*expected, Admission::Estimate};
+    --limited.growth.scatter.local.budget->capacity.steps;
+    reject(run(limited), Code::ResourceExceeded);
+    limited = cap;
+    limited.output_width = 0;
+    reject(run(limited), Code::PrecisionUnresolved);
+    limited = cap;
+    limited.growth.material_points = 1;
+    reject(run(limited), Code::ResourceExceeded);
+    std::stop_source stop;
+    stop.request_stop();
+    reject(run(cap, stop.get_token()), Code::Cancelled);
+    reject(normal_tangent(w, {}, {&s, 1}, d, cap), Code::StaleGeneration);
+    ++material.front().id.epoch.value;
+    reject(run(), Code::InvalidInput);
+    --material.front().id.epoch.value;
+    ++released.front().epoch.value;
+    reject(run(), Code::InvalidInput);
+    --released.front().epoch.value;
+    ds.face = {7};
+    reject(run(), Code::InvalidInput);
+    ds.face = face;
+    // With zero geometry motion isolate a low-word dGamma: its influence
+    // includes the attached trace but no released strength.
+    for (auto& x : bound)
+        x.direction = {};
+    for (auto& x : material)
+        x.position = {};
+    released.front().mu = {};
+    ds = {face, {}, {}, {}, {}};
+    gamma.front().delta = {0, 0x1p-65};
+    const auto small = run();
+    REQUIRE(small);
+    const auto loc = to_vec(s.location);
+    const auto unit = (panel<48>(loc, 0, 1, 1) + panel<48>(loc, 1, 1, 0)).z();
+    REQUIRE(std::abs(unit) > 1e-4);
+    REQUIRE(std::abs(center(small->rows[0].residual) * 0x1p65 - unit) < 1e-10);
 }
 TEST_CASE("A reversed trailing column induces the other wing through the same P1 trace",
           "[aero][UW-D03][UW-D06][J1-D04]") {
@@ -532,6 +881,19 @@ TEST_CASE("A reversed trailing column induces the other wing through the same P1
     const auto result = linearize_unsteady(input, d, settings, 10.);
     REQUIRE(result);
     REQUIRE(result->bands.size() == 4);
+    std::vector<Motion> motion;
+    for (const auto& node : dx)
+        motion.push_back({node.point, {}});
+    std::vector<BandVariation> released;
+    for (const auto& band : result->value.candidate->bands())
+        if (band.epoch != result->value.candidate->material_epoch())
+            released.push_back({band.trailing, band.epoch, {}});
+    std::ranges::reverse(stations);
+    const auto stored = normal_tangent(result->value.candidate, u, stations,
+                                       {motion, dp, released, dg, ds}, settings);
+    REQUIRE(stored);
+    REQUIRE(stored->rows.size() == 2);
+    std::ranges::reverse(stations);
     REQUIRE(result->bands.at(2).mu.hi == -1.);
     REQUIRE(result->rows.size() == 2);
     for (Ord i : {0u, 1u}) {
@@ -540,6 +902,8 @@ TEST_CASE("A reversed trailing column induces the other wing through the same P1
         const Vec refined = panel<48>(p, 0, 1, 1) + panel<48>(p, 1, 1, 0);
         REQUIRE((refined - influence).norm() < 1e-12);
         REQUIRE(std::abs(influence.z()) > 1e-4);
+        REQUIRE(stored->rows[1 - i].face == stations[i].face);
+        REQUIRE(std::abs(center(stored->rows[1 - i].residual) - influence.z()) < 1e-10);
         REQUIRE(std::abs(center(result->rows[i].equation.residual) - influence.z()) < 1e-10);
     }
 }

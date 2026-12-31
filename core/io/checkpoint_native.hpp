@@ -2,6 +2,7 @@
 #include "io/reference_native.hpp"
 
 #include <functional>
+#include <iosfwd>
 namespace uvlas::io::checkpoint_native {
 using reference_detail::Handle;
 using U = std::uint64_t;
@@ -10,6 +11,10 @@ using Text = std::string_view;
 Handle directory(const Handle&, const std::string&, bool create);
 void write_file(const Handle&, const std::string&, std::span<const std::byte>,
                 const std::stop_token&);
+// Stream a generated text file into the same private staging directory.
+// The caller discards the stage on any failure, including formatter errors.
+void write_text(const Handle&, const std::string&, const std::stop_token&,
+                const std::function<void(std::ostream&)>&);
 void publish(const Handle& parent, const Handle& stage, const std::string& temporary,
              const std::string& destination);
 void discard(const Handle& parent, const Handle& stage, const std::string& temporary,

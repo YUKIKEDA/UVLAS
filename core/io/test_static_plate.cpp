@@ -1,15 +1,28 @@
+#include "aero/scatter_replay.hpp"
 #include "app/catalog.hpp"
 #include "app/flutter.hpp"
+#include "app/flutter_archive.hpp"
 #include "app/static_output.hpp"
 #include "coupled/advance_j1.hpp"
 #include "coupled/history_comparison.hpp"
+#include "coupled/static_rank.hpp"
 #include "coupled/test_original_columns.hpp"
 #include "io/branch_corrector.hpp"
 #include "io/branch_plane.hpp"
 #include "io/case_history.hpp"
+#include "io/checkpoint_directory.hpp"
+#include "io/critical_chunk.hpp"
+#include "io/flutter_accuracy_detail.hpp"
 #include "io/flutter_arnoldi.hpp"
+#include "io/flutter_directory.hpp"
 #include "io/flutter_extraction.hpp"
+#include "io/flutter_loads.hpp"
 #include "io/flutter_mode.hpp"
+#include "io/flutter_mode_chunk.hpp"
+#include "io/flutter_normal.hpp"
+#include "io/flutter_queue_chunk.hpp"
+#include "io/flutter_refinement.hpp"
+#include "io/flutter_scan_chunk.hpp"
 #include "io/flutter_search.hpp"
 #include "io/flutter_track.hpp"
 #include "io/prepare_static_plate.hpp"
@@ -17,8 +30,12 @@
 #include "io/static_execution.hpp"
 #include "io/static_numerics.hpp"
 #include "io/static_observations.hpp"
+#include "io/test_anchor_process.hpp"
 #include "io/test_case_speeds.hpp"
+#include "io/transport_policy.hpp"
+#include "structure/pg_history_detail.hpp"
 
+#include <boost/hash2/sha2.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
@@ -723,6 +740,43 @@ auto flutter_point(const std::string& label, std::uint64_t branch = 1, const Rat
     return prepare_flutter_point(*checked, directory / (label + ".si"), policy, branch, speed, {},
                                  progress);
 }
+TEST_CASE("Flutter points share the restored deadline and cumulative iterations",
+          "[IO4-06][J1-D08]") {
+    namespace num = uvlas::numeric;
+    using Budget = num::ExecutionBudget;
+    constexpr std::uint64_t second = 1000000000;
+    const auto origin = Budget::Clock::now() - std::chrono::seconds(1);
+    const num::ExecutionRecord prior{{600 * second, 100}, {200 * second, 13}};
+    for (const auto host : {300 * second, 500 * second}) {
+        const auto resumed = Budget::start(origin, {700 * second, 90}, prior, host);
+        REQUIRE(resumed);
+        FlutterProgress progress(*resumed);
+        const auto deadline = std::min(host, 400 * second);
+        for (unsigned speed : {6U, 7U, 8U}) {
+            auto input = flutter_point("solve-flutter-extract", 1, speed, progress);
+            REQUIRE(input);
+            REQUIRE(input->validated_at() == origin);
+            REQUIRE(input->numerics().execution.nanoseconds == deadline);
+            REQUIRE(input->numerics().execution.iterations == 77 - 5 * (speed - 6));
+            progress.iterations += 5;
+        }
+        auto budget = progress.checkpoint_budget();
+        REQUIRE(budget);
+        const auto end = origin + std::chrono::nanoseconds(deadline);
+        auto last = budget->inspect({}, end - std::chrono::nanoseconds(1));
+        REQUIRE(last);
+        REQUIRE(last->limit.nanoseconds == 600 * second);
+        REQUIRE(last->limit.iterations == 90);
+        REQUIRE(last->spent.iterations == 28);
+        REQUIRE(last->spent.nanoseconds == 200 * second + deadline - 1);
+        REQUIRE_FALSE(budget->inspect({}, end));
+        progress.iterations = 91;
+        REQUIRE_FALSE(flutter_point("solve-flutter-extract", 1, 8, progress));
+        REQUIRE_FALSE(progress.checkpoint_budget());
+        progress.iterations = 0;
+        REQUIRE_FALSE(progress.checkpoint_budget());
+    }
+}
 TEST_CASE("Flutter failure publishes exact trial speeds and the limiting residual",
           "[CS-02][IO4-01][J1-D08][N4-08]") {
     namespace fs = std::filesystem;
@@ -747,6 +801,16 @@ TEST_CASE("Flutter failure publishes exact trial speeds and the limiting residua
     state.requirements = SourceDigest{};
     state.accepted = FlutterTrial{{}, {}, Rational(1, 4), 1, 3, 0, {}, 6};
     state.pending = FlutterTrial{{}, {}, Rational(1, 4), 1, 5, 3, 6, Rational(19, 3)};
+    const std::array states{
+        FlutterState::Pending,    FlutterState::ReachedUpper,    FlutterState::NoIncrement,
+        FlutterState::PointLimit, FlutterState::RetryLimit,      FlutterState::NeedsArclength,
+        FlutterState::LimitPoint, FlutterState::AmbiguousBranch, FlutterState::Rejected};
+    for (const auto value : states)
+        state.unresolved.push_back({state.unresolved.size() + 1,
+                                    {6, 8},
+                                    3,
+                                    value == FlutterState::ReachedUpper ? 8 : 6,
+                                    value});
     state.residual = app::FlutterStatus::Rejection{2, {902, 0.25, 0.125, 0.375, 0.0625}};
     auto publish = [&]() {
         return app::publish_static(
@@ -764,6 +828,14 @@ TEST_CASE("Flutter failure publishes exact trial speeds and the limiting residua
     };
     const auto raw = read();
     REQUIRE(raw.contains("\"last_accepted\":3,"));
+    std::size_t pos = 0;
+    for (const auto name :
+         {"pending", "reached_upper", "no_increment", "point_limit", "retry_limit",
+          "needs_arclength", "limit_point", "ambiguous_branch", "rejected"}) {
+        pos = raw.find(std::string(R"("continuation":")") + name + '"', pos);
+        REQUIRE(pos != std::string::npos);
+        ++pos;
+    }
     REQUIRE(
         raw.contains(R"("accepted_trial":{"branch":1,"attempt":3,"parent":0,"speed_m_s":"6"})"));
     REQUIRE(
@@ -786,7 +858,32 @@ TEST_CASE("Flutter visits predicted and corrected points in speed and coverage o
         std::size_t seen{};
         std::uint64_t remaining = 1000;
         ExecutionBudget::Clock::time_point origin;
-        bool fail{};
+        bool fail{}, interrupt{};
+        std::optional<CheckpointChunk> schedule;
+        std::vector<CaseHistory::Parent> parents;
+        std::vector<FlutterTrial> keys;
+        std::optional<ExecutionBudget> budget;
+        Result<void> accepted(const FlutterQueue& queue,
+                              std::span<const CaseHistory::Parent> anchors,
+                              const FlutterProgress& progress,
+                              const std::stop_token& stop) noexcept override try {
+            if (!interrupt || seen != 3)
+                return {};
+            auto q = flutter_queue_chunk(queue, trace, 1 << 20, stop);
+            if (!q)
+                return std::unexpected(q.error());
+            auto b = progress.checkpoint_budget(stop);
+            if (!b)
+                return std::unexpected(b.error());
+            schedule = std::move(*q);
+            budget = std::move(*b);
+            parents.assign(anchors.begin(), anchors.end());
+            for (const auto& item : queue.journal())
+                keys.push_back(item.trial);
+            return std::unexpected(Failure(Code::Cancelled, "test.boundary"));
+        } catch (...) {
+            return std::unexpected(Failure(Code::ResourceExceeded, "test.snapshot"));
+        }
         Result<void> visit(const FlutterSearch& search, const FlutterBranch& branch,
                            const FlutterInterval& interval, const FlutterTrial& trial,
                            CaseHistory::Owner owner,
@@ -821,12 +918,14 @@ TEST_CASE("Flutter visits predicted and corrected points in speed and coverage o
         }
     } visitor;
     app::FlutterStatus journal;
-    auto run = [&](std::string name, const std::stop_token& stop = {}) {
+    auto run = [&](std::string name, const std::stop_token& stop = {},
+                   const app::FlutterRestart* restart = nullptr) {
         const auto directory = std::filesystem::path(UVLAS_PLATE_INPUTS);
         const auto label = "solve-flutter-visit" + name + "-free-zero";
         auto checked = app::load_case(directory / (label + ".json"));
         REQUIRE(checked);
-        return app::visit_flutter(*checked, directory / (label + ".si"), visitor, stop, &journal);
+        return app::visit_flutter(*checked, directory / (label + ".si"), visitor, stop, &journal,
+                                  restart);
     };
     SECTION("limits apply before a partial visit") {
         for (auto suffix : {"-global", "-local"}) {
@@ -858,6 +957,47 @@ TEST_CASE("Flutter visits predicted and corrected points in speed and coverage o
         REQUIRE_FALSE(journal.accepted);
         REQUIRE(journal.pending);
         REQUIRE(journal.pending->attempt == 1);
+    }
+    SECTION("Resume after branch two reaches seven while branch one remains at six") {
+        visitor.interrupt = true;
+        auto paused = run("");
+        REQUIRE_FALSE(paused);
+        REQUIRE(paused.error().code == Code::Cancelled);
+        REQUIRE(visitor.keys.size() == 3);
+        REQUIRE(visitor.schedule);
+        REQUIRE(visitor.budget);
+        REQUIRE(visitor.parents.size() == 2);
+        for (std::size_t i = 0; i < visitor.parents.size(); ++i) {
+            REQUIRE(visitor.parents[i]);
+            auto block = CaseHistory::save_anchor(*visitor.parents[i], trace, trace.bytes);
+            REQUIRE(block);
+            REQUIRE(block->name == "flutter_anchor_v1_" + std::to_string(2 - i));
+            auto by_trial = CaseHistory::save_anchor(*visitor.parents[i], trace, trace.bytes, {},
+                                                     CaseHistory::AnchorSlot::Trial);
+            REQUIRE(by_trial);
+            REQUIRE(by_trial->name == "flutter_point_v1_" + std::to_string(3 - i));
+            REQUIRE(by_trial->bytes == block->bytes);
+        }
+        REQUIRE(journal.accepted);
+        REQUIRE(journal.accepted->attempt == 3);
+        REQUIRE_FALSE(journal.pending);
+        visitor.interrupt = false;
+        app::FlutterRestart state{*visitor.schedule, visitor.keys, visitor.parents, *visitor.budget,
+                                  1 << 20};
+        std::swap(visitor.parents[0], visitor.parents[1]);
+        auto wrong = run("", {}, &state);
+        REQUIRE_FALSE(wrong);
+        REQUIRE(wrong.error().code == Code::StaleGeneration);
+        REQUIRE(visitor.seen == 3);
+        std::swap(visitor.parents[0], visitor.parents[1]);
+        auto resumed = run("", {}, &state);
+        REQUIRE_FALSE(resumed);
+        CAPTURE(resumed.error().operation.data());
+        REQUIRE(std::string_view(resumed.error().operation.data()) == "flutter.point_limit");
+        REQUIRE(visitor.seen == 5);
+        REQUIRE(journal.accepted);
+        REQUIRE(journal.accepted->attempt == 5);
+        REQUIRE_FALSE(journal.pending);
     }
     SECTION("two branches and three intervals including a shared endpoint") {
         const auto ok = run("");
@@ -900,12 +1040,19 @@ TEST_CASE("Flutter visits the upper endpoint only after two corrections on the s
     const auto directory = std::filesystem::path(UVLAS_PLATE_INPUTS);
     const auto checked = uvlas::app::load_case(directory / "solve-flutter-scales-free-zero.json");
     REQUIRE(checked);
+    uvlas::app::FlutterStatus status;
     auto ok = uvlas::app::visit_flutter(*checked, directory / "solve-flutter-scales-free-zero.si",
-                                        visitor);
+                                        visitor, {}, &status);
     if (!ok)
         FAIL(ok.error().operation.data()
              << " after " << visitor.seen << " visits, code " << static_cast<int>(ok.error().code));
     REQUIRE(visitor.seen == 3);
+    REQUIRE(status.unresolved.size() == 1);
+    const auto& range = status.unresolved.front();
+    REQUIRE(range.state == FlutterState::ReachedUpper);
+    REQUIRE(range.accepted == 8);
+    REQUIRE(range.interval.lower == 6);
+    REQUIRE(range.interval.upper == 8);
 }
 TEST_CASE("Flutter Arnoldi preserves exact requests and checks the prepared history order",
           "[CS-02][J1-D05][N4-07][N4-08]") {
@@ -1070,6 +1217,134 @@ TEST_CASE("Native flutter certifies local static regularity at a loaded requeste
               << " bytes=" << proof->comparison_bytes << " actions=" << proof->comparison_actions
               << '\n';
 }
+TEST_CASE("Closed wake shape checks regularity dimensions before any matrix allocation",
+          "[CS-02][J1-D04][J1-D08]") {
+    constexpr auto maximum = std::numeric_limits<std::size_t>::max();
+    STATIC_REQUIRE(j1::supports_static_rank(1, 2, 1));
+    STATIC_REQUIRE(j1::supports_static_rank(1, 2, 3));
+    STATIC_REQUIRE_FALSE(j1::supports_static_rank(1, 2, 0));
+    STATIC_REQUIRE_FALSE(j1::supports_static_rank(2, 2, 4));
+    STATIC_REQUIRE_FALSE(j1::supports_static_rank(1, 3, 4));
+    STATIC_REQUIRE(j1::static_rank_order(72, 1, 1) == 223);
+    STATIC_REQUIRE(j1::static_rank_order(72, 2, 3) == 245);
+    STATIC_REQUIRE(j1::static_rank_order(72, 2, 8) == 290);
+    STATIC_REQUIRE_FALSE(j1::static_rank_order(72, 2, maximum));
+    STATIC_REQUIRE_FALSE(j1::static_rank_order(maximum, 2, 8));
+    STATIC_REQUIRE_FALSE(j1::static_rank_order(72, maximum, 3));
+    auto point = flutter_point("solve-flutter-refined-wide-search", 1, 6);
+    REQUIRE(point);
+    const auto rejected = read_flutter_arnoldi(*point, 1028, admission);
+    REQUIRE_FALSE(rejected);
+    REQUIRE(rejected.error().code == uvlas::numeric::Code::ResourceExceeded);
+    auto quarter = flutter_point("solve-flutter-quarter-wide-search", 1, 6);
+    REQUIRE(quarter);
+    REQUIRE(regular_spectrum_order(*quarter) == 290);
+    REQUIRE(read_flutter_arnoldi(*quarter, 1028, admission));
+    REQUIRE_FALSE(read_flutter_arnoldi(*quarter, 1029, admission));
+}
+CaseHistory::Owner prepare_rank_rows(const std::string& label, unsigned rows, std::size_t order,
+                                     std::size_t history, StaticRunLimits& cfg) {
+    cfg.wake_intervals = rows;
+    auto input = flutter_point(label, 1, 6);
+    REQUIRE(input);
+    REQUIRE(regular_spectrum_order(*input) == order);
+    REQUIRE(input->plate().input().data().window->intervals == rows);
+    const auto policy = read_flutter_arnoldi(*input, history, admission);
+    REQUIRE(policy);
+    REQUIRE(policy->limits.order == (rows == 8 ? 1028 : 1000));
+    auto controls = history_controls(cfg);
+    const auto tolerance = material_transport(input->numerics(), Rational(1, 2 * rows));
+    REQUIRE(tolerance);
+    controls.endpoint.flow.growth.transport = *tolerance;
+    const uvlas::coupled::transfer::Key key{3, 4, 1, 5, 6};
+    auto point = CaseHistory::prepare_flutter(std::move(*input), key, cfg, controls);
+    if (!point)
+        FAIL(point.error().operation.data() << " code " << static_cast<int>(point.error().code));
+    const auto& h = **point;
+    REQUIRE(h.order() == history);
+    REQUIRE(h.anchor());
+    REQUIRE(h.anchor()->equilibrium().wake.size() == 3 * rows);
+    return std::move(*point);
+}
+void check_rank_rows(const std::string& label, unsigned rows, std::size_t order,
+                     std::size_t history) {
+    namespace num = uvlas::numeric;
+    auto cfg = run_limits();
+    const auto point = prepare_rank_rows(label, rows, order, history, cfg);
+    const auto& h = *point;
+    const num::ComparisonLimits budget{order, 64ULL << 20, 100000000, 32768};
+    auto small = budget;
+    --small.order;
+    const auto rejected = h.verify_regularity(cfg.solver, small);
+    REQUIRE_FALSE(rejected);
+    REQUIRE(rejected.error().code == Code::ResourceExceeded);
+    std::cout << "prepared, checking all " << order << " state columns and speed" << std::endl;
+    auto proof = h.verify_regularity(cfg.solver, budget);
+    if (!proof)
+        FAIL(proof.error().operation.data() << " code " << static_cast<int>(proof.error().code));
+    REQUIRE(proof->rank.kind == num::BranchKind::Regular);
+    REQUIRE(proof->rank.state.lower == order);
+    REQUIRE(proof->rank.augmented.lower == order);
+    REQUIRE(proof->rank.contraction);
+    REQUIRE(*proof->rank.contraction < 1);
+    std::cout << "q=" << std::setprecision(17) << proof->rank.contraction->convert_to<double>()
+              << " bytes=" << proof->comparison_bytes << " actions=" << proof->comparison_actions
+              << std::endl;
+}
+TEST_CASE("Four age rows retain all twelve stationary wake vertices in the local rank",
+          "[.history-rank-four][CS-02][J1-D04][J1-D08]") {
+    check_rank_rows("solve-flutter-refined-wide-search", 4, 254, 948);
+}
+TEST_CASE("Eight age rows retain all twenty-four stationary wake vertices in the local rank",
+          "[.history-rank-eight][CS-02][J1-D04][J1-D08]") {
+    check_rank_rows("solve-flutter-quarter-wide-search", 8, 290, 1028);
+}
+TEST_CASE("Eight age rows advance a previous survivor perturbation through a closed history",
+          "[.history-quarter-rows][CS-02][J1-D04][J1-D05][UW-D04]") {
+    auto cfg = run_limits();
+    const auto point = prepare_rank_rows("solve-flutter-quarter-wide-search", 8, 290, 1028, cfg);
+    auto& op = *point;
+    std::vector<uvlas::numeric::WordPair> direction(op.order());
+    constexpr std::size_t material = 12 * 72 + 4;
+    direction[material + 3 * 6 + 3].hi = 0x1p-9;
+    const auto width = Rational(1, boost::multiprecision::cpp_int(1) << 80);
+    const auto result = op.apply(direction, width);
+    if (!result)
+        FAIL(result.error().operation.data() << " code " << static_cast<int>(result.error().code));
+    REQUIRE(result->step.maximum_scaled <= 1);
+    const auto& action = result->step.action;
+    const auto& primal = action.structure.value;
+    const auto& tangent = action.structure.derivative;
+    auto grid = op.model().grid;
+    grid.key = op.endpoint().key;
+    const auto measured = j1::column_test::take(j1::mapping::measured_wing(
+        op.model().plate.trial.patch, grid,
+        {grid.key, primal.position, primal.endpoint.velocity, {1}},
+        {grid.key, tangent.position, tangent.endpoint.velocity, {1}}, op.limits().mapping));
+    std::vector<uvlas::aero::Position> motion;
+    for (const auto& row : result->step.next.material)
+        motion.push_back(row.position);
+    // The sole input perturbation is in a previous position. No
+    // parent position, velocity or circulation changes at birth.
+    const auto mapped =
+        j1::mapping::endpoint_radii(op.model(), op.endpoint(), op.limits(), measured, action.flow,
+                                    motion, nullptr, {2, 131072, 1000000});
+    if (!mapped)
+        FAIL(mapped.error().operation.data() << " code " << static_cast<int>(mapped.error().code));
+    REQUIRE(mapped->transport.size() == 24);
+    for (const auto& width_si : mapped->transport)
+        REQUIRE(width_si > 0);
+    REQUIRE(result->step.next.material.size() == 24);
+    const auto rows = j1::column_test::take(
+        j1::history_residuals(op.model(), result->step, op.limits().plate.integration));
+    REQUIRE(rows.size() == 506);
+    auto count = [&](j1::HistoryEquation kind) {
+        return std::count_if(rows.begin(), rows.end(),
+                             [&](const auto& row) { return row.equation == kind; });
+    };
+    REQUIRE(count(j1::HistoryEquation::BirthDistance) == 9);
+    REQUIRE(count(j1::HistoryEquation::Bdf2Speed) == 63);
+}
 TEST_CASE("Loaded flutter continuation retains each requested speed after arclength correction",
           "[CS-02][J1-D04][J1-D08][N4-05]") {
     auto cfg = run_limits();
@@ -1133,6 +1408,234 @@ TEST_CASE("Loaded flutter continuation retains each requested speed after arclen
         parent = anchor;
     }
 }
+TEST_CASE("Flutter fingerprints separate restart policy from the fixed-window problem",
+          "[IO4-06][J1-D08]") {
+    auto cfg = run_limits();
+    cfg.wake_intervals = 2;
+    auto controls = history_controls(cfg);
+    const BranchCorrection arc{6, 8, Rational(1, 1000000000000LL), admission.each};
+    const checkpoint_detail::RequirementLimits cap_rows{10000, 1ULL << 24, 10000000,
+                                                        admission.each};
+    auto get = [&](const std::string& stem, unsigned speed) {
+        CAPTURE(stem, speed);
+        const auto point = flutter_point("solve-flutter-" + stem + "free-plus", 1, speed);
+        REQUIRE(point);
+        const auto ids = flutter_fingerprints(*point, cfg, controls, arc, trace, cap_rows);
+        REQUIRE(ids);
+        return *ids;
+    };
+    const auto base = get("", 6);
+    controls.endpoint.flow.fixed_replay_bytes = 0;
+    CHECK(get("", 6) == base);
+    controls.endpoint.flow.fixed_replay_bytes = 6201792;
+    CHECK(get("", 6) == base);
+    controls.endpoint.flow.fixed_replay_bytes.reset();
+    CHECK(get("anchor-", 7) == base);
+    CHECK(get("storage-", 8) == base);
+    auto change = [&](const std::string& stem, std::size_t group) {
+        CAPTURE(stem);
+        const auto other = get(stem, 7);
+        for (std::size_t i = 0; i < base.size(); ++i) {
+            CAPTURE(i);
+            CHECK((other[i] != base[i]) == (i == group));
+        }
+    };
+    change("wind-", 0);
+    change("law-", 2);
+    change("axis-", 2);
+    const auto moved = get("origin-", 6);
+    for (std::size_t i = 0; i < base.size(); ++i) {
+        CAPTURE(i);
+        CHECK((moved[i] != base[i]) == (i == 0 || i == 1 || i == 3));
+    }
+    change("search-", 4);
+    change("seed-", 4);
+    change("window-", 4);
+    change("angle-", 4);
+    change("si-", 5);
+    cfg.host_nanoseconds = 1000000000;
+    CHECK(get("", 7) == base);
+    ++cfg.solver.krylov.restart;
+    change("", 4);
+    --cfg.solver.krylov.restart;
+    controls.endpoint.tangent_residual_scale *= 2;
+    change("", 5);
+    const auto point = flutter_point("solve-flutter-free-plus", 1, 6);
+    REQUIRE(point);
+    std::stop_source cancel;
+    cancel.request_stop();
+    const auto stopped =
+        flutter_fingerprints(*point, cfg, controls, arc, trace, cap_rows, cancel.get_token());
+    REQUIRE_FALSE(stopped);
+    CHECK(stopped.error().code == Code::Cancelled);
+    auto small = cap_rows;
+    small.bytes = 16;
+    const auto denied = flutter_fingerprints(*point, cfg, controls, arc, trace, small);
+    REQUIRE_FALSE(denied);
+    CHECK(denied.error().code == Code::ResourceExceeded);
+}
+TEST_CASE("Restore the seven metre per second equilibrium in a new process",
+          "[.anchor-process][CS-02][J1-D08][IO4-06]") {
+    const auto start = uvlas::numeric::ExecutionBudget::Clock::now();
+    const auto directory = std::filesystem::path(UVLAS_PLATE_INPUTS);
+    const auto& host = uvlas::app::acquisition;
+    const StaticFileLimits policy{
+        {{1}, {2}, host.input, host.input, host.catalog, cap, prep, 500000000},
+        host.manifest,
+        host.manifest,
+        host.manifest,
+        256 * 1024};
+    const auto source = uvlas::app::load_case(directory / "solve-flutter-anchor-free-plus.json");
+    REQUIRE(source);
+    auto cfg = run_limits();
+    cfg.wake_intervals = 2;
+    anchor_test::run(*source, directory / "solve-flutter-anchor-free-plus.si", policy, cfg,
+                     history_controls(cfg), {6, 8, Rational(1, 1000000000000LL), admission.each},
+                     trace, start);
+}
+TEST_CASE("Validated anchor continues the loaded Case without resolving completed speeds",
+          "[.anchor-resume][CS-02][J1-D04][J1-D08][IO4-06]") {
+    auto cfg = run_limits();
+    cfg.wake_intervals = 2;
+    const auto controls = history_controls(cfg);
+    const BranchCorrection arc{6, 8, Rational(1, 1000000000000LL), admission.each};
+    constexpr auto cap_bytes = 64ULL << 20;
+    const std::string label = "solve-flutter-free-plus";
+    const auto key = [](std::uint64_t u) {
+        return uvlas::coupled::transfer::Key{3, u - 2, 1, 5, 6};
+    };
+    FlutterProgress progress;
+    CaseHistory::Parent parent;
+    CheckpointChunk saved;
+    for (std::uint64_t u = 6; u <= 7; ++u) {
+        auto input = flutter_point(label, 1, u, progress);
+        REQUIRE(input);
+        auto point = parent
+                         ? CaseHistory::continue_flutter(std::move(*input), key(u), cfg, controls,
+                                                         *parent, {}, &arc)
+                         : CaseHistory::prepare_flutter(std::move(*input), key(u), cfg, controls);
+        REQUIRE(point);
+        const auto spent = (*point)->execution();
+        REQUIRE(spent);
+        progress.iterations += spent->spent.iterations;
+        parent = (*point)->anchor();
+        auto chunk = CaseHistory::save_anchor(*parent, trace, cap_bytes);
+        if (!chunk)
+            FAIL(chunk.error().operation.data()
+                 << " code " << static_cast<int>(chunk.error().code));
+        saved = std::move(*chunk);
+        std::cout << "anchor " << u << " bytes " << saved.bytes.size() << " iterations "
+                  << progress.iterations << '\n'
+                  << std::flush;
+        if (u == 6) {
+            auto seed = flutter_point(label, 1, 6, progress);
+            REQUIRE(seed);
+            auto restored =
+                CaseHistory::restore_anchor(*seed, key(6), cfg, saved, trace, cap_bytes);
+            if (!restored)
+                FAIL(restored.error().operation.data()
+                     << " code " << static_cast<int>(restored.error().code));
+            REQUIRE_FALSE((*restored)->tangent());
+        }
+    }
+    REQUIRE(parent->tangent());
+    REQUIRE(parent->tangent()->arc);
+    auto finish = [&](const FlutterProgress& state, const CaseHistory::Anchor& a) {
+        auto input = flutter_point(label, 1, 8, state);
+        REQUIRE(input);
+        auto point = CaseHistory::continue_flutter(std::move(*input), key(8), cfg, controls, a);
+        REQUIRE(point);
+        const auto spent = (*point)->execution();
+        REQUIRE(spent);
+        auto end = (*point)->anchor();
+        REQUIRE(end->tangent());
+        REQUIRE(end->tangent()->previous_product);
+        REQUIRE(*end->tangent()->previous_product > 0);
+        auto block = CaseHistory::save_anchor(*end, trace, cap_bytes);
+        REQUIRE(block);
+        return std::pair{std::move(*block), spent->spent.iterations};
+    };
+    const auto expected = finish(progress, *parent);
+    parent.reset();
+    FlutterProgress restart;
+    restart.iterations = progress.iterations;
+    auto input = flutter_point(label, 1, 7, restart);
+    REQUIRE(input);
+    auto restore = [&](const CheckpointChunk& chunk, auto key7, std::uint64_t n,
+                       const std::stop_token& stop = {}) {
+        return CaseHistory::restore_anchor(*input, key7, cfg, chunk, trace, n, stop);
+    };
+    const auto n = saved.bytes.size();
+    const auto resumed = restore(saved, key(7), n);
+    if (!resumed)
+        FAIL(resumed.error().operation.data()
+             << " code " << static_cast<int>(resumed.error().code));
+    REQUIRE((*resumed)->speed() == 7);
+    REQUIRE((*resumed)->tangent());
+    REQUIRE((*resumed)->tangent()->speed == 1);
+    REQUIRE_FALSE((*resumed)->tangent()->arc);
+    const auto roundtrip = CaseHistory::save_anchor(**resumed, trace, n);
+    REQUIRE(roundtrip);
+    REQUIRE(*roundtrip == saved);
+    REQUIRE_FALSE(CaseHistory::save_anchor(**resumed, trace, n - 1));
+    const auto actual = finish(restart, **resumed);
+    REQUIRE(actual.second == expected.second);
+    REQUIRE(actual.first == expected.first);
+    std::cout << "end bytes " << actual.first.bytes.size() << " iterations "
+              << restart.iterations + actual.second << '\n';
+    auto reject = [&](const auto& value, Code code) {
+        REQUIRE_FALSE(value);
+        REQUIRE(value.error().code == code);
+    };
+    reject(restore(saved, key(8), n), Code::CheckpointIncompatible);
+    reject(restore(saved, key(7), n - 1), Code::ResourceExceeded);
+    std::stop_source stop;
+    stop.request_stop();
+    reject(restore(saved, key(7), n, stop.get_token()), Code::Cancelled);
+    auto reset = flutter_point(label, 1, 7, FlutterProgress{});
+    REQUIRE(reset);
+    reject(CaseHistory::restore_anchor(*reset, key(7), cfg, saved, trace, n),
+           Code::CheckpointIncompatible);
+    auto bad = saved;
+    bad.bytes.back() ^= 1;
+    reject(restore(bad, key(7), n), Code::CheckpointCorrupt);
+    // Move one wake coordinate without changing the trial or any saved
+    // witness. Recompute the checksum; no correcting Newton step is allowed.
+    bad = saved;
+    {
+        namespace hd = uvlas::structure::shell::history_detail;
+        const std::stop_token token;
+        hd::Work work{trace, token};
+        hd::Reader reader{work, bad.bytes};
+        (void)reader.raw(8 * 8);
+        (void)reader.scalar();
+        (void)reader.scalar();
+        (void)reader.word();
+        (void)reader.raw(32);
+        (void)reader.values(reader.word());
+        REQUIRE(reader.word() == 6);
+        (void)reader.word();
+        const auto offset = n - reader.bytes.size();
+        auto moved = std::bit_cast<std::uint64_t>(std::bit_cast<double>(reader.word()) + 1.e-6);
+        for (unsigned j = 0; j < 8; ++j) {
+            bad.bytes.at(offset + j) = static_cast<unsigned char>(moved & 255U);
+            moved >>= 8;
+        }
+        bad.sha256 = hd::checksum(bad.bytes, work);
+        const auto perturbed = restore(bad, key(7), n);
+        reject(perturbed, Code::CheckpointCorrupt);
+        REQUIRE(std::string_view(perturbed.error().operation.data()) == "flutter.anchor.balance");
+    }
+    // Flip one bit in the final air residual's exponent, before the
+    // regularity flag and up to seven zero pad bytes. Rehash the chunk.
+    bad = saved;
+    bad.bytes.at(n - 16) ^= 1;
+    boost::hash2::sha2_256 hash;
+    hash.update(bad.bytes.data(), n);
+    std::ranges::copy(hash.result(), bad.sha256.begin());
+    reject(restore(bad, key(7), n), Code::CheckpointCorrupt);
+}
+
 TEST_CASE("Flutter continuation uses the previous equilibrium after releasing its history",
           "[CS-02][J1-D04][J1-D08]") {
     const auto solve = [](const std::string& label, bool multi) {
@@ -1205,6 +1708,15 @@ TEST_CASE("Flutter continuation uses the previous equilibrium after releasing it
         solve("solve-flutter-free-plus", false);
     }
 }
+double fixture_scale(std::size_t i) {
+    if (i < 864)
+        return (i / 216 % 2 == 0 ? 2. : 5.) + static_cast<double>(i % 3);
+    if (i < 868)
+        return 8.;
+    if (i < 904)
+        return 9. + static_cast<double>((i - 868) % 3);
+    return 12.;
+}
 TEST_CASE("History diagonal follows both PG frames and each material ID in physical SI order",
           "[CS-02][J1-D05][FD-10][N4-07]") {
     const auto load_history = [](const std::string& label) {
@@ -1242,15 +1754,7 @@ TEST_CASE("History diagonal follows both PG frames and each material ID in physi
         point.reset();
         for (std::size_t i = 0; i < d->size(); ++i) {
             CAPTURE(i);
-            const double axis = static_cast<double>(i % 3);
-            if (i < 864)
-                REQUIRE(d->at(i) == (i / 216 % 2 == 0 ? 2. : 5.) + axis);
-            else if (i < 868)
-                REQUIRE(d->at(i) == 8.);
-            else if (i < 904)
-                REQUIRE(d->at(i) == 9. + static_cast<double>((i - 868) % 3));
-            else
-                REQUIRE(d->at(i) == 12.);
+            REQUIRE(d->at(i) == fixture_scale(i));
         }
     }
     SECTION("a two-word velocity can still exceed its binary64 SI allowance") {
@@ -1327,6 +1831,18 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
             if (!mode)
                 FAIL(mode.error().operation.data()
                      << " code " << static_cast<int>(mode.error().code));
+            if (i == 0) {
+                const auto rows = FlutterMode::normal_rows(**point, pair, stamp, trace);
+                if (!rows)
+                    FAIL(rows.error().operation.data()
+                         << " code " << static_cast<int>(rows.error().code));
+                REQUIRE(rows->size() == (*point)->endpoint().parent->wake()->circulation().size());
+                REQUIRE_FALSE(rows->empty());
+                REQUIRE(rows->front().current[1].center != 0);
+                auto zero = pair;
+                zero.eigenvalue = {};
+                REQUIRE_FALSE(FlutterMode::normal_rows(**point, zero, stamp, trace));
+            }
             const auto view = mode->field();
             const auto displacement = speed == 6 ? view.real : view.imag;
             REQUIRE(displacement.size() == eq.columns);
@@ -1438,10 +1954,20 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
         auto exhausted = FlutterMode::prepare(**point, pair, stamp, narrow);
         REQUIRE_FALSE(exhausted);
         REQUIRE(exhausted.error().code == Code::ResourceExceeded);
-        pair.vector[0].imag.lo = std::numeric_limits<double>::infinity();
-        auto invalid = FlutterMode::prepare(**point, pair, stamp, trace);
-        REQUIRE_FALSE(invalid);
-        REQUIRE(invalid.error().code == Code::Nonfinite);
+        // An invalid low word in a previous frame or a velocity must
+        // not pass just because the current displacement is finite.
+        for (std::size_t block = 0; block < 4; ++block) {
+            const auto offset = (block + 1) * 3 * free.size() - 1;
+            for (auto component : {&num::Multiplier::real, &num::Multiplier::imag}) {
+                auto& word = pair.vector.at(offset).*component;
+                const auto saved = word;
+                word.lo = std::numeric_limits<double>::infinity();
+                const auto invalid = FlutterMode::prepare(**point, pair, stamp, trace);
+                REQUIRE_FALSE(invalid);
+                REQUIRE(invalid.error().code == Code::Nonfinite);
+                word = saved;
+            }
+        }
         return result;
     };
     auto left_bank = modes(6);
@@ -1457,6 +1983,11 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
     REQUIRE(last.angles == std::vector<num::AngleDecision>{num::AngleDecision::Within});
     REQUIRE(last.roots.front().rates.at_static_boundary);
     REQUIRE(last.roots.front().endpoint_loads.real.mapping[1] == 1.);
+    const auto loads = compare_endpoint_loads(track.points().front(), 0, last, 1, trace);
+    REQUIRE(loads);
+    REQUIRE_FALSE(loads->force.mac);
+    REQUIRE_FALSE(loads->moment.mac);
+    REQUIRE_FALSE(compare_endpoint_loads(track.points().front(), 0, last, 2, trace));
     REQUIRE(last.roots.front().endpoint_loads.imag.solve[4] == 2.);
     REQUIRE(last.roots.front().pair.vector.back().imag.hi == 1.);
     constexpr FlutterQueueLimits qlim{65536, 4, 2};
@@ -1569,8 +2100,248 @@ FlutterExtraction::Owner native_point(const std::string& label,
         FAIL(result.error().operation.data() << " code " << static_cast<int>(result.error().code));
     return std::move(*result);
 }
+TEST_CASE("Flutter extraction reserves two replay tables without consuming comparison storage",
+          "[CS-02][J1-D05][J1-D07][N4-07]") {
+    namespace num = uvlas::numeric;
+    using flutter_detail::replay_allowance;
+    constexpr auto entry = uvlas::aero::detail::FixedScatterTerms::entry_bytes();
+    constexpr auto bytes = entry * 36 * 37;
+    num::ArnoldiLimits budget{1028, 100, 100, 8, 64ULL << 20, 1ULL << 20};
+    auto grant = [&] { return replay_allowance(1028, 290, 2, 24, 36, budget); };
+    REQUIRE(grant() == bytes);
+    const auto matrix = num::comparison_plan(290);
+    REQUIRE(matrix);
+    constexpr auto stride = 2 * sizeof(num::Multiplier) + sizeof(double) + sizeof(num::WordPair) +
+                            2 * sizeof(num::BoundedWord);
+    const auto needed = 2 * budget.backend_estimate_bytes + 1028 * stride +
+                        290 * 6 * sizeof(double) +
+                        std::max(matrix->preparation_bytes, matrix->bound_bytes);
+    budget.bytes = needed + 2 * bytes;
+    REQUIRE(grant() == bytes);
+    --budget.bytes;
+    REQUIRE(grant() == bytes - entry);
+    budget.bytes = needed;
+    REQUIRE(grant() == 0);
+    --budget.bytes;
+    REQUIRE(grant() == 0);
+    constexpr auto maximum = std::numeric_limits<std::size_t>::max();
+    budget.bytes = 64ULL << 20;
+    REQUIRE(replay_allowance(1028, 290, maximum, 24, 36, budget) == 0);
+    REQUIRE(replay_allowance(1028, 290, 2, maximum, 36, budget) == 0);
+    REQUIRE(replay_allowance(1028, 290, 2, 24, 0, budget) == 0);
+    budget.backend_estimate_bytes = std::numeric_limits<std::uint64_t>::max();
+    REQUIRE(grant() == 0);
+}
+// Diagnostic-only layout binding. The digest comes entirely from the
+// prepared physical order, never from the explicit seed or its Case.
+SourceDigest target_layout(const CaseHistory& h) {
+    boost::hash2::sha2_256 hash;
+    auto word = [&](std::uint64_t value) {
+        std::array<unsigned char, 8> bytes{};
+        for (auto& b : bytes) {
+            b = static_cast<unsigned char>(value & 255U);
+            value >>= 8;
+        }
+        hash.update(bytes.data(), bytes.size());
+    };
+    const auto& w = *h.endpoint().parent->wake();
+    std::size_t n = 0;
+    auto coordinate = [&](unsigned block, auto id, auto epoch, unsigned component) {
+        word(block);
+        word(id);
+        word(epoch);
+        word(component);
+        ++n;
+    };
+    for (unsigned block = 0; block < 4; ++block)
+        for (auto id : h.model().plate.trial.chart.data().free_columns)
+            for (unsigned k = 0; k < 3; ++k)
+                coordinate(block, id, 0U, k);
+    for (const auto& g : w.circulation())
+        coordinate(4, g.face.value, 0U, 0);
+    for (const auto& g : w.prior_circulation())
+        coordinate(5, g.face.value, 0U, 0);
+    for (const auto& row : w.rows())
+        for (unsigned k = 0; k < 6; ++k)
+            coordinate(6, row.id.point.value, row.id.epoch.value, k);
+    for (const auto& band : w.bands())
+        if (band.epoch != w.material_epoch())
+            coordinate(7, band.trailing.value, band.epoch.value, 0);
+    if (n != h.order())
+        throw Code::StaleGeneration;
+    SourceDigest out{};
+    std::ranges::copy(hash.result(), out.begin());
+    return out;
+}
+std::string target_hex(const SourceDigest& digest) {
+    std::ostringstream s;
+    for (auto x : digest)
+        s << std::hex << std::setw(2) << std::setfill('0') << static_cast<unsigned>(x);
+    return s.str();
+}
+// Timing only. Every equilibrium up to the target is visited by the native
+// continuation. Skipped spectral checks do not constitute accepted spectra.
+TEST_CASE("Time one loaded target after continuous equilibrium correction",
+          "[.wide-target][CS-02][J1-D07][N4-07]") {
+    namespace app = uvlas::app;
+    namespace num = uvlas::numeric;
+    using Clock = std::chrono::steady_clock;
+    struct Target final : app::FlutterVisitor {
+        Clock::time_point start = Clock::now(), last = start;
+        unsigned target{}, next{6};
+        std::size_t checked{}, passed{};
+        bool complete{};
+        void lap(const char* phase, std::uint64_t used = 0) {
+            const auto now = Clock::now();
+            std::cout << std::setprecision(17) << "phase=" << phase
+                      << " seconds=" << std::chrono::duration<double>(now - last).count()
+                      << " elapsed=" << std::chrono::duration<double>(now - start).count()
+                      << " forward=" << used << std::endl;
+            last = now;
+        }
+        num::Result<void> visit(const FlutterSearch&, const FlutterBranch& branch,
+                                const FlutterInterval&, const FlutterTrial& trial,
+                                CaseHistory::Owner h, const std::stop_token& stop) noexcept override
+            try {
+            if (trial.speed != next || trial.attempt != next - 5 || trial.parent != next - 6 ||
+                (next > 6 && (!trial.from || *trial.from != next - 1)))
+                return std::unexpected(
+                    num::Failure(Code::StaleGeneration, "diagnostic.continuation"));
+            auto spent = h->execution(stop);
+            if (!spent)
+                return std::unexpected(spent.error());
+            std::cout << "speed=" << trial.speed << " attempt=" << trial.attempt
+                      << " parent=" << trial.parent << " iterations=" << spent->spent.iterations
+                      << " spent_ns=" << spent->spent.nanoseconds
+                      << " limit_ns=" << spent->limit.nanoseconds << " target=" << target
+                      << std::endl;
+            lap("equilibrium");
+            if (next++ != target) {
+                std::cout << "skip=spectrum diagnostic_only=true" << std::endl;
+                return {};
+            }
+            const auto k = h->endpoint_key();
+            const Rational gap(1, boost::multiprecision::cpp_int(1) << 80);
+            const ExtractionWork work{
+                {k.model, k.trial, k.generation, 1, 1, 1, 1, 1}, trace, gap, gap, gap, 1e-12};
+            auto bound = admission;
+            bound.layout = target_layout(*h);
+            std::cout << "layout=" << target_hex(*bound.layout) << " order=" << h->order()
+                      << std::endl;
+            auto owner = FlutterExtraction::prepare(std::move(h), bound, work, stop);
+            if (!owner)
+                return std::unexpected(owner.error());
+            auto& point = **owner;
+            std::cout << "replay_bytes="
+                      << point.history().limits().flow.fixed_replay_bytes.value_or(0)
+                      << " remaining=" << point.policy().limits.bytes << std::endl;
+            lap("prepare");
+            std::cout << "requested=" << point.policy().nev << " subspace=" << point.policy().ncv
+                      << std::endl;
+            const auto batch = point.extract(stop);
+            lap("extract", point.forward().used);
+            const auto& diag = batch ? batch->diagnostics : batch.error().diagnostics;
+            std::cout << "iterations=" << diag.backend_iterations.value_or(0)
+                      << " backend_actions=" << diag.backend_actions.value_or(0)
+                      << " converged=" << diag.converged.value_or(0)
+                      << " actual_actions=" << diag.actions
+                      << " estimated_bytes=" << diag.backend_estimate_bytes << std::endl;
+            if (!batch)
+                return std::unexpected(batch.error().cause);
+            std::cout << "seed=" << target_hex(batch->initial_sha256)
+                      << " norm=" << batch->initial_norm << " nev=" << batch->effective_nev
+                      << " ncv=" << batch->effective_ncv << " tolerance=" << batch->tolerance
+                      << " candidates=" << batch->candidates.size()
+                      << " iterations=" << batch->diagnostics.backend_iterations.value_or(0)
+                      << " actions=" << batch->diagnostics.actions << std::endl;
+            const auto& policy_limits = point.policy().limits;
+            if (batch->diagnostics.bytes > policy_limits.bytes)
+                return std::unexpected(num::Failure(Code::ResourceExceeded, "flutter.rank"));
+            auto proof = point.history().verify_regularity(
+                run_limits().solver,
+                {policy_limits.order, policy_limits.bytes - batch->diagnostics.bytes, 100000000,
+                 trace.integer_bits},
+                stop);
+            lap("regularity", point.forward().used);
+            if (!proof)
+                return std::unexpected(proof.error());
+            std::cout << "regular=" << (proof->rank.kind == num::BranchKind::Regular)
+                      << " order=" << proof->rank.state.lower
+                      << " comparison_actions=" << proof->comparison_actions
+                      << " comparison_bytes=" << proof->comparison_bytes << std::endl;
+            for (std::size_t i = 0; i < batch->candidates.size(); ++i) {
+                std::optional<num::ResidualCheck> diagnostic;
+                std::cout << "start_candidate=" << i
+                          << " added_conjugate=" << batch->candidates[i].added_conjugate
+                          << " value=" << batch->candidates[i].value << std::endl;
+                const auto pair = point.check_right(*batch, i, branch.id, stop, &diagnostic);
+                lap("physical", point.forward().used);
+                std::cout << "candidate=" << i << " accepted=" << pair.has_value();
+                if (!pair)
+                    std::cout << " error=" << pair.error().operation.data()
+                              << " code=" << static_cast<int>(pair.error().code);
+                if (diagnostic) {
+                    const auto& r = *diagnostic;
+                    std::cout << " row=" << r.row << " center=" << r.center
+                              << " radius=" << r.radius << " envelope=" << r.envelope
+                              << " budget=" << r.budget;
+                }
+                std::cout << std::endl;
+                if (!diagnostic ||
+                    (pair.has_value() != (diagnostic->envelope <= diagnostic->budget)) ||
+                    (!pair && pair.error().code != Code::PrecisionUnresolved))
+                    return std::unexpected(
+                        num::Failure(Code::PrecisionUnresolved, "diagnostic.inconsistent"));
+                ++checked;
+                if (pair && pair->rates.principal) {
+                    const auto& history = point.history();
+                    const auto rows =
+                        FlutterMode::normal_rows(history, pair->pair, work.stamp, trace, stop);
+                    if (!rows)
+                        return std::unexpected(rows.error());
+                    const auto valid =
+                        check_modal_normals(history.input().numerics(), pair->pair.eigenvalue,
+                                            history.endpoint().parent->wake()->circulation().size(),
+                                            *rows, trace, stop);
+                    std::cout << "normal_candidate=" << i << " valid=" << valid.has_value()
+                              << std::endl;
+                    if (!valid)
+                        return std::unexpected(valid.error());
+                    ++passed;
+                }
+            }
+            complete = true;
+            std::cout << "checked=" << checked << " passed=" << passed << " diagnostic_only=true"
+                      << std::endl;
+            return std::unexpected(num::Failure(Code::Cancelled, "diagnostic.target"));
+        } catch (...) {
+            return std::unexpected(num::Failure(Code::InvalidInput, "diagnostic.exception"));
+        }
+    } run;
+    SECTION("6") {
+        run.target = 6;
+    }
+    SECTION("7") {
+        run.target = 7;
+    }
+    SECTION("8") {
+        run.target = 8;
+    }
+    if (!run.target)
+        return;
+    const auto dir = std::filesystem::current_path();
+    const auto input = app::load_case(dir / "solve-flutter-wide-search.json");
+    REQUIRE(input);
+    const auto result = app::visit_flutter(*input, dir / "solve-flutter-wide-search.si", run);
+    run.lap("finish");
+    REQUIRE_FALSE(result);
+    if (!run.complete)
+        FAIL(result.error().operation.data() << " code " << static_cast<int>(result.error().code));
+    REQUIRE(result.error().code == Code::Cancelled);
+    REQUIRE(run.checked > 0);
+}
 TEST_CASE("Native six metre per second physical residual audit",
-          "[.ritz-audit][CS-02][J1-D07][N4-07]") {
+          "[.ritz-audit][J1-D05][CS-02][J1-D07][N4-07]") {
     std::string label;
     SECTION("baseline") {
         label = "solve-flutter-extract";
@@ -1580,7 +2351,8 @@ TEST_CASE("Native six metre per second physical residual audit",
     }
     if (label.empty())
         return;
-    auto point = native_point(label, nullptr, 6);
+    uvlas::numeric::EigenStamp stamp{};
+    auto point = native_point(label, &stamp, 6);
     const auto batch = point->extract();
     if (!batch)
         FAIL(batch.error().cause.operation.data()
@@ -1611,6 +2383,29 @@ TEST_CASE("Native six metre per second physical residual audit",
             REQUIRE(r.envelope <= r.budget);
             REQUIRE(r.envelope == candidate->pair.residual_upper);
             REQUIRE(candidate->rates.principal);
+            const auto rows = uvlas::io::FlutterMode::normal_rows(point->history(), candidate->pair,
+                                                                  stamp, trace);
+            if (!rows)
+                FAIL(rows.error().operation.data()
+                     << " code " << static_cast<int>(rows.error().code));
+            REQUIRE(rows->size() ==
+                    point->history().endpoint().parent->wake()->circulation().size());
+            for (const auto& row : *rows) {
+                for (const auto* frame : {&row.current, &row.scaled_previous}) {
+                    for (const auto& component : *frame) {
+                        REQUIRE(component.mapping >= 0);
+                        REQUIRE(component.local >= 0);
+                        std::cout << std::setprecision(17) << "candidate=" << i
+                                  << " face=" << row.face.value << " frame="
+                                  << (frame == &row.current ? "current" : "scaled_previous")
+                                  << " part=" << (&component == &frame->front() ? "real" : "imag")
+                                  << " center=" << component.center.convert_to<double>()
+                                  << " local=" << component.local.convert_to<double>()
+                                  << " mapping=" << component.mapping.convert_to<double>()
+                                  << std::endl;
+                    }
+                }
+            }
         } else {
             REQUIRE(candidate.error().code == Code::PrecisionUnresolved);
             REQUIRE(candidate.error().component == static_cast<uvlas::numeric::Index>(r.row));
@@ -1641,6 +2436,1820 @@ TEST_CASE("Native physical recheck rejects a false mode after both bounded actio
     REQUIRE(std::string_view(check.error().operation.data()) == "eigenpair.check");
     REQUIRE(point->forward().used == 2);
 }
+// Two real rotation blocks in four coordinates with identical Case scales.
+// This manufactured operator exercises complex encoding, not J1 accuracy.
+struct RotationProbe final : uvlas::numeric::PhysicalAction {
+    uvlas::numeric::EigenStamp id{};
+    std::size_t n{};
+    std::array<std::size_t, 4> rows{};
+    uvlas::numeric::EigenStamp stamp() const noexcept override {
+        return id;
+    }
+    std::size_t order() const noexcept override {
+        return n;
+    }
+    bool supports_two_word(uvlas::numeric::PairSide s) const noexcept override {
+        return s == uvlas::numeric::PairSide::Right;
+    }
+    uvlas::numeric::Result<void> apply(uvlas::numeric::PairSide,
+                                       std::span<const uvlas::numeric::WordPair> x,
+                                       std::span<uvlas::numeric::BoundedWord> y,
+                                       const std::stop_token&) const noexcept override {
+        std::ranges::fill(y, uvlas::numeric::BoundedWord{});
+        for (std::size_t i = 0; i < 2; ++i) {
+            y[rows[i]].value = x[rows[i + 2]];
+            y[rows[i + 2]].value = {-x[rows[i]].hi, -x[rows[i]].lo};
+        }
+        return {};
+    }
+};
+std::vector<CheckedMode> manufactured_modes(const ModeBinding& binding, std::size_t order = 908,
+                                            bool decaying = false, bool alternate = false) {
+    namespace num = uvlas::numeric;
+    RotationProbe action;
+    action.id = binding.stamp;
+    const auto& trial = binding.trial;
+    const auto& policy = binding.policy;
+    const auto diagonal = binding.diagonal;
+    action.n = diagonal.size();
+    REQUIRE(action.n == order);
+    std::size_t filled = 0;
+    for (std::size_t j = 0; j < action.n && filled < 4; ++j)
+        if (diagonal[j] == diagonal.front())
+            action.rows[filled++] = j;
+    REQUIRE(filled == 4);
+    num::ActionQuota quota{4, 0};
+    std::vector<CheckedMode> roots;
+    for (double sign : {1., -1.}) {
+        std::vector<num::Multiplier> vector(action.n);
+        for (std::size_t j = 0; j < 2; ++j) {
+            const auto value = (alternate && j == 1 ? -1. : 1.) * diagonal.front() / 2;
+            vector[action.rows[j]].real.hi = value;
+            vector[action.rows[j + 2]].imag.hi = sign * value;
+        }
+        // The low word changes the growth interval. The exact physical
+        // residual is nonzero and below the Case tolerance.
+        const num::PhysicalPair p{action.id,
+                                  num::PairSide::Right,
+                                  {{0., 0.}, {sign, sign * (decaying ? -0x1p-70 : 0x1p-70)}},
+                                  vector,
+                                  diagonal,
+                                  policy.multiplier};
+        const auto accuracy = flutter_detail::accuracy_for(policy.checks, trial.branch);
+        auto result = num::with_rates(
+            num::check_eigenpair(action, p, accuracy, {action.n, trace.bytes, trace.integer_bits},
+                                 quota),
+            trial.step);
+        REQUIRE(result);
+        REQUIRE(result->pair.residual_upper > 0);
+        if (decaying)
+            REQUIRE(result->rates.principal->growth.upper < 0);
+        else
+            REQUIRE(result->rates.principal->growth.lower > 0);
+        EndpointLoads loads{};
+        for (auto* x : {&loads.real, &loads.imag}) {
+            x->key = binding.key;
+            x->origin = binding.origin;
+            for (std::size_t j = 0; j < 6; ++j) {
+                x->local[j] = {{sign * (x == &loads.real ? 1. : -1.), 0x1p-60},
+                               0x1p-62,
+                               static_cast<int>(j) - 3};
+                x->mapping[j] = 0x1p-80;
+                x->solve[j] = 0x1p-90;
+            }
+        }
+        roots.push_back({std::move(result->pair), std::move(result->rates), loads});
+    }
+    REQUIRE(quota.used == 4);
+    return roots;
+}
+TEST_CASE("Flutter checked modes preserve a conjugate pair and reject a mismatched trial",
+          "[CS-02][J1-D05][J1-D07][N4-07]") {
+    uvlas::numeric::EigenStamp stamp{};
+    auto point = native_point("solve-flutter-scales-free-zero", &stamp, 6);
+    const auto& data = point->history().input().plate().input().data();
+    FlutterTrial trial{data.source.digest,
+                       data.requirements.digest,
+                       data.window->step,
+                       data.branch,
+                       stamp.generation,
+                       0,
+                       {},
+                       data.speed};
+    const auto policy = point->policy();
+    std::vector<double> diagonal(point->diagonal().begin(), point->diagonal().end());
+    const ModeBinding binding{trial,
+                              policy,
+                              stamp,
+                              diagonal,
+                              point->history().endpoint_key(),
+                              point->history().endpoint().origin};
+    // A restart rereads the policy without allocating a workspace.
+    const auto raw = read_flutter_arnoldi(point->history().input(), diagonal.size(), admission);
+    REQUIRE(raw);
+    const auto grant = point->history().limits().flow.fixed_replay_bytes;
+    REQUIRE(grant);
+    REQUIRE(*grant > 0);
+    REQUIRE(raw->limits.bytes ==
+            policy.limits.bytes + 2 * (*grant) + diagonal.size() * sizeof(double));
+    REQUIRE(policy.limits.bytes == policy.limits.combined_bytes);
+    const ModeBinding restored_binding{trial,
+                                       *raw,
+                                       stamp,
+                                       diagonal,
+                                       point->history().endpoint_key(),
+                                       point->history().endpoint().origin};
+    point.reset();
+    auto roots = manufactured_modes(binding);
+    { // Synthetic regularity metadata accompanies the manufactured pair.
+        using Kind = uvlas::numeric::BranchKind;
+        constexpr std::size_t n = 236;
+        const Rational ratio(17, 31);
+        CaseHistory::Regularity proof{{Kind::Regular, {n, n}, {n, n}, ratio}, 4096, 321};
+        auto save = [&] {
+            return regular_spectrum_chunk(binding, roots, proof, n, trace, trace.bytes);
+        };
+        auto saved = save();
+        REQUIRE(saved);
+        const auto dir = std::filesystem::path(UVLAS_PLATE_INPUTS);
+        const std::string label = "solve-flutter-scales-free-zero";
+        auto source = uvlas::app::load_case(dir / (label + ".json"));
+        REQUIRE(source);
+        const auto& host = uvlas::app::acquisition;
+        const StaticFileLimits files{
+            {{1}, {2}, host.input, host.input, host.catalog, cap, prep, 500000000},
+            host.manifest,
+            host.manifest,
+            host.manifest,
+            256 * 1024};
+        auto loaded_search = prepare_flutter_search(*source, dir / (label + ".si"), files);
+        REQUIRE(loaded_search);
+        auto& search = *loaded_search;
+        const auto index = inspect_regular_spectrum(*saved, search, trace, trace.bytes);
+        REQUIRE(index);
+        REQUIRE(index->trial == trial);
+        REQUIRE(index->count == 2);
+        search.step += 1;
+        REQUIRE_FALSE(inspect_regular_spectrum(*saved, search, trace, trace.bytes));
+        search.step -= 1;
+        auto other = *saved;
+        other.name = "flutter_regular_v1_5";
+        REQUIRE_FALSE(inspect_regular_spectrum(other, search, trace, trace.bytes));
+        other = *saved;
+        other.bytes.back() ^= 1;
+        REQUIRE_FALSE(inspect_regular_spectrum(other, search, trace, trace.bytes));
+        const auto capacity = saved->bytes.size();
+        REQUIRE_FALSE(restore_mode_chunk(*saved, binding, 2, trace, capacity));
+        REQUIRE_FALSE(restore_regular_spectrum(*saved, binding, 2, n - 1, trace, capacity));
+        REQUIRE_FALSE(restore_regular_spectrum(*saved, binding, 2, n, trace, capacity - 1));
+        auto loaded = restore_regular_spectrum(*saved, restored_binding, 2, n, trace, capacity);
+        REQUIRE(loaded);
+        REQUIRE(loaded->roots.size() == 2);
+        REQUIRE(loaded->proof.rank.contraction == ratio);
+        REQUIRE(loaded->proof.comparison_bytes == 4096);
+        REQUIRE(loaded->proof.comparison_actions == 321);
+        auto again = regular_spectrum_chunk(restored_binding, loaded->roots, loaded->proof, n,
+                                            trace, capacity);
+        REQUIRE(again);
+        REQUIRE(again->bytes == saved->bytes);
+        proof.rank.state.lower = n - 1;
+        REQUIRE_FALSE(save());
+        proof.rank.state.lower = n;
+        proof.rank.augmented.upper = n + 1;
+        REQUIRE_FALSE(save());
+        proof.rank.augmented.upper = n;
+        proof.rank.kind = Kind::Unresolved;
+        REQUIRE_FALSE(save());
+        proof.rank.kind = Kind::Regular;
+        proof.rank.contraction.reset();
+        REQUIRE_FALSE(save());
+        for (int bad : {-1, 1, 2}) {
+            proof.rank.contraction = bad;
+            REQUIRE_FALSE(save());
+        }
+        proof.rank.contraction = ratio;
+        proof.comparison_actions = 0;
+        REQUIRE_FALSE(save());
+    }
+    const auto block = mode_chunk(binding, roots, trace, trace.bytes);
+    REQUIRE(block);
+    REQUIRE(block->name == "flutter_modes_v1_4");
+    const auto bytes = block->bytes.size();
+    const auto restored = restore_mode_chunk(*block, binding, 2, trace, bytes);
+    REQUIRE(restored);
+    REQUIRE(restored->size() == 2);
+    for (std::size_t j = 0; j < 2; ++j) {
+        const auto& x = restored->at(j);
+        REQUIRE(x.rates.principal->growth == roots[j].rates.principal->growth);
+        REQUIRE(x.rates.principal->angular_frequency ==
+                roots[j].rates.principal->angular_frequency);
+        REQUIRE(x.endpoint_loads.imag.local.back().center.lo == 0x1p-60);
+        REQUIRE(x.endpoint_loads.real.local.front().exponent == -3);
+        REQUIRE(x.endpoint_loads.real.mapping.back() == 0x1p-80);
+        REQUIRE(x.endpoint_loads.imag.solve.front() == 0x1p-90);
+    }
+    const auto again = mode_chunk(binding, *restored, trace, bytes);
+    REQUIRE(again);
+    REQUIRE(*again == *block);
+    REQUIRE_FALSE(mode_chunk(binding, roots, trace, bytes - 1));
+    REQUIRE_FALSE(restore_mode_chunk(*block, binding, 2, trace, bytes - 1));
+    REQUIRE_FALSE(restore_mode_chunk(*block, binding, 1, trace, bytes));
+    auto wrong = binding;
+    ++wrong.stamp.layout;
+    REQUIRE_FALSE(restore_mode_chunk(*block, wrong, 2, trace, bytes));
+    diagonal.front() *= 2;
+    REQUIRE_FALSE(restore_mode_chunk(*block, binding, 2, trace, bytes));
+    diagonal.front() /= 2;
+    ++trial.source[0];
+    REQUIRE_FALSE(restore_mode_chunk(*block, binding, 2, trace, bytes));
+    --trial.source[0];
+    trial.step *= 2;
+    REQUIRE_FALSE(restore_mode_chunk(*block, binding, 2, trace, bytes));
+    trial.step /= 2;
+    std::stop_source cancel;
+    cancel.request_stop();
+    REQUIRE_FALSE(restore_mode_chunk(*block, binding, 2, trace, bytes, cancel.get_token()));
+    auto tight = trace;
+    tight.bytes = bytes;
+    REQUIRE_FALSE(restore_mode_chunk(*block, binding, 2, tight, bytes));
+    auto damaged = *block;
+    damaged.bytes[0] ^= 1;
+    REQUIRE_FALSE(restore_mode_chunk(damaged, binding, 2, trace, bytes));
+    const std::stop_token stop;
+    pg::shell::history_detail::Work work{trace, stop};
+    damaged.sha256 = pg::shell::history_detail::checksum(damaged.bytes, work);
+    REQUIRE_FALSE(restore_mode_chunk(damaged, binding, 2, trace, bytes));
+    damaged = *block;
+    // Last load has 6 solve words before at most 7 padding bytes.
+    std::fill_n(damaged.bytes.end() - 24, 16, 0xff);
+    damaged.sha256 = pg::shell::history_detail::checksum(damaged.bytes, work);
+    REQUIRE_FALSE(restore_mode_chunk(damaged, binding, 2, trace, bytes));
+    auto altered = policy;
+    altered.checks.normalization.observation++;
+    const ModeBinding other{trial, altered, stamp, diagonal, binding.key, binding.origin};
+    REQUIRE_FALSE(restore_mode_chunk(*block, other, 2, trace, bytes));
+    auto shifted = binding;
+    shifted.origin[0].lo = 0x1p-60;
+    REQUIRE_FALSE(restore_mode_chunk(*block, shifted, 2, trace, bytes));
+    auto moved = binding;
+    ++moved.key.basis;
+    REQUIRE_FALSE(restore_mode_chunk(*block, moved, 2, trace, bytes));
+    auto bad = roots;
+    bad[1].endpoint_loads.imag.local[3].exponent = std::numeric_limits<int>::min();
+    REQUIRE_FALSE(mode_chunk(binding, bad, trace, bytes));
+    bad = roots;
+    bad[1].pair.vector.front().real.hi *= -1;
+    REQUIRE_FALSE(mode_chunk(binding, bad, trace, bytes));
+    bad = roots;
+    bad[1].pair.vector.front().real.hi *= 2;
+    REQUIRE_FALSE(mode_chunk(binding, bad, trace, bytes));
+    bad = roots;
+    bad[0].pair.residual_upper = 1.;
+    REQUIRE_FALSE(mode_chunk(binding, bad, trace, bytes));
+    bad = roots;
+    bad[0].endpoint_loads.real.key.trial++;
+    REQUIRE_FALSE(mode_chunk(binding, bad, trace, bytes));
+    tight = trace;
+    tight.nonzeros = 2 * diagonal.size() - 1;
+    REQUIRE_FALSE(restore_mode_chunk(*block, binding, 2, tight, bytes));
+    tight = trace;
+    tight.actions = bytes;
+    REQUIRE_FALSE(restore_mode_chunk(*block, binding, 2, tight, bytes));
+    tight = trace;
+    tight.integer_bits = 1;
+    REQUIRE_FALSE(restore_mode_chunk(*block, binding, 2, tight, bytes));
+    roots[0].pair.pivot++;
+    REQUIRE_FALSE(mode_chunk(binding, roots, trace, bytes));
+    roots[0].pair.pivot--;
+    roots[0].rates.at_static_boundary = true;
+    REQUIRE_FALSE(mode_chunk(binding, roots, trace, bytes));
+    roots[0].rates.at_static_boundary = false;
+    roots[0].endpoint_loads.real.solve[1] = -1;
+    REQUIRE_FALSE(mode_chunk(binding, roots, trace, bytes));
+}
+// Fixed test fingerprints isolate the container and mode payload from the
+// separate product policy for fingerprint generation and compatibility.
+constexpr auto mode_file_bytes = 1ULL << 20;
+constexpr ManifestLimits mode_manifest{
+    uvlas::app::acquisition.input, 32ULL << 20, 2, 1, mode_file_bytes, mode_file_bytes};
+namespace mode_disk = uvlas::io::checkpoint_detail;
+constexpr mode_disk::DirectoryLimits mode_plan{mode_manifest, 32, 32, 1ULL << 26, 1ULL << 26};
+Fingerprints mode_ids() {
+    Fingerprints ids{};
+    for (std::size_t j = 0; j < ids.size(); ++j)
+        ids[j].fill(static_cast<unsigned char>(j + 1));
+    return ids;
+}
+FlutterTrial mode_trial(const PlateFields& data) {
+    REQUIRE(data.window);
+    return {data.source.digest, data.requirements.digest, data.window->step, data.branch, 4, 0, {},
+            data.speed};
+}
+TEST_CASE("Write checked modes to a committed directory", "[.mode-write][IO4-06][J1-D07]") {
+    uvlas::numeric::EigenStamp stamp{};
+    auto point = native_point("solve-flutter-scales-free-zero", &stamp, 6);
+    const auto& h = point->history();
+    const auto trial = mode_trial(h.input().plate().input().data());
+    const ModeBinding binding{
+        trial, point->policy(), stamp, point->diagonal(), h.endpoint_key(), h.endpoint().origin};
+    const auto roots = manufactured_modes(binding);
+    const auto chunk = mode_chunk(binding, roots, trace, mode_file_bytes);
+    REQUIRE(chunk);
+    REQUIRE(mode_disk::commit(std::filesystem::current_path(), 4, mode_ids(), std::span{&*chunk, 1},
+                              mode_plan));
+}
+auto track_search(const std::string& label) {
+    const auto dir = std::filesystem::path(UVLAS_PLATE_INPUTS);
+    auto source = uvlas::app::load_case(dir / (label + ".json"));
+    REQUIRE(source);
+    const auto& host = uvlas::app::acquisition;
+    const StaticFileLimits files{
+        {{1}, {2}, host.input, host.input, host.catalog, cap, prep, 500000000},
+        host.manifest,
+        host.manifest,
+        host.manifest,
+        256 * 1024};
+    auto search = prepare_flutter_search(*source, dir / (label + ".si"), files);
+    REQUIRE(search);
+    return search;
+}
+TEST_CASE("Half-step comparison retains the common physical displacement space",
+          "[IO4-06][J1-D07][N4-08]") {
+    namespace num = uvlas::numeric;
+    const checkpoint_detail::RequirementLimits rows{10000, 1ULL << 24, 10000000, admission.each};
+    const num::SubspaceLimits bounds{{2, 100000}, trace.integer_bits, trace.bytes};
+    const auto budget =
+        num::ExecutionBudget::start(num::ExecutionBudget::Clock::now(), {120000000000ULL, 100});
+    REQUIRE(budget);
+    const auto restore = [&](const std::string& stem, unsigned speed, std::size_t order,
+                             bool reverse = false) {
+        const std::string label = "solve-flutter-" + stem + "free-plus";
+        CAPTURE(label, speed);
+        auto input = flutter_point(label, 1, speed, FlutterProgress(*budget));
+        REQUIRE(input);
+        auto search = track_search(label);
+        auto d = history_diagonal(*input, *budget, admission.each, trace.bytes);
+        REQUIRE(d);
+        REQUIRE(d->size() == order);
+        auto policy = read_flutter_arnoldi(*input, order, admission);
+        REQUIRE(policy);
+        const auto& data = input->plate().input().data();
+        const auto trial = mode_trial(data);
+        const ModeBinding binding{trial, *policy,         {3, 8, 4, 1, 2, 3, 4, 5},
+                                  *d,    {3, 4, 1, 5, 8}, {}};
+        auto modes = manufactured_modes(binding, order);
+        if (policy->nev == 4) {
+            auto additional = manufactured_modes(binding, order, true, true);
+            modes.insert(modes.begin(), std::make_move_iterator(additional.begin()),
+                         std::make_move_iterator(additional.end()));
+        }
+        if (reverse || stem == "mac-refined-")
+            std::ranges::reverse(modes);
+        const auto saved = mode_chunk(binding, modes, trace, mode_file_bytes);
+        REQUIRE(saved);
+        auto roots = restore_mode_chunk(*saved, binding, modes.size(), trace, mode_file_bytes);
+        REQUIRE(roots);
+        FlutterTrack track{trace, {modes.size(), bounds.search.actions}};
+        auto added = track.restore(*search, *input, binding, *budget, std::move(*roots));
+        if (!added)
+            FAIL(added.error().operation.data()
+                 << " code " << static_cast<int>(added.error().code));
+        auto cfg = run_limits();
+        cfg.wake_intervals = data.window->intervals;
+        auto controls = history_controls(cfg);
+        const auto tolerance = material_transport(input->numerics(), trial.step);
+        REQUIRE(tolerance);
+        controls.endpoint.flow.growth.transport = *tolerance;
+        struct Owner {
+            StaticInput input;
+            FlutterSearch search;
+            FlutterTrack track;
+            StaticRunLimits cfg;
+            j1::TransientControls controls;
+            RefinementPoint view() const& {
+                return {input, search, track.points().front(), cfg, controls};
+            }
+        };
+        return Owner{std::move(*input), std::move(*search), std::move(track), std::move(cfg),
+                     std::move(controls)};
+    };
+    {
+        const auto baseline = restore("krylov-", 6, 908);
+        const auto more = restore("krylov-count-", 6, 908);
+        const auto larger = restore("krylov-large-", 6, 908);
+        const auto changed = restore("krylov-count-changed-", 6, 908);
+        constexpr auto count = RefinementAxis::RequestedRoots;
+        constexpr auto space = RefinementAxis::KrylovDimension;
+        const auto x = baseline.view(), y = more.view(), z = larger.view();
+        REQUIRE(x.point.roots.size() == 2);
+        REQUIRE(y.point.roots.size() == 4);
+        const num::RootGroup retained{{1, 0}, {3, 2}};
+        const auto paired = compare_steps(x, y, trace, rows, bounds, {}, count, &retained);
+        if (!paired)
+            FAIL(paired.error().operation.data() << " " << static_cast<int>(paired.error().code));
+        REQUIRE(paired->displacement.angles == std::vector{num::AngleDecision::Within});
+        REQUIRE(paired->pairs.size() == 4);
+        for (std::size_t k = 0; k < 4; ++k) {
+            const auto& pair = paired->pairs[k];
+            REQUIRE(pair.coarse == k / 2);
+            REQUIRE(pair.fine == 2 + k % 2);
+            REQUIRE(pair.growth_difference);
+            REQUIRE(pair.growth_difference->lower == 0);
+            REQUIRE(pair.growth_difference->upper == 0);
+            REQUIRE(paired->loads(x.point, y.point, k, trace));
+            REQUIRE_FALSE(paired->loads(x.point, z.point, k, trace));
+        }
+        REQUIRE(compare_steps(x, z, trace, rows, bounds, {}, space));
+        REQUIRE_FALSE(compare_steps(z, x, trace, rows, bounds, {}, space));
+        REQUIRE_FALSE(compare_steps(x, x, trace, rows, bounds, {}, space));
+        REQUIRE_FALSE(compare_steps(x, y, trace, rows, bounds, {}, count));
+        REQUIRE_FALSE(compare_steps(x, y, trace, rows, bounds, {}, space, &retained));
+        REQUIRE_FALSE(compare_steps(x, changed.view(), trace, rows, bounds, {}, count, &retained));
+        REQUIRE_FALSE(compare_steps(z, y, trace, rows, bounds, {}, count, &retained));
+        REQUIRE_FALSE(
+            compare_steps(x, y, trace, rows, bounds, {}, RefinementAxis::Duration, &retained));
+        for (const num::RootGroup& invalid :
+             {num::RootGroup{{0, 0}, {2, 3}}, num::RootGroup{{0, 1}, {2, 2}},
+              num::RootGroup{{0, 1}, {2, 4}}, num::RootGroup{{0}, {2, 3}}, num::RootGroup{}}) {
+            REQUIRE_FALSE(compare_steps(x, y, trace, rows, bounds, {}, count, &invalid));
+        }
+        std::stop_source cancelled;
+        cancelled.request_stop();
+        const auto stopped =
+            compare_steps(x, y, trace, rows, bounds, cancelled.get_token(), count, &retained);
+        REQUIRE_FALSE(stopped);
+        REQUIRE(stopped.error().code == num::Code::Cancelled);
+    }
+    const auto coarse = restore("", 6, 908);
+    auto fine = restore("refined-", 6, 948);
+    const auto a = coarse.view(), b = fine.view();
+    const auto longer = restore("long-", 6, 928);
+    const auto twice = restore("double-", 6, 948);
+    const auto duration = [&](RefinementPoint x, RefinementPoint y) {
+        return compare_steps(x, y, trace, rows, bounds, {}, RefinementAxis::Duration);
+    };
+    for (const auto& extended : {longer.view(), twice.view()}) {
+        const auto retained = duration(a, extended);
+        if (!retained)
+            FAIL(retained.error().operation.data()
+                 << " code " << static_cast<int>(retained.error().code));
+        REQUIRE(retained->pairs.size() == 4);
+        REQUIRE(retained->displacement.angles == std::vector{num::AngleDecision::Within});
+        for (const auto& pair : retained->pairs) {
+            REQUIRE(pair.growth_difference);
+            REQUIRE(pair.growth_difference->lower == 0);
+            REQUIRE(pair.growth_difference->upper == 0);
+        }
+        REQUIRE(retained->loads(a.point, extended.point, 0, trace));
+        REQUIRE_FALSE(compare_steps(a, extended, trace, rows, bounds));
+        REQUIRE_FALSE(duration(extended, a));
+    }
+    auto left = duration(a, longer.view()), right = duration(longer.view(), twice.view());
+    REQUIRE(left);
+    REQUIRE(right);
+    using T = ChangeTrend;
+    const auto trend = [&](std::size_t i, std::size_t j) {
+        return compare_three_levels({*left, i}, {*right, j}, a.point, longer.view().point,
+                                    twice.view().point, trace);
+    };
+    for (std::size_t i = 0; i < 4; ++i)
+        for (std::size_t j = 0; j < 4; ++j) {
+            const auto result = trend(i, j);
+            if (i % 2 != j / 2) {
+                REQUIRE_FALSE(result);
+                REQUIRE(result.error().code == num::Code::StaleGeneration);
+                continue;
+            }
+            REQUIRE(result);
+            REQUIRE(result->growth == T::Unchanged);
+            const bool same = i / 2 == i % 2 && j / 2 == j % 2;
+            REQUIRE(result->turns.has_value() == same);
+            REQUIRE(result->angular_frequency == (same ? T::Unchanged : T::Unresolved));
+        }
+    const auto reordered = restore("long-", 6, 928, true);
+    const auto shifted = duration(reordered.view(), twice.view());
+    REQUIRE(shifted);
+    REQUIRE_FALSE(compare_three_levels({*left, 0}, {*shifted, 0}, a.point, longer.view().point,
+                                       twice.view().point, trace));
+    REQUIRE_FALSE(left->loads(a.point, reordered.view().point, 0, trace));
+    TrackedSpectrum altered{};
+    altered.trial = longer.view().point.trial;
+    altered.roots = longer.view().point.roots;
+    altered.roots[0].pair.vector.front().real.lo += 0x1p-100;
+    REQUIRE_FALSE(left->loads(a.point, altered, 0, trace));
+    REQUIRE_FALSE(trend(4, 0));
+    REQUIRE_FALSE(trend(0, 4));
+    std::stop_source interrupted;
+    interrupted.request_stop();
+    const auto cancelled_trend =
+        compare_three_levels({*left, 0}, {*right, 0}, a.point, longer.view().point,
+                             twice.view().point, trace, interrupted.get_token());
+    REQUIRE_FALSE(cancelled_trend);
+    REQUIRE(cancelled_trend.error().code == num::Code::Cancelled);
+    ++left->fine_source.stamp.generation;
+    REQUIRE_FALSE(trend(0, 0));
+    --left->fine_source.stamp.generation;
+    right->axis = RefinementAxis::Step;
+    REQUIRE_FALSE(trend(0, 0));
+    right->axis = RefinementAxis::Duration;
+    // Feed exact differences and overlapping enclosures into the classifier.
+    using I = num::RateInterval;
+    const auto check_trend = [&](I x, I y, T expected) {
+        left->pairs[0].growth_difference = x;
+        right->pairs[0].growth_difference = y;
+        left->pairs[0].phase->angular_difference = x;
+        right->pairs[0].phase->angular_difference = y;
+        const auto result = trend(0, 0);
+        REQUIRE(result);
+        REQUIRE(result->growth == expected);
+        REQUIRE(result->angular_frequency == expected);
+    };
+    left->pairs[0].growth_difference = I{2, 1};
+    auto invalid = trend(0, 0);
+    REQUIRE_FALSE(invalid);
+    REQUIRE(invalid.error().code == num::Code::InvalidInput);
+    auto trend_limits = trace;
+    trend_limits.integer_bits = 1;
+    const auto limited_trend = compare_three_levels(
+        {*left, 0}, {*right, 0}, a.point, longer.view().point, twice.view().point, trend_limits);
+    REQUIRE_FALSE(limited_trend);
+    REQUIRE(limited_trend.error().code == num::Code::ResourceExceeded);
+    check_trend({-4, -3}, {-2, -1}, T::Shrinking);
+    check_trend({1, 2}, {3, 4}, T::Growing);
+    check_trend({-2, -1}, {-4, -3}, T::Growing);
+    check_trend({3, 4}, {1, 2}, T::Shrinking);
+    check_trend({-2, -1}, {1, 2}, T::Reversed);
+    check_trend({1, 2}, {0, 0}, T::Settled);
+    check_trend({0, 0}, {1, 2}, T::Departed);
+    check_trend({1, 1}, {1, 1}, T::Equal);
+    check_trend({1, 2}, {2, 3}, T::Unresolved);
+    check_trend({0, 1}, {2, 3}, T::Unresolved);
+    left->pairs[0].phase->coarse_turns = 1;
+    right->pairs[0].phase->coarse_turns = -1;
+    const auto lifted = trend(0, 0);
+    REQUIRE(lifted);
+    REQUIRE(lifted->turns);
+    REQUIRE(lifted->turns->first == 0);
+    REQUIRE(lifted->turns->middle == -1);
+    right->pairs[0].phase->coarse_turns = 2;
+    REQUIRE_FALSE(trend(0, 0));
+    const auto two = restore("two-", 6, 908), four = restore("four-", 6, 948),
+               eight = restore("eight-", 6, 1028);
+    auto h1 = compare_steps(two.view(), four.view(), trace, rows, bounds);
+    auto h2 = compare_steps(four.view(), eight.view(), trace, rows, bounds);
+    REQUIRE(h1);
+    REQUIRE(h2);
+    // The synthetic multipliers are +/-i, so switching conjugates on
+    // each edge changes the winding on both time refinements.
+    for (std::size_t i = 0; i < 4; ++i)
+        for (std::size_t j = 0; j < 4; ++j) {
+            const auto result = compare_three_levels({*h1, i}, {*h2, j}, two.view().point,
+                                                     four.view().point, eight.view().point, trace);
+            if (i % 2 != j / 2) {
+                REQUIRE_FALSE(result);
+                continue;
+            }
+            REQUIRE(result);
+            REQUIRE(result->turns);
+            REQUIRE(result->growth == T::Growing);
+            const int x = two.view().point.roots[i / 2].pair.eigenvalue.imag.hi > 0 ? 1 : -1;
+            const int y = four.view().point.roots[i % 2].pair.eigenvalue.imag.hi > 0 ? 1 : -1;
+            const int z = eight.view().point.roots[j % 2].pair.eigenvalue.imag.hi > 0 ? 1 : -1;
+            const int p = x == y ? 0 : y, q = y == z ? 0 : z;
+            REQUIRE(result->turns->middle == q);
+            REQUIRE(result->turns->first == p + 2 * q);
+            REQUIRE(result->angular_frequency == (x == y ? T::Growing : T::Reversed));
+        }
+    REQUIRE_FALSE(duration(a, a));
+    REQUIRE_FALSE(duration(a, b));
+    REQUIRE_FALSE(duration(restore("window-", 6, 908).view(), longer.view()));
+    REQUIRE_FALSE(duration(restore("wind-", 6, 908).view(), longer.view()));
+    REQUIRE_FALSE(duration(restore("si-", 6, 908).view(), longer.view()));
+    REQUIRE_FALSE(duration(restore("search-", 6, 908).view(), longer.view()));
+    const auto compared = compare_displacements(a, b, trace, rows, bounds);
+    if (!compared)
+        FAIL(compared.error().operation.data()
+             << " code " << static_cast<int>(compared.error().code));
+    REQUIRE(compared->groups.size() == 1);
+    REQUIRE(compared->groups.front().reference == std::vector<std::size_t>{0, 1});
+    REQUIRE(compared->groups.front().observed == std::vector<std::size_t>{0, 1});
+    REQUIRE(compared->angles == std::vector{num::AngleDecision::Within});
+    const auto phases = compare_steps(a, b, trace, rows, bounds);
+    REQUIRE(phases);
+    REQUIRE(phases->pairs.size() == 4);
+    for (std::size_t k = 0; k < 4; ++k) {
+        const auto& link = phases->pairs[k];
+        REQUIRE(link.group == 0);
+        REQUIRE(link.coarse == k / 2);
+        REQUIRE(link.fine == k % 2);
+        REQUIRE(link.growth_difference);
+        REQUIRE(link.growth_difference->lower > 0);
+        REQUIRE(link.growth_difference->upper <
+                Rational(1, boost::multiprecision::cpp_int(1) << 67));
+        REQUIRE(link.phase);
+        const auto load = phases->loads(a.point, b.point, k, trace);
+        REQUIRE(load);
+        // The opposite signs change the complex phase, not the axis.
+        // The exact vectors, before adding widths, are collinear.
+        for (const auto* channel : {&load->force, &load->moment}) {
+            REQUIRE(channel->mac);
+            REQUIRE(channel->mac->lower > 0);
+            REQUIRE(channel->mac->lower < 1);
+            REQUIRE(channel->mac->upper == 1);
+            if (link.coarse == link.fine) {
+                REQUIRE(channel->transfer);
+                REQUIRE(channel->transfer->real.lower > 0);
+                REQUIRE(channel->transfer->imag.lower <= 0);
+                REQUIRE(channel->transfer->imag.upper >= 0);
+            }
+        }
+        // Both manufactured spectra use ±i. For opposite signs the
+        // coarse frequency must wrap by one turn relative to the fine.
+        const int turns = link.coarse == link.fine ? 0 : link.fine == 0 ? 1 : -1;
+        REQUIRE(link.phase->coarse_turns == turns);
+        const auto& c = link.phase->coarse_hz;
+        const auto& f = link.phase->fine_hz;
+        const auto hz = turns == 0 ? 1 : 3;
+        REQUIRE(c.lower <= hz);
+        REQUIRE(c.upper >= hz);
+        REQUIRE(f.lower <= 2);
+        REQUIRE(f.upper >= 2);
+    }
+    REQUIRE_FALSE(phases->loads(b.point, a.point, 0, trace));
+    REQUIRE_FALSE(phases->loads(a.point, b.point, 4, trace));
+    REQUIRE_FALSE(phases->loads(a.point, restore("duration-", 6, 928).view().point, 0, trace));
+    // A unit MAC threshold separates independent complex conjugates, including
+    // when the fine spectrum was saved in the opposite order.
+    const auto strong_a = restore("mac-", 6, 908), strong_b = restore("mac-refined-", 6, 948);
+    const auto strong = compare_steps(strong_a.view(), strong_b.view(), trace, rows, bounds);
+    REQUIRE(strong);
+    REQUIRE(strong->pairs.size() == 2);
+    for (const auto& link : strong->pairs) {
+        REQUIRE(link.coarse != link.fine);
+        REQUIRE(link.phase);
+        REQUIRE(link.phase->coarse_turns == 0);
+    }
+    for (std::size_t k = 0; k < strong->pairs.size(); ++k) {
+        const auto load = strong->loads(strong_a.view().point, strong_b.view().point, k, trace);
+        REQUIRE(load);
+        REQUIRE(load->force.transfer);
+        REQUIRE(load->moment.transfer);
+        REQUIRE(load->force.transfer->real.lower > 0);
+        REQUIRE(load->moment.transfer->real.lower > 0);
+    }
+    REQUIRE(strong->displacement.groups.size() == 2);
+    for (std::size_t i = 0; i < 2; ++i) {
+        const auto& g = strong->displacement.groups[i];
+        REQUIRE(g.reference.size() == 1);
+        REQUIRE(g.observed == std::vector<std::size_t>{1 - g.reference[0]});
+        REQUIRE(strong->displacement.angles.at(i) == num::AngleDecision::Within);
+    }
+    // Cross-step matches must never relax the ordinary same-Case gate.
+    REQUIRE_FALSE(
+        FlutterMode::match(a.point.modes, b.point.modes, a.search, bounds.search, bounds.bits));
+    const auto ids = [&](RefinementPoint p) {
+        return flutter_fingerprints(p.input, p.cfg, p.controls, std::nullopt, trace, rows);
+    };
+    const auto old = ids(a), now = ids(b);
+    REQUIRE(old);
+    REQUIRE(now);
+    REQUIRE(old->at(4) != now->at(4));
+    const auto stale = [&](RefinementPoint l, RefinementPoint r) {
+        const auto rejected = compare_displacements(l, r, trace, rows, bounds);
+        REQUIRE_FALSE(rejected);
+        REQUIRE(rejected.error().code == Code::StaleGeneration);
+    };
+    stale(a, a);
+    stale(b, a);
+    stale(a, {b.input, b.search, a.point, b.cfg, b.controls});
+    stale(restore("", 7, 908).view(), b);
+    stale(a, restore("duration-", 6, 928).view());
+    for (auto label : {"law-", "wind-", "window-", "si-", "search-", "support-"}) {
+        CAPTURE(label);
+        stale(restore(label, 6, 908).view(), b);
+    }
+    fine.search.mac_minimum = 1;
+    stale(a, b);
+    fine.search.mac_minimum = 0;
+    fine.controls.endpoint.flow.growth.transport->trapezoid[0] += 1.;
+    stale(a, b);
+    std::stop_source cancel;
+    cancel.request_stop();
+    const auto stopped = compare_displacements(a, b, trace, rows, bounds, cancel.get_token());
+    REQUIRE_FALSE(stopped);
+    REQUIRE(stopped.error().code == Code::Cancelled);
+    auto small = bounds;
+    small.search.roots = 1;
+    const auto denied = compare_displacements(a, b, trace, rows, small);
+    REQUIRE_FALSE(denied);
+    REQUIRE(denied.error().code == Code::ResourceExceeded);
+}
+TEST_CASE("Read checked modes without solving the previous equilibrium",
+          "[.mode-read][IO4-06][J1-D07]") {
+    const auto root = std::filesystem::current_path();
+    const std::string label = "solve-flutter-scales-free-zero";
+    const auto search = track_search(label);
+    const auto clock = uvlas::numeric::ExecutionBudget::start(
+        uvlas::numeric::ExecutionBudget::Clock::now(), {120000000000ULL, 100});
+    REQUIRE(clock);
+    const auto input = flutter_point(label, 1, 6, FlutterProgress(*clock));
+    REQUIRE(input);
+    const auto& data = input->plate().input().data();
+    const auto trial = mode_trial(data);
+    const auto policy = read_flutter_arnoldi(*input, 908, admission);
+    REQUIRE(policy);
+    // Independent expected layout, stamp and origin of this fixture. Do not
+    // consult the previous solver, a reconstructed history or saved scales.
+    std::array<double, 908> d{};
+    for (std::size_t i = 0; i < d.size(); ++i)
+        d[i] = fixture_scale(i);
+    for (const auto& q : data.moment_origin)
+        REQUIRE(q == 0);
+    // The operating trial starts at 6. material_model and CaseHistory
+    // each advance its trial ID once, independently of attempt number 4.
+    const ModeBinding binding{trial, *policy, {3, 8, 4, 1, 2, 3, 4, 5}, d, {3, 4, 1, 5, 8}, {}};
+    auto saved = mode_disk::acquire_selected(root / "checkpoint-4", mode_ids(), mode_plan);
+    REQUIRE(saved);
+    REQUIRE(saved->saved.number == 4);
+    REQUIRE(saved->chunks.size() == 1);
+    auto operating = binding;
+    operating.key.trial = operating.stamp.trial = 6;
+    const auto wrong =
+        restore_mode_chunk(saved->chunks.front(), operating, 2, trace, mode_file_bytes);
+    REQUIRE_FALSE(wrong);
+    REQUIRE(wrong.error().code == Code::CheckpointIncompatible);
+    auto restored = restore_mode_chunk(saved->chunks.front(), binding, 2, trace, mode_file_bytes);
+    REQUIRE(restored);
+    REQUIRE(restored->size() == 2);
+    for (std::size_t i = 0; i < 2; ++i) {
+        const auto& x = restored->at(i);
+        const auto sign = i == 0 ? 1. : -1.;
+        REQUIRE(x.pair.eigenvalue.imag.lo == sign * 0x1p-70);
+        REQUIRE(x.rates.principal);
+        REQUIRE(x.rates.principal->growth.lower > 0);
+        REQUIRE(x.endpoint_loads.imag.local.back().center.hi == -sign);
+        REQUIRE(x.endpoint_loads.real.mapping.front() == 0x1p-80);
+    }
+    FlutterTrack track{trace, {2, 100000}};
+    REQUIRE(track.restore(*search, *input, binding, *clock, std::move(*restored)));
+    REQUIRE(track.points().size() == 1);
+    REQUIRE(track.points().front().modes.size() == 2);
+    REQUIRE_FALSE(track.points().front().regularity);
+    auto encoded = mode_chunk(binding, track.points().front().roots, trace, mode_file_bytes);
+    REQUIRE(encoded);
+    REQUIRE(*encoded == saved->chunks.front());
+    REQUIRE(mode_disk::commit(root, 5, mode_ids(), std::span{&*encoded, 1}, mode_plan));
+}
+namespace {
+void capture_test_point(const std::string& label, const FlutterTrial& trial,
+                        FlutterProgress& progress, CaseHistory::Parent& parent, FlutterQueue& queue,
+                        FlutterTrack& track, uvlas::app::FlutterArchive& archive, bool crossing,
+                        std::vector<TrackedSpectrum>* synthetic) {
+    namespace num = uvlas::numeric;
+    auto input = flutter_point(label, trial.branch, trial.speed, progress);
+    REQUIRE(input);
+    if (!progress.window()) {
+        const auto clock = num::ExecutionBudget::start(progress.start, input->numerics().execution);
+        REQUIRE(clock);
+        progress = FlutterProgress(*clock);
+    }
+    auto cfg = run_limits();
+    cfg.wake_intervals = input->plate().input().data().window->intervals;
+    const auto controls = history_controls(cfg);
+    const uvlas::coupled::transfer::Key k{1, trial.attempt, input->plate().input().data().shell, 1,
+                                          1};
+    auto result = parent
+                      ? CaseHistory::continue_flutter(std::move(*input), k, cfg, controls, *parent)
+                      : CaseHistory::prepare_flutter(std::move(*input), k, cfg, controls);
+    REQUIRE(result);
+    auto& h = **result;
+    const auto used = h.execution();
+    REQUIRE(used);
+    progress.iterations += used->spent.iterations;
+    parent = h.anchor();
+    const auto key = h.endpoint_key();
+    auto d = h.history_diagonal(admission.each, trace.bytes);
+    REQUIRE(d);
+    const auto policy = read_flutter_arnoldi(h.input(), h.order(), admission);
+    REQUIRE(policy);
+    const ModeBinding binding{trial, *policy, {key.model, key.trial, key.generation, 1, 1, 1, 1, 1},
+                              *d,    key,     h.endpoint().origin};
+    // Synthetic regularity and right pairs are confined to these tests.
+    // Reverse the two conjugates on the growing side of a group crossing.
+    auto roots = manufactured_modes(binding, h.order(), crossing && !trial.parent);
+    if (policy->nev == 4) {
+        auto extra = manufactured_modes(binding, h.order(), true, true);
+        roots.insert(roots.begin(), std::make_move_iterator(extra.begin()),
+                     std::make_move_iterator(extra.end()));
+    }
+    if (crossing && trial.parent)
+        std::ranges::reverse(roots);
+    const auto n = regular_spectrum_order(h.input());
+    REQUIRE(n);
+    const CaseHistory::Regularity proof{
+        {num::BranchKind::Regular, {*n, *n}, {*n, *n}, Rational(17, 31)}, 4096, 321};
+    if (synthetic) {
+        TrackedSpectrum point{trial, roots, {}, {}, {}, proof};
+        for (const auto& root_mode : point.roots) {
+            auto field = FlutterMode::prepare(h, root_mode.pair, binding.stamp, trace);
+            REQUIRE(field);
+            point.modes.push_back(std::move(*field));
+        }
+        synthetic->push_back(std::move(point));
+    }
+    REQUIRE(track.append(
+        archive.search, trial, h, binding.stamp, roots.size(),
+        [&](std::size_t i) -> num::Result<CheckedMode> { return std::move(roots.at(i)); }, {},
+        proof));
+    REQUIRE(archive.capture(h, binding, track.points().back(), {}));
+    REQUIRE(queue.submit(trial, trial.from ? FlutterReport::Corrected : FlutterReport::Seed));
+}
+void save_two_point_session(const std::filesystem::path& root, const std::string& label,
+                            std::vector<TrackedSpectrum>* synthetic = nullptr, unsigned first = 6) {
+    namespace app = uvlas::app;
+    namespace fs = std::filesystem;
+    auto source = app::load_case(root / "case.json");
+    REQUIRE(source);
+    FlutterProgress progress;
+    auto session =
+        app::prepare_flutter_session(*source, root / "source.si", nullptr, progress.start);
+    if (!session)
+        FAIL(session.error().operation.data());
+    REQUIRE(session->archive);
+    auto& archive = *session->archive;
+    auto queue = FlutterQueue::make(archive.search, archive.queue);
+    REQUIRE(queue);
+    FlutterTrack track{trace, {4, 100000}};
+    CaseHistory::Parent parent;
+    for (unsigned speed : {first, first + 1}) {
+        auto next = queue->next();
+        REQUIRE(next);
+        REQUIRE(*next);
+        const auto& trial = **next;
+        REQUIRE(trial.speed == speed);
+        capture_test_point(label, trial, progress, parent, *queue, track, archive, false,
+                           synthetic);
+        auto saved = archive.publish(*queue, track, progress, {});
+        if (!saved)
+            FAIL(saved.error().operation.data()
+                 << " code " << static_cast<int>(saved.error().code));
+        REQUIRE(fs::exists(root / "history") == (speed == first + 1));
+    }
+    REQUIRE(fs::is_directory(root / "history" / "checkpoint-2"));
+    REQUIRE_FALSE(archive.publish(*queue, track, progress, {}));
+}
+} // namespace
+TEST_CASE("A fresh process rechecks both groups and visits only pending branch points",
+          "[.flutter-group-process][CS-02][J1-D07][J1-D08][IO4-06]") {
+    namespace app = uvlas::app;
+    namespace fs = std::filesystem;
+    namespace num = uvlas::numeric;
+    const auto root = fs::current_path();
+    const auto si = root / "source.si";
+    const auto checked = app::load_case(root / "case.json");
+    REQUIRE(checked);
+    const auto validated = num::ExecutionBudget::Clock::now();
+    auto session = app::prepare_flutter_session(*checked, si, nullptr, validated);
+    REQUIRE(session);
+    REQUIRE(session->archive);
+    auto& archive = *session->archive;
+    const auto capacity = archive.limits.manifest.chunk_bytes;
+    // Synthetic qualifications only. The public archive takes no such
+    // evidence, and must not consume this as a physically certified run.
+    const FlutterScanEvidence evidence{
+        [](const TrackedSpectrum& p, std::size_t j) -> num::Result<ModeQualification> {
+            return ModeQualification{Rational(0x1p-75),
+                                     p.roots.at(j).rates.kind == num::RootKind::Oscillatory};
+        },
+        {},
+        [](const TrackedSpectrum& a, const TrackedSpectrum& b,
+           const num::RootGroup& group) -> num::Result<bool> {
+            return a.trial.branch == b.trial.branch && a.trial.attempt == b.trial.parent &&
+                   group.reference.size() == 2 && group.observed.size() == 2;
+        }};
+    FlutterTrack track{trace, {2, 100000}};
+    auto queue = FlutterQueue::make(archive.search, archive.queue);
+    REQUIRE(queue);
+    std::vector<CaseHistory::Parent> parents(archive.search.covered_branches.size());
+    REQUIRE(parents.size() == 2);
+    FlutterProgress progress;
+    progress.start = validated;
+    const std::string label = "solve-flutter-visit-group-free-zero";
+    std::uint64_t cut{};
+    std::vector<CheckpointChunk> prefix;
+    if (fs::exists(root / "restart")) {
+        std::ifstream file_in(root / "restart");
+        REQUIRE(file_in >> cut);
+        REQUIRE(cut >= 1);
+        REQUIRE(cut <= 4);
+        const auto input = flutter_point(label, 1, 6, progress);
+        REQUIRE(input);
+        auto saved = acquire_flutter(root / ("checkpoint-" + std::to_string(cut)), archive.ids,
+                                     archive.limits, FlutterContents::AllPoints, validated,
+                                     input->numerics().execution);
+        REQUIRE(saved);
+        REQUIRE(saved->saved.number == cut);
+        auto resumed =
+            app::restore_sweep(*checked, si, saved->schedule, saved->spectra, saved->points,
+                               saved->budget, capacity, {}, CaseHistory::AnchorSlot::Trial);
+        if (!resumed)
+            FAIL(resumed.error().operation.data()
+                 << " code " << static_cast<int>(resumed.error().code));
+        REQUIRE(resumed->trials.size() == cut);
+        queue = resume_flutter_queue(archive.search, archive.queue, resumed->trials,
+                                     saved->schedule, trace, capacity);
+        REQUIRE(queue);
+        parents = std::move(resumed->parents);
+        track = std::move(resumed->track);
+        progress = FlutterProgress(saved->budget);
+        prefix = std::move(saved->critical);
+        REQUIRE_FALSE(restore_flutter_scan_chunks(prefix, track, archive.queue, trace, capacity));
+        REQUIRE(resume_flutter_group_scans(prefix, cut, track, archive.queue, trace, capacity,
+                                           evidence));
+        archive.points = std::move(saved->points);
+        archive.spectra = std::move(saved->spectra);
+        for (const auto* blocks : {&archive.points, &archive.spectra})
+            for (const auto& chunk : *blocks) {
+                REQUIRE(chunk.bytes.size() <= archive.remaining);
+                archive.remaining -= chunk.bytes.size();
+            }
+    }
+    std::ofstream visited(root / "visited");
+    for (;;) {
+        auto next = queue->next();
+        REQUIRE(next);
+        if (!*next)
+            break;
+        const auto& t = **next;
+        REQUIRE(t.attempt == track.points().size() + 1);
+        REQUIRE(t.attempt > cut);
+        visited << t.attempt << '\n';
+        const auto& branches = archive.search.covered_branches;
+        const auto index = std::ranges::find(branches, t.branch) - branches.begin();
+        auto& parent = parents.at(static_cast<std::size_t>(index));
+        REQUIRE(bool(parent) == t.from.has_value());
+        capture_test_point(label, t, progress, parent, *queue, track, archive, true, nullptr);
+        auto scans = flutter_scan_chunks(track, archive.queue, trace, capacity, {}, evidence);
+        REQUIRE(scans);
+        auto budget = progress.checkpoint_budget();
+        REQUIRE(budget);
+        auto published =
+            commit_flutter(root, t.attempt, archive.ids, archive.search, *queue, archive.points,
+                           archive.spectra, *scans, *budget, trace, archive.limits);
+        if (!published)
+            FAIL(published.error().operation.data()
+                 << " code " << static_cast<int>(published.error().code));
+    }
+    for (const auto& point : track.points()) {
+        REQUIRE(point.conjugates.real.empty());
+        REQUIRE(point.conjugates.nonreal.size() == 1);
+        const auto& family = point.conjugates.nonreal.front();
+        REQUIRE(family.balanced());
+        REQUIRE(family.positive.size() == 1);
+        REQUIRE(family.positive.front() == (point.trial.parent ? 1 : 0));
+        REQUIRE(family.direction == DirectionEvidence::ExactConjugate);
+    }
+    REQUIRE(track.points().size() == 4);
+    std::vector<GroupCriticalScan> groups;
+    if (cut) {
+        auto resumed = resume_flutter_group_scans(prefix, cut, track, archive.queue, trace,
+                                                  capacity, evidence);
+        REQUIRE(resumed);
+        groups = std::move(*resumed);
+    } else {
+        for (unsigned seed : {1U, 2U}) {
+            auto full =
+                track.scan_groups(seed, archive.queue, evidence.qualify, evidence.confirm_group);
+            REQUIRE(full);
+            groups.push_back(std::move(*full));
+        }
+    }
+    REQUIRE(groups.size() == 2);
+    std::ofstream out(root / "intervals");
+    for (const auto& g : groups) {
+        REQUIRE_FALSE(g.interrupted);
+        REQUIRE(g.intervals.size() == 1);
+        const auto& hit = g.intervals.front();
+        REQUIRE(hit.lower.speed == 6);
+        REQUIRE(hit.upper.speed == 7);
+        REQUIRE(hit.lower.growth.upper < 0);
+        REQUIRE(hit.upper.growth.lower > 0);
+        out << g.seed.branch << ' ' << g.seed.attempt << '\n';
+        for (const auto* end : {&hit.lower, &hit.upper}) {
+            REQUIRE(end->members == std::vector<std::size_t>{0, 1});
+            out << end->attempt << ' ' << end->speed << ' ' << end->growth.lower << ' '
+                << end->growth.upper << '\n';
+        }
+    }
+    REQUIRE(out.flush().good());
+    REQUIRE(visited.flush().good());
+}
+
+TEST_CASE("Prepare a two-point archive for the public flutter resume test",
+          "[.public-flutter-save][CS-02][CS-03][IO4-06][J1-D08]") {
+    save_two_point_session(std::filesystem::current_path(), "solve-flutter-archive-free-zero");
+}
+TEST_CASE("Prepare a two-point archive with an offset moment origin and backward check",
+          "[.public-flutter-offset][CS-02][CS-03][IO4-06][J1-D08]") {
+    save_two_point_session(std::filesystem::current_path(),
+                           "solve-flutter-archive-offset-free-zero");
+}
+TEST_CASE("Prepare a completed continuation with no physical coverage proof",
+          "[.public-flutter-terminal][CS-02][CS-03][IO4-06][J1-D08]") {
+    save_two_point_session(std::filesystem::current_path(),
+                           "solve-flutter-archive-terminal-free-zero");
+}
+namespace {
+void compare_sessions(RefinementAxis axis) {
+    namespace app = uvlas::app;
+    namespace fs = std::filesystem;
+    namespace num = uvlas::numeric;
+    using Clock = num::ExecutionBudget::Clock;
+    const auto root =
+        fs::temp_directory_path() /
+        ("uvlas-refinement-" + std::to_string(Clock::now().time_since_epoch().count()));
+    REQUIRE(fs::create_directory(root));
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() {
+            std::error_code ec;
+            fs::remove_all(path, ec);
+        }
+    } cleanup{root};
+    const auto make = [&](const std::string& label) {
+        const auto dir = root / label;
+        REQUIRE(fs::create_directory(dir));
+        const auto fixture = fs::path(UVLAS_PLATE_INPUTS);
+        REQUIRE(fs::copy_file(fixture / (label + ".json"), dir / "case.json"));
+        REQUIRE(fs::copy_file(fixture / (label + ".si"), dir / "source.si"));
+        return dir;
+    };
+    const bool count = axis == RefinementAxis::RequestedRoots;
+    const bool extraction = extraction_axis(axis);
+    const bool step = axis == RefinementAxis::Step;
+    const std::string coarse = extraction ? "solve-flutter-archive-base-free-zero"
+                               : step     ? "solve-flutter-archive-two-free-zero"
+                                          : "solve-flutter-archive-free-zero",
+                      fine = count        ? "solve-flutter-archive-count-free-zero"
+                             : extraction ? "solve-flutter-archive-space-free-zero"
+                             : step       ? "solve-flutter-archive-four-free-zero"
+                                          : "solve-flutter-archive-long-free-zero",
+                      last = step ? "solve-flutter-archive-eight-free-zero"
+                                  : "solve-flutter-archive-double-free-zero";
+    const auto left = make(coarse), right = make(fine);
+    const auto a = app::load_case(left / "case.json"), b = app::load_case(right / "case.json");
+    REQUIRE(a);
+    REQUIRE(b);
+    const auto sa = left / "source.si", sb = right / "source.si";
+    const auto checkpoint = fs::path("history") / "checkpoint-2";
+    const auto ca = left / checkpoint, cb = right / checkpoint;
+    std::vector<TrackedSpectrum> c, f;
+    const auto seed = step ? 7U : 6U;
+    save_two_point_session(left, coarse, &c, seed);
+    auto x = app::prepare_flutter_session(*a, sa, &ca, Clock::now());
+    REQUIRE(x);
+    REQUIRE_FALSE(app::prepare_flutter_session(*b, sb, &cb, Clock::now()));
+    const auto missing = app::prepare_flutter_session(*b, sb, nullptr, Clock::now());
+    REQUIRE(missing);
+    const app::FlutterComparisonInput u{*a, sa, *x};
+    auto rejected = app::compare_restored_trials(u, {*b, sb, *missing}, 1);
+    REQUIRE_FALSE(rejected);
+    REQUIRE(rejected.error().code == num::Code::CheckpointIncompatible);
+    save_two_point_session(right, fine, &f, seed);
+    auto y = app::prepare_flutter_session(*b, sb, &cb, Clock::now());
+    if (!y)
+        FAIL(y.error().operation.data());
+    x->archive.reset();
+    y->archive.reset();
+    const app::FlutterComparisonInput v{*b, sb, *y};
+    if (extraction) {
+        REQUIRE_FALSE(app::prepare_flutter_session(*a, sa, &cb, Clock::now()));
+        REQUIRE_FALSE(app::prepare_flutter_session(*b, sb, &ca, Clock::now()));
+        const num::RootGroup subset{{0, 1}, {2, 3}};
+        const auto other = count ? RefinementAxis::KrylovDimension : RefinementAxis::RequestedRoots;
+        std::optional<StepComparison> parent;
+        for (auto attempt : {1U, 2U}) {
+            auto result =
+                app::compare_restored_trials(u, v, attempt, {}, axis, count ? &subset : nullptr);
+            if (!result)
+                FAIL(result.error().operation.data()
+                     << " " << static_cast<int>(result.error().code));
+            REQUIRE(result->pairs.size() == 4);
+            for (std::size_t i = 0; i < 4; ++i)
+                REQUIRE(app::compare_restored_loads(*result, *x, *y, i));
+            if (parent) {
+                for (std::size_t i = 0; i < 4; ++i) {
+                    for (std::size_t j = 0; j < 4; ++j) {
+                        const auto edge =
+                            app::compare_restored_edge({*parent, i}, {*result, j}, *x, *y);
+                        REQUIRE(edge);
+                        REQUIRE(edge->coarse);
+                        REQUIRE(edge->fine);
+                        // Pure imaginary multipliers. Opposite signs on any
+                        // side of the loop leave two equally close phase lifts.
+                        const bool unique = i == j && (i == 0 || i == 3);
+                        REQUIRE(edge->phase.has_value() == unique);
+                        if (unique)
+                            REQUIRE(edge->phase->mismatch == 0);
+                    }
+                }
+                REQUIRE_FALSE(app::compare_restored_edge({*result, 0}, {*parent, 0}, *x, *y));
+                parent->axis = other;
+                REQUIRE_FALSE(app::compare_restored_edge({*parent, 0}, {*result, 0}, *x, *y));
+                result->axis = other;
+                REQUIRE_FALSE(app::compare_restored_edge({*parent, 0}, {*result, 0}, *x, *y));
+            } else {
+                parent.emplace(*result);
+            }
+            result->axis = other;
+            REQUIRE_FALSE(app::compare_restored_loads(*result, *x, *y, 0));
+        }
+        return;
+    }
+    const auto third = make(last);
+    const auto third_si = third / "source.si", third_checkpoint = third / checkpoint;
+    const auto source = app::load_case(third / "case.json");
+    REQUIRE(source);
+    save_two_point_session(third, last, nullptr, seed);
+    auto z = app::prepare_flutter_session(*source, third_si, &third_checkpoint, Clock::now());
+    if (!z)
+        FAIL(z.error().operation.data() << " code " << static_cast<int>(z.error().code));
+    z->archive.reset();
+    const app::FlutterComparisonInput w{*source, third_si, *z};
+    const auto trends = [&](const StepComparison& earlier, unsigned id) {
+        const auto later = app::compare_restored_trials(v, w, id, {}, axis);
+        REQUIRE(later);
+        REQUIRE(later->pairs.size() == 4);
+        using T = ChangeTrend;
+        for (std::size_t i = 0; i < 4; ++i)
+            for (std::size_t j = 0; j < 4; ++j) {
+                const auto result =
+                    app::compare_restored_trend({earlier, i}, {*later, j}, *x, *y, *z);
+                const auto& l = earlier.pairs.at(i);
+                const auto& r = later->pairs.at(j);
+                if (l.fine != r.coarse) {
+                    REQUIRE_FALSE(result);
+                    REQUIRE(result.error().code == num::Code::StaleGeneration);
+                    continue;
+                }
+                REQUIRE(result);
+                REQUIRE(result->growth == (step ? T::Growing : T::Unchanged));
+                const bool same = l.coarse == l.fine && r.coarse == r.fine;
+                REQUIRE(result->turns.has_value() == (step || same));
+                if (step) {
+                    const int p = l.coarse == l.fine ? 0 : l.fine ? -1 : 1;
+                    const int q = r.coarse == r.fine ? 0 : r.fine ? -1 : 1;
+                    REQUIRE(result->turns->middle == q);
+                    REQUIRE(result->turns->first == p + 2 * q);
+                    REQUIRE(result->angular_frequency == (p ? T::Reversed : T::Growing));
+                } else {
+                    REQUIRE(result->angular_frequency == (same ? T::Unchanged : T::Unresolved));
+                }
+            }
+        const StepChoice left_choice{earlier, 0}, right_choice{*later, 0};
+        REQUIRE_FALSE(app::compare_restored_trend(left_choice, right_choice, *x, *y, *missing));
+        REQUIRE_FALSE(app::compare_restored_trend(left_choice, right_choice, *x, *y, *x));
+        std::stop_source cancelled;
+        cancelled.request_stop();
+        REQUIRE_FALSE(app::compare_restored_trend(left_choice, right_choice, *x, *y, *z,
+                                                  cancelled.get_token()));
+        const auto bytes = z->storage_bytes;
+        z->storage_bytes = 1;
+        const auto limited = app::compare_restored_trend(left_choice, right_choice, *x, *y, *z);
+        REQUIRE_FALSE(limited);
+        REQUIRE(limited.error().code == num::Code::ResourceExceeded);
+        z->storage_bytes = bytes;
+        auto expired = num::ExecutionBudget::start(Clock::now() - std::chrono::seconds(1), {1, 1});
+        REQUIRE(expired);
+        std::swap(z->loaded->budget, *expired);
+        const auto late = app::compare_restored_trend(left_choice, right_choice, *x, *y, *z);
+        std::swap(z->loaded->budget, *expired);
+        REQUIRE_FALSE(late);
+        REQUIRE(late.error().code == num::Code::ResourceExceeded);
+    };
+    if (axis == RefinementAxis::Duration) {
+        std::optional<StepComparison> initial;
+        for (auto i : {1U, 2U}) {
+            auto compared = app::compare_restored_trials(u, v, i, {}, axis);
+            REQUIRE(compared);
+            REQUIRE(compared->pairs.size() == 4);
+            REQUIRE(compared->axis == axis);
+            trends(*compared, i);
+            REQUIRE_FALSE(app::compare_restored_trials(u, v, i));
+            REQUIRE_FALSE(app::compare_restored_trials(v, u, i, {}, axis));
+            for (std::size_t k = 0; k < 4; ++k)
+                REQUIRE(app::compare_restored_loads(*compared, *x, *y, k));
+            if (i == 1)
+                initial.emplace(std::move(*compared));
+            else {
+                REQUIRE(initial);
+                const auto edge = app::compare_restored_edge({*initial, 0}, {*compared, 0}, *x, *y);
+                REQUIRE(edge);
+                REQUIRE(edge->phase);
+                REQUIRE(edge->phase->mismatch == 0);
+                initial->axis = RefinementAxis::RequestedRoots;
+                REQUIRE_FALSE(app::compare_restored_loads(*initial, *x, *y, 0));
+                initial->axis = static_cast<RefinementAxis>(255);
+                REQUIRE_FALSE(app::compare_restored_loads(*initial, *x, *y, 0));
+                initial->axis = RefinementAxis::Step;
+                REQUIRE_FALSE(app::compare_restored_edge({*initial, 0}, {*compared, 0}, *x, *y));
+            }
+        }
+        return;
+    }
+    std::stop_source stop;
+    stop.request_stop();
+    std::optional<StepComparison> first;
+    for (unsigned attempt : {1U, 2U}) {
+        auto steps = app::compare_restored_trials(u, v, attempt);
+        if (!steps)
+            FAIL(steps.error().operation.data()
+                 << " code " << static_cast<int>(steps.error().code));
+        trends(*steps, attempt);
+        REQUIRE(steps->coarse_source.trial.step == Rational(1, 4));
+        REQUIRE(steps->fine_source.trial.step == Rational(1, 8));
+        for (const auto* side : {&steps->coarse_source, &steps->fine_source}) {
+            REQUIRE(side->trial.attempt == attempt);
+            REQUIRE(side->trial.speed == seed + attempt - 1);
+        }
+        REQUIRE(steps->pairs.size() == 4);
+        for (std::size_t i = 0; i < 4; ++i) {
+            REQUIRE(steps->pairs.at(i).phase);
+            const auto load = app::compare_restored_loads(*steps, *x, *y, i);
+            REQUIRE(load);
+            for (const auto* channel : {&load->force, &load->moment}) {
+                REQUIRE(channel->mac);
+                REQUIRE(channel->mac->lower > 0);
+                REQUIRE(channel->mac->upper == 1);
+            }
+        }
+        REQUIRE_FALSE(app::compare_restored_loads(*steps, *x, *y, 4));
+        REQUIRE_FALSE(app::compare_restored_loads(*steps, *x, *missing, 0));
+        REQUIRE_FALSE(app::compare_restored_loads(*steps, *y, *x, 0));
+        const auto cancelled = app::compare_restored_loads(*steps, *x, *y, 0, stop.get_token());
+        REQUIRE_FALSE(cancelled);
+        REQUIRE(cancelled.error().code == num::Code::Cancelled);
+        auto& session = attempt == 1 ? *x : *y;
+        const auto original_storage = session.storage_bytes;
+        session.storage_bytes = 1;
+        const auto limited = app::compare_restored_loads(*steps, *x, *y, 0);
+        REQUIRE_FALSE(limited);
+        REQUIRE(limited.error().code == num::Code::ResourceExceeded);
+        session.storage_bytes = original_storage;
+        if (attempt == 1) {
+            first.emplace(std::move(*steps));
+            continue;
+        }
+        REQUIRE(first);
+        const StepChoice start{*first, 0}, end{*steps, 0};
+        REQUIRE_FALSE(app::compare_restored_edge(end, start, *x, *y));
+        REQUIRE_FALSE(app::compare_restored_edge(start, start, *x, *y));
+        REQUIRE_FALSE(app::compare_restored_edge(start, end, *y, *x));
+        REQUIRE_FALSE(app::compare_restored_edge(start, end, *x, *missing));
+        REQUIRE_FALSE(app::compare_restored_edge({*first, 4}, end, *x, *y));
+        REQUIRE_FALSE(app::compare_restored_edge(start, {*steps, 4}, *x, *y));
+        REQUIRE_FALSE(app::compare_restored_edge(start, end, *x, *y, stop.get_token()));
+        auto stale = *first;
+        ++stale.fine_source.stamp.generation;
+        REQUIRE_FALSE(app::compare_restored_edge({stale, 0}, end, *x, *y));
+        stale = *first;
+        stale.displacement.angles.clear();
+        REQUIRE_FALSE(app::compare_restored_edge({stale, 0}, end, *x, *y));
+        session.storage_bytes = 1;
+        auto exhausted = app::compare_restored_edge(start, end, *x, *y);
+        REQUIRE_FALSE(exhausted);
+        REQUIRE(exhausted.error().code == num::Code::ResourceExceeded);
+        session.storage_bytes = original_storage;
+        for (std::size_t i = 0; i < 4; ++i)
+            for (std::size_t j = 0; j < 4; ++j) {
+                const auto edge = app::compare_restored_edge({*first, i}, {*steps, j}, *x, *y);
+                REQUIRE(edge);
+                REQUIRE(edge->coarse);
+                REQUIRE(edge->fine);
+                // The manufactured roots are antipodes. Changing either
+                // conjugate makes that speed lift ambiguous.
+                const auto& from_pair = first->pairs[i];
+                const auto& to_pair = steps->pairs[j];
+                const bool same =
+                    from_pair.coarse == to_pair.coarse && from_pair.fine == to_pair.fine;
+                REQUIRE(edge->phase.has_value() == same);
+                if (same)
+                    REQUIRE(edge->phase->mismatch == 0);
+                for (const auto* group : {&edge->parent, &edge->child, &edge->coarse->displacement,
+                                          &edge->fine->displacement}) {
+                    REQUIRE(group->reference_count == 2);
+                    REQUIRE(group->observed_count == 2);
+                    REQUIRE(group->angle == num::AngleDecision::Within);
+                }
+                for (const auto* link : {&*edge->coarse, &*edge->fine})
+                    for (const auto* channel : {&link->loads.force, &link->loads.moment}) {
+                        REQUIRE(channel->mac);
+                        REQUIRE(channel->mac->lower > 0);
+                        REQUIRE(channel->mac->upper == 1);
+                    }
+            }
+        // Separate the two indices artificially. The fine ordering is
+        // reversed to expose any implicit association by position.
+        auto& left_child = c.back();
+        auto& right_child = f.back();
+        left_child.from_parent = {{{0}, {0}}, {{1}, {1}}};
+        right_child.from_parent = {{{0}, {1}}, {{1}, {0}}};
+        left_child.angles = {num::AngleDecision::Exceeds, num::AngleDecision::Within};
+        right_child.angles = {num::AngleDecision::Unresolved, num::AngleDecision::RankDeficient};
+        const auto compare = [&](std::size_t j, std::size_t i = 0) {
+            return compare_speed_edge({*first, i}, {c.front(), f.front()}, {*steps, j},
+                                      {left_child, right_child}, trace);
+        };
+        for (std::size_t i = 0; i < first->pairs.size(); ++i)
+            for (std::size_t j = 0; j < steps->pairs.size(); ++j) {
+                const auto edge = compare(j, i);
+                REQUIRE(edge);
+                const auto& before = first->pairs[i];
+                const auto& after = steps->pairs[j];
+                REQUIRE(edge->coarse.has_value() == (before.coarse == after.coarse));
+                REQUIRE(edge->fine.has_value() == (before.fine != after.fine));
+                if (edge->coarse)
+                    REQUIRE(edge->coarse->displacement.angle ==
+                            left_child.angles.at(before.coarse));
+                if (edge->fine)
+                    REQUIRE(edge->fine->displacement.angle == right_child.angles.at(before.fine));
+            }
+        auto changed = *first;
+        f.front().trial.from = 5;
+        changed.fine_source.trial = f.front().trial;
+        REQUIRE_FALSE(compare_speed_edge({changed, 0}, {c.front(), f.front()}, end,
+                                         {left_child, right_child}, trace));
+        f.front().trial.from.reset();
+        right_child.from_parent[1].reference.push_back(0);
+        REQUIRE_FALSE(compare(0));
+        right_child.from_parent[1].reference.pop_back();
+        right_child.angles.clear();
+        REQUIRE_FALSE(compare(0));
+    }
+    REQUIRE_FALSE(app::compare_restored_trials(u, v, 3));
+    REQUIRE_FALSE(app::compare_restored_trials(v, u, 1));
+    REQUIRE_FALSE(app::compare_restored_trials(u, u, 1));
+    REQUIRE_FALSE(app::compare_restored_trials(u, {*a, sa, *y}, 1));
+    REQUIRE_FALSE(app::compare_restored_trials(u, v, 1, stop.get_token()));
+    auto expired = num::ExecutionBudget::start(Clock::now() - std::chrono::seconds(1), {1, 1});
+    REQUIRE(expired);
+    y->loaded->budget = std::move(*expired);
+    const auto late = app::compare_restored_trials(u, v, 1);
+    REQUIRE_FALSE(late);
+    REQUIRE(late.error().code == num::Code::ResourceExceeded);
+}
+} // namespace
+TEST_CASE("Restored sessions compare only the same accepted trial in both windows",
+          "[CS-02][IO4-06][J1-D07][N4-08]") {
+    compare_sessions(GENERATE(RefinementAxis::Step, RefinementAxis::Duration));
+}
+TEST_CASE("Restored sessions track extraction groups across speeds",
+          "[CS-02][IO4-06][J1-D05][J1-D07][N4-08]") {
+    compare_sessions(GENERATE(RefinementAxis::RequestedRoots, RefinementAxis::KrylovDimension));
+}
+TEST_CASE("Flutter restored track replays parent groups and visits only the pending speed",
+          "[CS-02][IO4-06][J1-D05][J1-D07][J1-D08][N4-07]") {
+    namespace num = uvlas::numeric;
+    const std::string label = "solve-flutter-scales-free-zero";
+    const auto search = track_search(label);
+    FlutterTrack live{trace, {2, 100000}}, restored{trace, {2, 100000}};
+    // Artificial evidence exercises regular-packet plumbing, not certification.
+    const CaseHistory::Regularity proof{
+        {num::BranchKind::Regular, {236, 236}, {236, 236}, Rational(17, 31)}, 4096, 321};
+    FlutterProgress progress;
+    CaseHistory::Parent parent;
+    std::vector<CheckpointChunk> chunks, equilibria, invalid_normals;
+    std::vector<uvlas::coupled::transfer::Key> keys;
+    auto stamp = [](const uvlas::coupled::transfer::Key& k) {
+        return num::EigenStamp{k.model, k.trial, k.generation, 1, 1, 1, 1, 1};
+    };
+    auto schedule = FlutterQueue::make(*search, {16384, 100000, 100000});
+    REQUIRE(schedule);
+    for (std::uint64_t speed : {6U, 7U}) {
+        auto scheduled = schedule->next();
+        REQUIRE(scheduled);
+        REQUIRE(*scheduled);
+        const auto trial = **scheduled;
+        REQUIRE(trial.speed == speed);
+        auto input = flutter_point(label, 1, speed, progress);
+        REQUIRE(input);
+        auto cfg = run_limits();
+        cfg.wake_intervals = 2;
+        const auto controls = history_controls(cfg);
+        const uvlas::coupled::transfer::Key key{1, trial.attempt,
+                                                input->plate().input().data().shell, 1, 1};
+        auto point =
+            parent ? CaseHistory::continue_flutter(std::move(*input), key, cfg, controls, *parent)
+                   : CaseHistory::prepare_flutter(std::move(*input), key, cfg, controls);
+        REQUIRE(point);
+        auto& h = **point;
+        const auto record = h.execution();
+        REQUIRE(record);
+        progress.iterations += record->spent.iterations;
+        parent = h.anchor();
+        auto trial_state = CaseHistory::save_anchor(*parent, trace, trace.bytes, {},
+                                                    CaseHistory::AnchorSlot::Trial);
+        REQUIRE(trial_state);
+        equilibria.push_back(std::move(*trial_state));
+        keys.push_back(h.endpoint_key());
+        auto diagonal = h.history_diagonal(admission.each, trace.bytes);
+        REQUIRE(diagonal);
+        auto policy = read_flutter_arnoldi(h.input(), h.order(), admission);
+        REQUIRE(policy);
+        const ModeBinding binding{trial,     *policy,     stamp(keys.back()),
+                                  *diagonal, keys.back(), h.endpoint().origin};
+        auto roots = manufactured_modes(binding, h.order(), speed == 6);
+        if (speed == 7)
+            std::ranges::reverse(roots);
+        auto appended = live.append(
+            *search, trial, h, binding.stamp, roots.size(),
+            [&](std::size_t i) -> num::Result<CheckedMode> { return std::move(roots.at(i)); }, {},
+            proof);
+        REQUIRE(appended);
+        const auto n = regular_spectrum_order(h.input());
+        REQUIRE(n);
+        REQUIRE(*n == 236);
+        auto chunk = regular_spectrum_chunk(binding, live.points().back().roots, proof, *n, trace,
+                                            trace.bytes);
+        REQUIRE(chunk);
+        if (speed == 6) {
+            // These manufactured vectors move only in-plane at zero
+            // incidence. They exercise a necessary condition, not modal
+            // eligibility. Move one scaled component of the second root
+            // to a bound-circulation slot without changing its norm.
+            const auto first = 12 * h.model().plate.trial.chart.data().free_columns.size();
+            for (auto offset : {first, first + h.endpoint().parent->wake()->circulation().size()}) {
+                auto bad = live.points().back().roots;
+                auto& pair = bad.at(1).pair;
+                REQUIRE(pair.vector.at(3).real.hi == pair.diagonal.at(3) / 2);
+                pair.vector.at(3).real = {};
+                pair.vector.at(offset).real.hi = pair.diagonal.at(offset) / 2;
+                auto modified = regular_spectrum_chunk(binding, bad, proof, *n, trace, trace.bytes);
+                REQUIRE(modified);
+                REQUIRE(restore_regular_spectrum(*modified, binding, 2, *n, trace, trace.bytes));
+                invalid_normals.push_back(std::move(*modified));
+            }
+        }
+        chunks.push_back(std::move(*chunk));
+        REQUIRE(
+            schedule->submit(trial, trial.from ? FlutterReport::Corrected : FlutterReport::Seed));
+    }
+    auto saved_parent = CaseHistory::save_anchor(*parent, trace, trace.bytes);
+    REQUIRE(saved_parent);
+    auto saved_queue = flutter_queue_chunk(*schedule, trace, trace.bytes);
+    REQUIRE(saved_queue);
+    namespace fs = std::filesystem;
+    const auto root =
+        fs::temp_directory_path() /
+        ("uvlas-sweep-" +
+         std::to_string(num::ExecutionBudget::Clock::now().time_since_epoch().count()));
+    REQUIRE(fs::create_directory(root));
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() {
+            std::error_code ec;
+            fs::remove_all(path, ec);
+        }
+    } cleanup{root};
+    constexpr auto capacity = 16ULL << 20;
+    constexpr mode_disk::DirectoryLimits plan{
+        {uvlas::app::acquisition.input, 32ULL << 20, 16, 1, capacity, capacity},
+        32,
+        32,
+        1ULL << 26,
+        1ULL << 26};
+    const auto basis = flutter_point(label, 1, 6);
+    REQUIRE(basis);
+    auto cfg = run_limits();
+    cfg.wake_intervals = 2;
+    const auto ids = flutter_fingerprints(*basis, cfg, history_controls(cfg), std::nullopt, trace,
+                                          {10000, 1ULL << 24, 10000000, admission.each});
+    REQUIRE(ids);
+    const auto current = basis->numerics().execution;
+    const auto session = num::ExecutionBudget::start(
+        progress.start, current, num::ExecutionRecord{current, {0, progress.iterations}});
+    REQUIRE(session);
+    auto save = [&](mode_disk::DirectoryLimits storage, const CaseHistory::Parent& parent_slot) {
+        return commit_flutter(root, 7, *ids, *search, *schedule, std::span{&parent_slot, 1}, chunks,
+                              *session, trace, storage);
+    };
+    auto tight = plan;
+    tight.manifest.total_bytes = 1024;
+    REQUIRE_FALSE(save(tight, parent));
+    REQUIRE_FALSE(save(plan, {}));
+    REQUIRE(chunks.size() == 2);
+    REQUIRE(fs::is_empty(root));
+    const auto published = save(plan, parent);
+    if (!published)
+        FAIL(published.error().operation.data()
+             << " code " << static_cast<int>(published.error().code));
+    REQUIRE_FALSE(save(plan, parent));
+    REQUIRE(chunks.size() == 2);
+    const auto folder = root / "checkpoint-7";
+    auto changed = *ids;
+    changed[0][0] ^= 1;
+    const auto validated = num::ExecutionBudget::Clock::now();
+    REQUIRE_FALSE(acquire_flutter(folder, changed, plan, validated, current));
+    auto disk_state = acquire_flutter(folder, *ids, plan, validated, current);
+    REQUIRE(disk_state);
+    REQUIRE(disk_state->saved.manifest == published->manifest);
+    REQUIRE(disk_state->saved.number == 7);
+    REQUIRE(disk_state->parents.size() == 1);
+    REQUIRE(disk_state->parents.front() == *saved_parent);
+    REQUIRE(disk_state->schedule == *saved_queue);
+    REQUIRE(disk_state->spectra == chunks);
+    REQUIRE(disk_state->budget.window().origin == validated);
+    REQUIRE(disk_state->budget.window().cumulative.spent.iterations == progress.iterations);
+    REQUIRE(disk_state->budget.window().available_nanoseconds < current.nanoseconds);
+    constexpr auto contents = FlutterContents::AllPoints;
+    REQUIRE_FALSE(acquire_flutter(folder, *ids, plan, contents, validated, current));
+    const auto growth = [](const FlutterTrack& track) {
+        std::vector<GrowthPoint> result;
+        for (const auto& item : track.points()) {
+            GrowthPoint point{item.trial, {}, {}};
+            for (const auto& mode : item.roots)
+                point.roots.push_back({mode.rates, {}, false});
+            for (std::size_t j = 0; j < item.from_parent.size(); ++j)
+                point.from_parent.push_back({item.from_parent[j], item.angles[j], false});
+            result.push_back(std::move(point));
+        }
+        return result;
+    };
+    constexpr FlutterQueueLimits scan_cap{16384, 1000, 1000};
+    const auto intervals = live.scan(1, scan_cap, {}, {});
+    REQUIRE(intervals);
+    auto scan = critical_chunk(growth(live), *intervals, scan_cap, trace, capacity);
+    REQUIRE(scan);
+    scan->name = "flutter_scan_v1_1";
+    std::vector<CheckpointChunk> scans;
+    scans.push_back(std::move(*scan));
+    auto publish_all = [&] {
+        return commit_flutter(root, 8, *ids, *search, *schedule, equilibria, chunks, scans,
+                              *session, trace, plan);
+    };
+    scans.front().name = "flutter_scan_v1_2";
+    REQUIRE_FALSE(publish_all());
+    scans.front().name = "flutter_scan_v1_1";
+    equilibria[0].name = equilibria[1].name;
+    REQUIRE_FALSE(publish_all());
+    equilibria[0].name = "flutter_point_v1_1";
+    const auto complete = publish_all();
+    REQUIRE(complete);
+    REQUIRE_FALSE(publish_all());
+    REQUIRE_FALSE(acquire_flutter(root / "checkpoint-8", *ids, plan, validated, current));
+    auto archive = acquire_flutter(root / "checkpoint-8", *ids, plan, contents, validated, current);
+    REQUIRE(archive);
+    REQUIRE(archive->spectra == chunks);
+    REQUIRE(archive->critical == scans);
+    REQUIRE(archive->points == equilibria);
+    REQUIRE(archive->schedule == *saved_queue);
+    REQUIRE(archive->parents.empty());
+    REQUIRE(archive->points.size() == 2);
+    REQUIRE(archive->critical.size() == 1);
+    parent.reset();
+    const num::ExecutionLimit allowed{120000000000ULL, 200};
+    const num::ExecutionRecord past{allowed, {1, 13}};
+    const auto budget =
+        num::ExecutionBudget::start(num::ExecutionBudget::Clock::now(), allowed, past);
+    REQUIRE(budget);
+    std::size_t index = 0;
+    for (const auto& original : live.points()) {
+        auto trial = original.trial;
+        auto input = flutter_point(label, 1, trial.speed, FlutterProgress(*budget));
+        REQUIRE(input);
+        const auto order = original.roots.front().pair.diagonal.size();
+        const auto bytes = order * sizeof(double);
+        REQUIRE_FALSE(history_diagonal(*input, *budget, admission.each, bytes - 1));
+        auto d = history_diagonal(*input, *budget, admission.each, bytes);
+        REQUIRE(d);
+        REQUIRE(*d == original.roots.front().pair.diagonal);
+        auto policy = read_flutter_arnoldi(*input, d->size(), admission);
+        REQUIRE(policy);
+        const auto key = keys.at(index);
+        const ModeBinding binding{trial, *policy, stamp(key), *d, key, {}};
+        auto n = regular_spectrum_order(*input);
+        REQUIRE(n);
+        auto packet =
+            restore_regular_spectrum(chunks.at(index), binding, 2, *n, trace, trace.bytes);
+        REQUIRE(packet);
+        auto reject = [&](const ModeBinding& b, Code reason, const num::ExecutionBudget& clock,
+                          const std::stop_token& stop = {},
+                          std::optional<CaseHistory::Regularity> evidence = {}) {
+            auto roots = packet->roots;
+            auto result = restored.restore(*search, *input, b, clock, std::move(roots), stop,
+                                           std::move(evidence));
+            REQUIRE_FALSE(result);
+            REQUIRE(result.error().code == reason);
+            REQUIRE(restored.points().size() == index);
+        };
+        if (!index) {
+            const auto expired = num::ExecutionBudget::start(
+                num::ExecutionBudget::Clock::now() - std::chrono::seconds(1), {1, 1});
+            REQUIRE(expired);
+            reject(binding, Code::ResourceExceeded, *expired);
+            const auto reset =
+                num::ExecutionBudget::start(num::ExecutionBudget::Clock::now(), allowed);
+            REQUIRE(reset);
+            reject(binding, Code::StaleGeneration, *reset);
+            const auto reset_iterations = num::ExecutionBudget::start(
+                budget->window().origin, allowed, {}, budget->window().available_nanoseconds);
+            REQUIRE(reset_iterations);
+            reject(binding, Code::StaleGeneration, *reset_iterations);
+            auto stale = proof;
+            --stale.rank.state.upper;
+            reject(binding, Code::CheckpointCorrupt, *budget, {}, stale);
+            std::stop_source cancel;
+            cancel.request_stop();
+            reject(binding, Code::Cancelled, *budget, cancel.get_token());
+            auto wrong = binding;
+            wrong.origin[2].hi = 1;
+            reject(wrong, Code::StaleGeneration, *budget);
+            d->front() *= 2;
+            reject(binding, Code::StaleGeneration, *budget);
+            d->front() /= 2;
+            auto bad = packet->roots;
+            bad[0].rates.at_static_boundary = true;
+            REQUIRE_FALSE(restored.restore(*search, *input, binding, *budget, std::move(bad)));
+            REQUIRE(restored.points().empty());
+            CaseHistory::Regularity unresolved{};
+            unresolved.rank.kind = num::BranchKind::Unresolved;
+            reject(binding, Code::RankUnresolved, *budget, {}, unresolved);
+        } else {
+            --trial.parent;
+            reject(binding, Code::StaleGeneration, *budget, {}, proof);
+            ++trial.parent;
+            reject(binding, Code::StaleGeneration, *budget);
+        }
+        auto added = restored.restore(*search, *input, binding, *budget, std::move(packet->roots),
+                                      {}, std::move(packet->proof));
+        if (!added)
+            FAIL(added.error().operation.data()
+                 << " code " << static_cast<int>(added.error().code));
+        const auto& actual = restored.points().back();
+        REQUIRE(actual.trial == original.trial);
+        REQUIRE(actual.angles == original.angles);
+        REQUIRE(actual.from_parent.size() == original.from_parent.size());
+        if (index) {
+            REQUIRE(actual.from_parent.size() == 1);
+            REQUIRE(actual.angles == std::vector<num::AngleDecision>{num::AngleDecision::Within});
+            REQUIRE(actual.from_parent.front().reference == original.from_parent.front().reference);
+            REQUIRE(actual.from_parent.front().observed == original.from_parent.front().observed);
+        }
+        REQUIRE(actual.modes.size() == original.modes.size());
+        for (std::size_t j = 0; j < actual.modes.size(); ++j) {
+            const auto got = actual.modes[j].field(), expected = original.modes[j].field();
+            REQUIRE(std::ranges::equal(got.real, expected.real));
+            REQUIRE(std::ranges::equal(got.imag, expected.imag));
+            REQUIRE(std::ranges::equal(got.mass_real, expected.mass_real));
+            REQUIRE(std::ranges::equal(got.mass_imag, expected.mass_imag));
+        }
+        REQUIRE(actual.regularity);
+        REQUIRE(actual.regularity->rank.contraction == proof.rank.contraction);
+        const auto again = regular_spectrum_chunk(binding, actual.roots, *actual.regularity, *n,
+                                                  trace, trace.bytes);
+        REQUIRE(again);
+        REQUIRE(*again == chunks.at(index));
+        ++index;
+    }
+    REQUIRE(index == 2);
+    namespace app = uvlas::app;
+    const auto dir = std::filesystem::path(UVLAS_PLATE_INPUTS);
+    auto source = app::load_case(dir / (label + ".json"));
+    REQUIRE(source);
+    const auto si = dir / (label + ".si");
+    std::ranges::reverse(chunks);
+    auto reload = [&](std::span<const CheckpointChunk> records) {
+        return app::restore_sweep(*source, si, *saved_queue, records, std::span{&*saved_parent, 1},
+                                  *budget, trace.bytes);
+    };
+    REQUIRE_FALSE(reload(std::span{chunks}.first(1)));
+    std::ranges::reverse(disk_state->spectra);
+    auto recovered = app::restore_sweep(*source, si, disk_state->schedule, disk_state->spectra,
+                                        disk_state->parents, disk_state->budget, capacity);
+    if (!recovered)
+        FAIL(recovered.error().operation.data()
+             << " code " << static_cast<int>(recovered.error().code));
+    auto restore_all = [&](std::span<const CheckpointChunk> points) {
+        return app::restore_sweep(*source, si, archive->schedule, archive->spectra, points,
+                                  archive->budget, capacity, {}, CaseHistory::AnchorSlot::Trial);
+    };
+    REQUIRE(invalid_normals.size() == 2);
+    for (std::size_t frame = 0; frame < 2; ++frame) {
+        std::swap(archive->spectra.front(), invalid_normals[frame]);
+        const auto rejected = restore_all(archive->points);
+        std::swap(archive->spectra.front(), invalid_normals[frame]);
+        REQUIRE_FALSE(rejected);
+        REQUIRE(rejected.error().code == Code::EigenCoverageUnresolved);
+        REQUIRE(std::string_view(rejected.error().operation.data()) ==
+                (frame ? "flutter.normal.previous" : "flutter.normal.current"));
+    }
+    REQUIRE_FALSE(restore_all(std::span{archive->points}.subspan(1)));
+    // A valid checksum for the later equilibrium must not be sufficient
+    // when it is substituted for the earlier trial under its original name.
+    auto replaced = archive->points;
+    replaced[0] = replaced[1];
+    replaced[0].name = archive->points[0].name;
+    REQUIRE_FALSE(restore_all(replaced));
+    std::ranges::reverse(archive->points);
+    auto full = restore_all(archive->points);
+    REQUIRE(full);
+    REQUIRE(full->trials == recovered->trials);
+    REQUIRE(full->parents.size() == 1);
+    REQUIRE(full->parents.front());
+    REQUIRE(full->parents.front()->speed() == 7);
+    // Both conjugates cross together in this manufactured example. The
+    // order was reversed at the second speed; no member pairing is given.
+    const auto eligible = [](const TrackedSpectrum& p,
+                             std::size_t j) -> num::Result<ModeQualification> {
+        REQUIRE(p.roots.at(j).rates.kind == num::RootKind::Oscillatory);
+        return ModeQualification{Rational(0x1p-75), true};
+    };
+    unsigned groups = 0;
+    const auto confirm_group = [&](const TrackedSpectrum& a, const TrackedSpectrum& b,
+                                   const num::RootGroup& group) -> num::Result<bool> {
+        ++groups;
+        REQUIRE(a.trial.speed == 6);
+        REQUIRE(b.trial.speed == 7);
+        REQUIRE(group.reference.size() == 2);
+        REQUIRE(group.observed.size() == 2);
+        REQUIRE(a.roots.front().pair.eigenvalue.imag.hi ==
+                -b.roots.front().pair.eigenvalue.imag.hi);
+        return true;
+    };
+    const auto direct = live.scan_groups(1, scan_cap, eligible, confirm_group);
+    REQUIRE(direct);
+    REQUIRE_FALSE(direct->interrupted);
+    REQUIRE(direct->intervals.size() == 1);
+    const auto& bracket = direct->intervals.front();
+    REQUIRE(bracket.lower.speed == 6);
+    REQUIRE(bracket.upper.speed == 7);
+    REQUIRE(bracket.lower.members.size() == 2);
+    REQUIRE(bracket.upper.members.size() == 2);
+    REQUIRE(bracket.lower.growth.upper < 0);
+    REQUIRE(bracket.upper.growth.lower > 0);
+    for (const auto* track : {&restored, &full->track, &recovered->track}) {
+        const auto replayed = track->scan_groups(1, scan_cap, eligible, confirm_group);
+        REQUIRE(replayed);
+        REQUIRE(*replayed == *direct);
+    }
+    REQUIRE(groups == 4);
+    const auto unconfirmed = full->track.scan_groups(1, scan_cap, eligible, {});
+    REQUIRE(unconfirmed);
+    REQUIRE(unconfirmed->interrupted);
+    REQUIRE(unconfirmed->intervals.empty());
+    const auto absent = full->track.scan_groups(1, scan_cap, {}, confirm_group);
+    REQUIRE(absent);
+    REQUIRE(absent->intervals.empty());
+    const auto denied = full->track.scan_groups(
+        1, scan_cap, eligible, [](const auto&, const auto&, const auto&) -> num::Result<bool> {
+            return std::unexpected(num::Failure(Code::PrecisionUnresolved, "test.group"));
+        });
+    REQUIRE_FALSE(denied);
+    REQUIRE(denied.error().code == Code::PrecisionUnresolved);
+    const auto individual = full->track.scan(1, scan_cap, eligible, {});
+    REQUIRE(individual);
+    REQUIRE(individual->intervals.empty());
+    std::stop_source abort_scan;
+    abort_scan.request_stop();
+    const auto stopped =
+        full->track.scan_groups(1, scan_cap, eligible, confirm_group, abort_scan.get_token());
+    REQUIRE_FALSE(stopped);
+    REQUIRE(stopped.error().code == Code::Cancelled);
+    auto& restored_scan = archive->critical.front();
+    REQUIRE(restored_scan.name == "flutter_scan_v1_1");
+    restored_scan.name = "flutter_critical_v1";
+    const auto rechecked =
+        restore_critical_chunk(restored_scan, growth(full->track), scan_cap, trace, capacity);
+    REQUIRE(rechecked);
+    REQUIRE(*rechecked == *intervals);
+    REQUIRE(recovered->trials.size() == 2);
+    REQUIRE(recovered->trials.front().speed == 6);
+    REQUIRE(recovered->trials.back().speed == 7);
+    REQUIRE(recovered->parents.size() == 1);
+    REQUIRE(recovered->parents.front());
+    REQUIRE(recovered->parents.front()->speed() == 7);
+    REQUIRE(recovered->track.points().back().angles == live.points().back().angles);
+    struct FinalPoint final : app::FlutterVisitor {
+        unsigned calls{};
+        num::Result<void> visit(const FlutterSearch&, const FlutterBranch&, const FlutterInterval&,
+                                const FlutterTrial& trial, CaseHistory::Owner history,
+                                const std::stop_token&) noexcept override {
+            if (++calls != 1 || trial.speed != 8 || trial.parent != 2 ||
+                !history->anchor()->tangent())
+                return std::unexpected(num::Failure(Code::InvalidInput, "test.final"));
+            return {};
+        }
+    } final_point;
+    app::FlutterRestart restart{archive->schedule, full->trials, full->parents, archive->budget,
+                                capacity};
+    auto finish = app::visit_flutter(*source, si, final_point, {}, nullptr, &restart);
+    if (!finish)
+        FAIL(finish.error().operation.data() << " code " << static_cast<int>(finish.error().code));
+    REQUIRE(final_point.calls == 1);
+    const auto spent = archive->budget.inspect({});
+    REQUIRE(spent);
+    REQUIRE(spent->spent.iterations == progress.iterations);
+}
 TEST_CASE("Retired history zero root retains both endpoint loads without another action",
           "[.endpoint-load][CS-02][J1-D05][J1-D07][N4-07]") {
     uvlas::numeric::EigenStamp stamp{};
@@ -1663,7 +4272,31 @@ TEST_CASE("Retired history zero root retains both endpoint loads without another
     REQUIRE(checked->pair.actions == 2);
     REQUIRE(point->forward().used == 2);
     const uvlas::coupled::transfer::Key key{stamp.model, stamp.generation, 1, 5, stamp.trial};
+    const auto& data = point->history().input().plate().input().data();
+    const FlutterTrial trial{data.source.digest,
+                             data.requirements.digest,
+                             data.window->step,
+                             data.branch,
+                             stamp.generation,
+                             0,
+                             {},
+                             data.speed};
+    const auto diagonal = checked->pair.diagonal;
+    const auto policy = point->policy();
+    const ModeBinding binding{trial,    policy, stamp,
+                              diagonal, key,    point->history().endpoint().origin};
+    const auto block = mode_chunk(binding, std::span{&*checked, 1}, trace, trace.bytes);
+    REQUIRE(block);
+    REQUIRE(point->forward().used == 2);
     point.reset();
+    auto saved = restore_mode_chunk(*block, binding, 1, trace, block->bytes.size());
+    REQUIRE(saved);
+    const auto again = mode_chunk(binding, *saved, trace, trace.bytes);
+    REQUIRE(again);
+    REQUIRE(*again == *block);
+    REQUIRE(saved->front().rates.kind == uvlas::numeric::RootKind::Zero);
+    REQUIRE_FALSE(saved->front().rates.principal);
+    *checked = std::move(saved->front());
     for (auto* load : {&checked->endpoint_loads.real, &checked->endpoint_loads.imag}) {
         REQUIRE(load->key == key);
         for (unsigned j = 0; j < 6; ++j) {

@@ -1,5 +1,9 @@
 #include "io/checkpoint_directory.hpp"
 #include "io/checkpoint_manifest.hpp"
+#include "io/checkpoint_native.hpp"
+#include "io/environment_chunk.hpp"
+#include "io/execution_chunk.hpp"
+#include "io/flutter_directory.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -173,6 +177,35 @@ struct Temp {
     }
 };
 constexpr disk::DirectoryLimits plan{caps, 32, 10, 1000000, 1000000};
+TEST_CASE("Staged status streams retain boundary bytes and propagate cancellation",
+          "[IO4-06][N4-08]") {
+    namespace native = checkpoint_native;
+    Temp tmp;
+    const auto dir = reference_detail::open_root(tmp.root);
+    const std::string name = "status.json";
+    const std::string prefix(4095, 'x'), suffix(8193, 'y');
+    native::write_text(dir, name, {},
+                       [&](std::ostream& out) { out << prefix << 'a' << 'b' << suffix << 'c'; });
+    std::ifstream input(tmp.root / name, std::ios::binary);
+    REQUIRE(input);
+    const std::string content{std::istreambuf_iterator<char>(input),
+                              std::istreambuf_iterator<char>()};
+    REQUIRE(content == prefix + "ab" + suffix + "c");
+    const std::string stage_name = ".uvlas-stage-cancelled";
+    const auto stage = native::directory(dir, stage_name, true);
+    std::stop_source stop;
+    try {
+        native::write_text(stage, name, stop.get_token(), [&](std::ostream& out) {
+            out << suffix << std::flush;
+            stop.request_stop();
+            out << prefix;
+        });
+        FAIL("cancelled final flush succeeded");
+    } catch (const reference_detail::Stop& failure) {
+        REQUIRE(failure.code == Code::Cancelled);
+    }
+    native::discard(dir, stage, stage_name, {&name, 1});
+}
 TEST_CASE("Concurrent publication never replaces another checkpoint", "[IO4-06][N4-08]") {
     Temp tmp;
     const auto ids = fingerprints();
@@ -294,5 +327,115 @@ TEST_CASE("Latest excludes incomplete, incompatible, linked and mixed directorie
     low = plan;
     low.transferred = 1;
     fails(disk::latest(tmp.root, ids, low), Code::ResourceExceeded);
+}
+TEST_CASE("Flutter directories bind the complete typed inventory before physical replay",
+          "[IO4-06][J1-D08][QA-06]") {
+    namespace num = uvlas::numeric;
+    using Clock = num::ExecutionBudget::Clock;
+    const auto ids = fingerprints();
+    Temp tmp;
+    auto limits = plan;
+    limits.manifest.chunk_bytes = 65536;
+    limits.manifest.total_bytes = 131072;
+    const auto& m = limits.manifest;
+    const num::ExecutionLimit current{60000000000ULL, 18};
+    const auto clock =
+        num::ExecutionBudget::start(Clock::now(), current, num::ExecutionRecord{current, {50, 7}});
+    REQUIRE(clock);
+    const auto env = environment_chunk(m.chunk_bytes);
+    REQUIRE(env);
+    // Synthetic payloads isolate inventory and budget checks. Semantic
+    // replay with a real regular spectrum belongs to the Case test.
+    auto block = [](std::string name) {
+        return CheckpointChunk{
+            std::move(name), ChunkType::U64, {1}, {0, 1, 2, 3, 4, 5, 6, 7}, counter_hash};
+    };
+    auto bind = [&](std::vector<CheckpointChunk> data) {
+        auto execution = flutter_execution_chunks(ids, data, m, *clock);
+        REQUIRE(execution);
+        data.push_back(std::move(execution->binding));
+        data.push_back(std::move(execution->budget));
+        return data;
+    };
+    std::vector<CheckpointChunk> state{block("flutter_regular_v1_9"), block("flutter_anchor_v1_3"),
+                                       block("flutter_queue_v1"),     block("flutter_regular_v1_2"),
+                                       block("flutter_anchor_v1_17"), *env};
+    const auto saved = bind(state);
+    REQUIRE(disk::commit(tmp.root, 9, ids, saved, limits));
+    const auto path = tmp.root / "checkpoint-9";
+    auto loaded = acquire_flutter(path, ids, limits, Clock::now(), {current.nanoseconds * 2, 99});
+    REQUIRE(loaded);
+    REQUIRE(loaded->spectra.size() == 2);
+    REQUIRE(loaded->parents.size() == 2);
+    REQUIRE(loaded->schedule.name == "flutter_queue_v1");
+    const auto budget = loaded->budget.window();
+    REQUIRE(budget.cumulative.spent.iterations == 7);
+    REQUIRE(budget.cumulative.limit.iterations == 18);
+    REQUIRE(budget.available_nanoseconds < current.nanoseconds);
+    fails(acquire_flutter(path, ids, limits, Clock::now(), {current.nanoseconds, 6}),
+          Code::ResourceExceeded);
+    std::stop_source stop;
+    stop.request_stop();
+    fails(acquire_flutter(path, ids, limits, Clock::now(), current, {}, stop.get_token()),
+          Code::Cancelled);
+    auto reject = [&](std::vector<CheckpointChunk> data) {
+        fails(unpack_flutter({{}, std::move(data)}, ids, m, Clock::now(), current));
+    };
+    for (auto name : {"unknown", "flutter_modes_v1_3", "flutter_anchor_v1_0",
+                      "flutter_anchor_v1_01", "flutter_regular_v1_", "flutter_regular_v1_2x",
+                      "flutter_regular_v1_18446744073709551616"}) {
+        CAPTURE(name);
+        auto extra = state;
+        extra.push_back(block(name));
+        reject(bind(std::move(extra)));
+    }
+    auto no_env = state;
+    no_env.pop_back();
+    reject(bind(std::move(no_env)));
+    auto mixed = saved;
+    mixed.front().name = "flutter_regular_v1_8";
+    // A newly computed outer manifest must not make an old binding valid.
+    REQUIRE(disk::commit(tmp.root, 10, ids, mixed, limits));
+    fails(acquire_flutter(tmp.root / "checkpoint-10", ids, limits, Clock::now(), current));
+    auto invalid = state;
+    invalid.back() = block("execution_environment_v1");
+    reject(bind(std::move(invalid)));
+    auto missing = saved;
+    missing.pop_back();
+    reject(std::move(missing));
+    auto duplicate = saved;
+    duplicate.push_back(saved.back());
+    reject(std::move(duplicate));
+
+    constexpr auto all = FlutterContents::AllPoints;
+    auto two_seeds = state;
+    two_seeds[1] = block("flutter_point_v1_2");
+    two_seeds[4] = block("flutter_point_v1_9");
+    two_seeds.push_back(block("flutter_scan_v1_9"));
+    two_seeds.push_back(block("flutter_scan_v1_2"));
+    const auto full = bind(two_seeds);
+    REQUIRE(disk::commit(tmp.root, 11, ids, full, limits));
+    auto complete =
+        acquire_flutter(tmp.root / "checkpoint-11", ids, limits, all, Clock::now(), current);
+    REQUIRE(complete);
+    REQUIRE(complete->parents.empty());
+    REQUIRE(complete->critical.size() == 2);
+    REQUIRE(complete->spectra.size() == 2);
+    REQUIRE(complete->points.size() == 2);
+    reject(full);
+    auto reject_all = [&](std::vector<CheckpointChunk> data) {
+        fails(unpack_flutter({{}, bind(std::move(data))}, ids, m, all, Clock::now(), current));
+    };
+    auto extra_point = two_seeds;
+    extra_point[4] = block("flutter_point_v1_7");
+    reject_all(std::move(extra_point));
+    auto missing_point = two_seeds;
+    missing_point.erase(missing_point.begin() + 1);
+    reject_all(std::move(missing_point));
+    auto extra_scan = two_seeds;
+    extra_scan.back() = block("flutter_scan_v1_5");
+    reject_all(std::move(extra_scan));
+    two_seeds.resize(6);
+    reject_all(std::move(two_seeds));
 }
 } // namespace

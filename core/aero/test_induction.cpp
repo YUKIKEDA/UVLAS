@@ -7,6 +7,7 @@
 #include <boost/multiprecision/cpp_dec_float.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -242,6 +243,116 @@ TEST_CASE("P1 refuses invalid inputs and unresolved precision", "[AE-03][UI-D06]
     rejected(run_kernel(t, tight), Code::Nonfinite);
 }
 
+TEST_CASE("P1 coefficient unpacking preserves the wide grid and exponent failures",
+          "[AE-03][UI-D06][N4-07]") {
+    using namespace p1;
+    auto original = [](const P1Enclosure& x) {
+        const auto c = from_grid(exact(x.center), x.exponent - 2148);
+        const auto r = from_grid(decode(x.radius), x.exponent - 2148);
+        return Interval{(c - r).low, (c + r).high};
+    };
+    for (int e : {-999492, -999491, 0, 999999, 1000000})
+        for (double hi : {0., -.5, .75, -0x1.fffffffffffffp-1, 1.})
+            for (double lo : {0., -hi, 0x1p-201, -0x1p-202, 0x1p-55})
+                for (double width : {0., 0x1p-201, 0x1p-110, 0x1.fffffffffffffp-1}) {
+                    const P1Enclosure x{{hi, lo}, width, e};
+                    CAPTURE(hi, lo, width, e);
+                    const auto expected = original(x);
+                    const auto actual = from_enclosure(x);
+                    REQUIRE(actual.low.m == expected.low.m);
+                    REQUIRE(actual.high.m == expected.high.m);
+                    REQUIRE(actual.low.e == expected.low.e);
+                    REQUIRE(actual.high.e == expected.high.e);
+                }
+    for (const auto x :
+         {P1Enclosure{{.5, 0}, 0x1p-201, -999545}, P1Enclosure{{.5, 0}, 0, 1000257}}) {
+        REQUIRE_THROWS_AS(original(x), Code);
+        REQUIRE_THROWS_AS(from_enclosure(x), Code);
+    }
+}
+
+TEST_CASE("Point directions preserve both endpoint words and all exponent checks",
+          "[AE-03][UI-D06][N4-07]") {
+    using namespace p1;
+    const Integer edge = (Integer(1) << 256) - 1;
+    const Interval mixed{from_grid(-edge, -256).low, from_grid(edge, -256).high};
+    for (int power : {-999492, 0, 1000000})
+        for (double hi : {-.75, 0., .75, 1.})
+            for (double lo : {-hi, 0x1p-201, -0x1p-202, 0x1p-54})
+                for (double radius : {0., 0x1p-120, .75}) {
+                    const P1Enclosure x{{hi, lo}, radius, power};
+                    for (const auto& d : {Interval(0), Interval(1), Interval(-1),
+                                          from_grid(edge, -256), from_grid(-edge, -256), mixed}) {
+                        CAPTURE(power, hi, lo, radius);
+                        const auto expected = from_enclosure(x) * d;
+                        const auto actual = multiply_enclosure(x, d);
+                        REQUIRE(actual.low.m == expected.low.m);
+                        REQUIRE(actual.high.m == expected.high.m);
+                        REQUIRE(actual.low.e == expected.low.e);
+                        REQUIRE(actual.high.e == expected.high.e);
+                    }
+                }
+    const auto failed = [](const P1Enclosure& x, const Interval& d) {
+        REQUIRE_THROWS_AS(from_enclosure(x) * d, Code);
+        REQUIRE_THROWS_AS(multiply_enclosure(x, d), Code);
+    };
+    failed({{.5, 0}, 0x1p-201, -999545}, Interval(0));
+    failed({{.5, 0}, 0, -999492}, from_grid(1, -300));
+    failed({{.5, 0}, 0, 1000000}, from_grid(-1, 300));
+}
+
+TEST_CASE("P1 interval products round the exact four-corner hull for every sign pair",
+          "[AE-03][UI-D06]") {
+    using namespace p1;
+    // Each input is an exact integer on the 2^-256 grid. The products
+    // below are exact integers on the 2^-512 grid, including both zeros.
+    const Integer edge = (Integer(1) << 256) - 1, mid = (Integer(1) << 255) + 1,
+                  small = (Integer(1) << 149) + 3;
+    const std::array<Integer, 7> grid{-edge, -mid, -small, 0, small, mid, edge};
+    auto verify = [](const Endpoint& actual, Integer value, bool upper) {
+        if (value == 0) {
+            REQUIRE(actual.m == 0);
+            REQUIRE(actual.e == 0);
+            return;
+        }
+        const Integer positive = abs(value);
+        const auto discard = boost::multiprecision::msb(positive) - 255;
+        const Integer unit = Integer(1) << discard;
+        Integer rounded = value / unit;
+        if (value % unit != 0)
+            rounded += upper ? (value > 0 ? 1 : 0) : (value < 0 ? -1 : 0);
+        REQUIRE(actual.m != 0);
+        REQUIRE(boost::multiprecision::msb(abs(actual.m)) == 255);
+        REQUIRE(actual.e >= -512);
+        REQUIRE((Integer(actual.m) * (Integer(1) << (actual.e + 512))) == rounded * unit);
+    };
+    for (const auto& a : grid)
+        for (const auto& b : grid) {
+            if (b < a)
+                continue;
+            const Interval x{from_grid(a, -256).low, from_grid(b, -256).high};
+            for (const auto& c : grid)
+                for (const auto& d : grid) {
+                    if (d < c)
+                        continue;
+                    const Interval y{from_grid(c, -256).low, from_grid(d, -256).high};
+                    const auto product = x * y;
+                    const std::array<Integer, 4> corners{a * c, a * d, b * c, b * d};
+                    verify(product.low, std::ranges::min(corners), false);
+                    verify(product.high, std::ranges::max(corners), true);
+                }
+        }
+    // The tiny products are not extrema, but the original arithmetic
+    // contract still requires a failure on their out-of-range exponents.
+    const auto tiny = from_grid(Integer(1), -600000);
+    const Interval x{tiny.low, Interval(1).high}, y{-tiny.high, tiny.high};
+    try {
+        (void)(x * y);
+        FAIL("Ignored a non-extremal exponent underflow");
+    } catch (Code reason) {
+        REQUIRE(reason == Code::PrecisionUnresolved);
+    }
+}
 TEST_CASE("P1 interval primitives include exact boundaries and control cancellation",
           "[AE-03][UI-D06]") {
     using namespace p1;

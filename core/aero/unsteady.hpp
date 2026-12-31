@@ -26,6 +26,9 @@ struct UnsteadyLimits {
     GrowthLimits growth;
     std::uint64_t max_panels, probe_steps;
     double matrix_absolute, velocity_scale, output_width;
+    // Explicit per-owner reservation for a fixed-window extraction.
+    // Zero disables replay, absence keeps the local sequential bound.
+    std::optional<std::uint64_t> fixed_replay_bytes{};
 };
 struct EndpointRow {
     WingRow equation;

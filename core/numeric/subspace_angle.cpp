@@ -99,6 +99,82 @@ Sign eliminate(Matrix& m, std::size_t n, std::size_t pivots, const Products& p) 
     }
     return state;
 }
+// Off-diagonal rationals can have thousands of bits even for a two-mode
+// cluster. Certify strict decisions by ordering the exact joint Gram
+// between two dyadic matrices. Keep the exact path for boundary cases.
+std::optional<AngleDecision> bounded(const Matrix& gram, Matrix& scratch, std::size_t d,
+                                     const Products& p, const RateInterval& tolerance,
+                                     std::uint64_t bytes) {
+    const auto m = d / 2;
+    // Two extra joint matrices, besides the original 24 n^2 entries.
+    const auto allowance = bytes / (m / 2) / (m / 2) / 56;
+    if (p.bits < 4096 || allowance < sizeof(Q) || (p.bits + 63) / 64 > (allowance - sizeof(Q)) / 64)
+        return {};
+    Q peak{};
+    for (const auto& x : gram) {
+        p.work.charge();
+        if (abs(x) > peak)
+            peak = abs(x);
+    }
+    if (!peak)
+        return {};
+    // Scale by a common positive power of two so entries are < 2^256.
+    const auto top = boost::multiprecision::msb(numerator(peak));
+    const auto bottom = boost::multiprecision::msb(denominator(peak));
+    const auto exponent = std::uint64_t{255} + bottom;
+    if (exponent >= top && exponent - top >= p.bits)
+        return {};
+    const Q scale = exponent >= top ? Q(Z(1) << (exponent - top)) : Q(1, Z(1) << (top - exponent));
+    Matrix lo(d * d), hi(d * d);
+    auto rounded = [&](const Q& x) -> Q {
+        const Q y = x * scale;
+        return Z(numerator(y) / denominator(y));
+    };
+    // Entrywise truncation error < 1 implies spectral norm < d.
+    for (std::size_t i = 0; i < d; ++i)
+        for (std::size_t j = 0; j <= i; ++j) {
+            p.work.charge();
+            const auto a = rounded(gram[i * d + j]);
+            lo[i * d + j] = a - (i == j ? d : 0);
+            hi[i * d + j] = a + (i == j ? d : 0);
+        }
+    // A positive lower joint bound proves full rank on both sides.
+    if (eliminate(lo, d, m, p) != Sign::Positive)
+        return {};
+    auto copy_residual = [&](const Matrix& a) {
+        for (std::size_t i = 0; i < m; ++i)
+            for (std::size_t j = 0; j <= i; ++j) {
+                p.work.charge();
+                scratch[i * m + j] = a[(i + m) * d + j + m];
+            }
+    };
+    copy_residual(lo);
+    if (eliminate(scratch, m, m, p) != Sign::Positive)
+        return {};
+    if (eliminate(hi, d, m, p) != Sign::Positive)
+        throw Code::PrecisionUnresolved;
+    // Minimization over the left coefficients preserves matrix order:
+    // R_lo <= R <= R_hi. Use opposite endpoints for t B and R.
+    auto test = [&](const Q& t, const Matrix& residual, bool lower) {
+        copy_residual(residual);
+        for (std::size_t i = 0; i < m; ++i)
+            for (std::size_t j = 0; j <= i; ++j) {
+                p.work.charge();
+                Q b = rounded(gram[(i + m) * d + j + m]);
+                if (i == j)
+                    b += lower ? -Q(d) : Q(d);
+                auto& x = scratch[i * m + j];
+                x = t * b - x;
+                p.check(x);
+            }
+        return eliminate(scratch, m, m, p);
+    };
+    if (test(tolerance.lower, hi, true) != Sign::Indefinite)
+        return AngleDecision::Within;
+    if (test(tolerance.upper, lo, false) == Sign::Indefinite)
+        return AngleDecision::Exceeds;
+    return {};
+}
 } // namespace
 Result<AngleDecision> subspace_angle(std::span<const MassField> previous,
                                      std::span<const MassField> current, const AngleLimit& angle,
@@ -139,14 +215,27 @@ Result<AngleDecision> subspace_angle(std::span<const MassField> previous,
             gram[(2 * i + 1) * d + 2 * j] = b;
         }
     Matrix right(m * m), scratch(m * m);
+    bool wide = false;
     for (std::size_t i = 0; i < d; ++i)
         for (std::size_t j = 0; j <= i; ++j) {
             work.charge();
             if (gram[i * d + j] != gram[j * d + i])
                 throw Code::InvalidInput;
+            wide |= boost::multiprecision::msb(denominator(gram[i * d + j])) >= p.bits / d;
             if (j >= m)
                 right[(i - m) * m + j - m] = gram[i * d + j];
         }
+    if (wide) {
+        try {
+            if (auto answer = bounded(gram, scratch, d, p, tolerance, limits.matrix_bytes))
+                return *answer;
+        } catch (Code code) {
+            // The scaled proof may need wider words than exact elimination
+            // for a tiny threshold. Never refund the work already charged.
+            if (code != Code::ResourceExceeded || !work.remaining)
+                throw;
+        }
+    }
     scratch = right;
     auto left_sign = eliminate(gram, d, m, p), right_sign = eliminate(scratch, m, m, p);
     if (left_sign == Sign::Indefinite || right_sign == Sign::Indefinite)

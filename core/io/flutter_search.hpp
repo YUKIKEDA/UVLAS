@@ -1,5 +1,6 @@
 #pragma once
 #include "io/static_files.hpp"
+#include "numeric/execution.hpp"
 
 namespace uvlas::io {
 // Search data only. Preserve input order, overlaps and gaps. In particular,
@@ -38,6 +39,22 @@ prepare_flutter_search(const CheckedCase&, const std::filesystem::path&, const S
 struct FlutterProgress {
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
     std::uint64_t iterations{};
+    FlutterProgress() = default;
+    explicit FlutterProgress(const numeric::ExecutionBudget& budget) noexcept
+        : FlutterProgress(budget.window()) {}
+    [[nodiscard]] numeric::Result<numeric::ExecutionBudget>
+    checkpoint_budget(const std::stop_token& stop = {}) const noexcept;
+    [[nodiscard]] std::optional<numeric::ExecutionLimit> window() const noexcept {
+        if (!saved_)
+            return {};
+        return numeric::ExecutionLimit{saved_->available_nanoseconds,
+                                       saved_->cumulative.limit.iterations};
+    }
+
+private:
+    explicit FlutterProgress(numeric::ExecutionBudget::Window window) noexcept
+        : start(window.origin), iterations(window.cumulative.spent.iterations), saved_(window) {}
+    std::optional<numeric::ExecutionBudget::Window> saved_;
 };
 // One explicit reference-seeded point inside the Case search domain.
 // This alone says nothing about continuation or a branch's coverage.

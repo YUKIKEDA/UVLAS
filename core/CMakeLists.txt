@@ -63,6 +63,7 @@ add_library(uvlas_operators STATIC
     io/schema.cpp
     io/schema_dimensions.cpp
     io/static_numerics.cpp
+    app/flutter_archive.cpp
     app/prepare.cpp
     app/static_output.cpp
     app/build_info.cpp
@@ -71,17 +72,27 @@ add_library(uvlas_operators STATIC
     io/static_policy.cpp
     coupled/static_criteria.cpp
     io/static_execution.cpp
+    io/flutter_anchor.cpp
+    io/flutter_directory.cpp
+    io/flutter_fingerprints.cpp
     io/case_speeds.cpp
     io/flutter_search.cpp
     io/flutter_queue.cpp
+    io/flutter_queue_chunk.cpp
     io/critical_intervals.cpp
+    io/critical_chunk.cpp
+    io/flutter_scan_chunk.cpp
+    io/flutter_mode_chunk.cpp
     io/branch_metric.cpp
     io/branch_plane.cpp
     io/branch_corrector.cpp
     io/flutter_arnoldi.cpp
     io/flutter_extraction.cpp
     io/flutter_mode.cpp
+    io/flutter_conjugates.cpp
     io/flutter_track.cpp
+    io/flutter_refinement.cpp
+    io/flutter_loads.cpp
     io/history_diagonal.cpp
     io/traction_execution.cpp
     io/static_plate.cpp
@@ -239,6 +250,7 @@ operator_test(endpoint_history coupled/test_endpoint_history.cpp)
 operator_test(known_spectrum numeric/test_known_spectrum.cpp)
 operator_test(multiplier_rates numeric/test_multiplier_rates.cpp)
 operator_test(critical_intervals io/test_critical_intervals.cpp)
+operator_test(group_critical_intervals io/test_group_critical_intervals.cpp)
 operator_test(subspace_angle numeric/test_subspace_angle.cpp)
 operator_test(eigenpair numeric/test_eigenpair.cpp)
 operator_test(verified_comparison numeric/test_verified_comparison.cpp)
@@ -352,6 +364,11 @@ add_custom_target(static_plate_fixtures
     VERBATIM)
 add_dependencies(static_plate static_plate_fixtures)
 target_compile_definitions(static_plate PRIVATE UVLAS_PLATE_INPUTS="${static_plate_inputs}")
+operator_test(flutter_loads io/test_flutter_loads.cpp)
+operator_test(flutter_conjugates io/test_flutter_conjugates.cpp)
+operator_test(flutter_scan_chunk io/test_flutter_scan_chunk.cpp)
+add_dependencies(flutter_scan_chunk static_plate_fixtures)
+target_compile_definitions(flutter_scan_chunk PRIVATE UVLAS_PLATE_INPUTS="${static_plate_inputs}")
 operator_test(static_newton coupled/test_static_newton.cpp)
 operator_test(static_policy io/test_static_policy.cpp)
 operator_test(pg_positive structure/test_pg_positive.cpp)
@@ -399,9 +416,16 @@ if(UVLAS_OPERATOR_PYTHON)
 endif()
 add_dependencies(uvlas_cli schema_fixtures)
 add_dependencies(endpoint_history uvlas_cli)
+add_test(NAME flutter_process COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/io/flutter_process.py" $<TARGET_FILE:critical_intervals>)
+add_test(NAME flutter_group_process COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/io/flutter_group_process.py" $<TARGET_FILE:static_plate>
+    "${static_plate_inputs}")
 add_test(NAME endpoint_process COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/coupled/endpoint_process.py" $<TARGET_FILE:endpoint_history>
     $<TARGET_FILE:uvlas_cli> "${schema_inputs}/coupled_transient.json")
+add_test(NAME flutter_mode_process COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/io/flutter_mode_process.py" $<TARGET_FILE:static_plate>)
 add_test(NAME prescribed_process COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/io/prescribed_process.py" $<TARGET_FILE:static_plate>)
 add_test(NAME material_endpoint_process COMMAND "${Python3_EXECUTABLE}" -B
@@ -425,10 +449,16 @@ if(UVLAS_OPERATOR_PYTHON)
     add_test(NAME prepare_parity COMMAND "${Python3_EXECUTABLE}" -I -B
         "${CMAKE_CURRENT_SOURCE_DIR}/app/test_prepare.py" $<TARGET_FILE:uvlas_cli>
         "${static_plate_inputs}" $<TARGET_FILE_DIR:uvlas_python>)
+    add_test(NAME flutter_resume_process COMMAND "${Python3_EXECUTABLE}" -I -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/app/test_flutter_resume.py" $<TARGET_FILE:static_plate>
+        $<TARGET_FILE:uvlas_cli> "${static_plate_inputs}" $<TARGET_FILE_DIR:uvlas_python>)
     add_test(NAME run_parity COMMAND "${Python3_EXECUTABLE}" -I -B
         "${CMAKE_CURRENT_SOURCE_DIR}/app/test_run.py" $<TARGET_FILE:uvlas_cli>
         "${static_plate_inputs}" $<TARGET_FILE_DIR:uvlas_python>)
 else()
+    add_test(NAME flutter_resume_process COMMAND "${Python3_EXECUTABLE}" -I -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/app/test_flutter_resume.py" $<TARGET_FILE:static_plate>
+        $<TARGET_FILE:uvlas_cli> "${static_plate_inputs}")
     add_test(NAME run_cli COMMAND "${Python3_EXECUTABLE}" -I -B
         "${CMAKE_CURRENT_SOURCE_DIR}/app/test_run.py" $<TARGET_FILE:uvlas_cli> "${static_plate_inputs}")
 endif()

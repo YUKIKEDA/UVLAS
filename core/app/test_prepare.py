@@ -47,6 +47,7 @@ class Prepare(unittest.TestCase):
         else:
             self.assertEqual(answer.stdout, b"")
             self.assertTrue(answer.stderr)
+        return answer
 
     def python(self, case, requirements, code):
         result = uvlas.prepare(case, si_requirements=requirements)
@@ -97,6 +98,61 @@ class Prepare(unittest.TestCase):
                 self.verify(0)
                 self.assertEqual(self.model.read_bytes(), (inputs / f"{label}.json").read_bytes())
                 self.assertEqual(self.si.read_bytes(), (inputs / f"{label}.si").read_bytes())
+
+    def test_flutter_closed_window_prepares_endpoints_without_solving(self):
+        for label, code, operation in (
+            ("wide-search", 0, None),
+            ("refined-free-plus", 0, None),
+            ("duration-free-plus", 0, None),
+            ("quarter-wide-search", 0, None),
+            ("chord-free-plus", 2, "j1.static.rank"),
+            ("archive-free-zero", 0, None),
+            ("visit-global-free-zero", 5, "flutter.maximum_points"),
+            ("visit-local-free-zero", 5, "flutter.branch_points"),
+            ("short", 5, "plate.input"),
+            ("half", 2, "flutter.fractional_window"),
+        ):
+            with self.subTest(label=label):
+                self.install("solve-flutter-" + label)
+                if operation is None:
+                    self.verify(0)
+                else:
+                    answer = self.command(self.model, "--si-requirements", self.si, code=code)
+                    self.assertEqual(answer.stderr.decode().strip(), f"prepare: {operation}")
+                    if binding:
+                        error = uvlas.prepare(self.model, si_requirements=self.si).failure
+                        kinds = uvlas.FailureCode
+                        self.assertEqual(
+                            error.code, kinds.Unsupported if code == 2 else kinds.ResourceExceeded
+                        )
+                        self.assertEqual(error.operation, operation)
+                self.assertEqual(set(self.root.iterdir()), {self.model.parent, self.si})
+                self.assertEqual(set(self.model.parent.iterdir()), {self.model})
+
+    def test_unsupported_rank_stops_before_extraction(self):
+        self.install("solve-flutter-chord-free-plus")
+        answer = subprocess.run(
+            [cli, "run", self.model, "--si-requirements", self.si],
+            cwd=self.root,
+            capture_output=True,
+            check=False,
+            timeout=60,
+        )
+        self.assertEqual(answer.returncode, 2, answer)
+        self.assertEqual(answer.stderr.decode().strip(), "run: j1.static.rank")
+        folder = self.model.parent / "results"
+        raw = (folder / "status.json").read_bytes()
+        status = json.loads(raw)
+        self.assertIsNone(status["last_accepted"])
+        self.assertEqual(status["operation"], "j1.static.rank")
+        self.assertNotIn("accepted_spectra", status)
+        folder.rename(self.root / "cli-rank")
+        if binding:
+            error = uvlas.run(self.model, si_requirements=self.si).failure
+            self.assertEqual(error.code, uvlas.FailureCode.Unsupported)
+            self.assertEqual(error.operation, "j1.static.rank")
+            self.assertEqual(raw, (folder / "status.json").read_bytes())
+            folder.rename(self.root / "python-rank")
 
     def test_flutter_search_has_no_execution_claim(self):
         template = (inputs.parent / "schema-inputs" / "coupled_flutter.json").read_bytes()
@@ -219,6 +275,21 @@ class Prepare(unittest.TestCase):
                 self.assertIs(record["ok"], False)
                 self.assertIsNone(record["last_accepted"])
                 self.assertIsNone(record["accepted_trial"])
+                branches, upper = ([1], "8") if label == "limited" else ([2, 1], "9")
+                self.assertEqual(
+                    record["unresolved_ranges"],
+                    [
+                        {
+                            "branch": branch,
+                            "lower_m_s": "6",
+                            "upper_m_s": upper,
+                            "continuation": "pending",
+                            "last_accepted_m_s": None,
+                        }
+                        for branch in branches
+                    ],
+                )
+                self.assertNotIn("coverage_gaps", record)
                 self.assertEqual(record["operation"], expected)
                 self.assertEqual(record["code"], 12)
                 if label == "limited":
@@ -227,7 +298,18 @@ class Prepare(unittest.TestCase):
                     self.assertEqual(pending["attempt"], 1)
                     self.assertEqual(pending["parent"], 0)
                     self.assertEqual(pending["branch"], 1)
+                    diagnostic = record["failed_extraction"]
+                    self.assertEqual(diagnostic["nev"], 1)
+                    self.assertEqual(diagnostic["ncv"], 3)
+                    self.assertEqual(diagnostic["attempts"], 1)
+                    self.assertEqual(diagnostic["forward_limit"], 1)
+                    self.assertEqual(diagnostic["forward_calls"], 1)
+                    self.assertEqual(diagnostic["iteration_limit"], 100)
+                    self.assertEqual(diagnostic["backend_actions"], 2)
+                    self.assertIsNone(diagnostic["backend_iterations"])
+                    self.assertIsNone(diagnostic["converged"])
                 else:
+                    self.assertNotIn("failed_extraction", record)
                     self.assertIsNone(record["pending_trial"])
                 self.assertNotIn("residual", record)
                 folder.rename(self.root / f"{entry}-{label}")

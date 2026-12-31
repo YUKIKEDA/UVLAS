@@ -3,8 +3,11 @@
 #include "aero/p1_interval.hpp"
 #include "aero/p1_meter.hpp"
 #include "aero/query.hpp"
+#include "aero/scatter_replay.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <new>
 #include <stdexcept>
@@ -32,11 +35,6 @@ Complex words(ComplexWords w) {
 Triple vector(const Position& p) {
     return {scalar(p[0]), scalar(p[1]), scalar(p[2])};
 }
-Interval recover(const P1Enclosure& x) {
-    const auto c = from_grid(exact(x.center), x.exponent - 2148);
-    const auto r = from_grid(decode(x.radius), x.exponent - 2148);
-    return {(c - r).low, (c + r).high};
-}
 Complex operator+(const Complex& a, const Complex& b) {
     return {a.real + b.real, a.imag + b.imag};
 }
@@ -58,6 +56,7 @@ struct State {
     Vertex query;
     Interval radius_direction, radius_gradient;
     std::array<Complex, 3> dual, value, jvp;
+    bool forward_real{};
 };
 void initialize(State& s, const ScatterInput& input, ScatterAccuracy accuracy,
                 std::stop_token stop) {
@@ -99,6 +98,12 @@ void initialize(State& s, const ScatterInput& input, ScatterAccuracy accuracy,
                 .emplace(strength.id, Column{words(strength.value), words(strength.direction), {}})
                 .second);
     }
+    auto zero = [](const Interval& v) { return v.low.m == 0 && v.high.m == 0; };
+    s.forward_real = std::ranges::all_of(
+                         s.dual, [&](const Complex& v) { return zero(v.real) && zero(v.imag); }) &&
+                     std::ranges::all_of(s.columns, [&](const auto& item) {
+                         return zero(item.second.value.imag) && zero(item.second.direction.imag);
+                     });
     if (top.facets().empty()) {
         require(input.free_direction.has_value());
         (void)vector(std::get<FreePoint>(input.source).coordinates);
@@ -246,22 +251,39 @@ void accumulate(State& state, const Facet& facet, SignedStrength trace, std::siz
                                      &state.vertices.at(facet.vertices[1]),
                                      &state.vertices.at(facet.vertices[2])};
     auto& column = state.columns.at(trace.id);
+    // With real strengths and a zero dual, all imaginary components and
+    // adjoint contributions vanish. Keep every conversion, the signed
+    // products and their accumulation order unchanged.
+    if (state.forward_real) {
+        const auto mu = trace.sign > 0 ? column.value.real : -column.value.real;
+        for (std::size_t a = 0; a < 3; ++a) {
+            const auto b = from_enclosure(local.basis[k][a]);
+            state.value[a].real = state.value[a].real + mu * b;
+            const auto& row = local.jacobian[k][a];
+            auto db = multiply_enclosure(row[12], state.radius_direction);
+            for (std::size_t j = 0; j < 12; ++j)
+                db = db + multiply_enclosure(row[j], variables[j / 3]->direction[j % 3]);
+            state.jvp[a].real =
+                state.jvp[a].real + column.direction.real * (trace.sign > 0 ? b : -b) + mu * db;
+        }
+        return;
+    }
     const Interval sign(trace.sign);
     const auto mu = column.value * sign;
     for (std::size_t a = 0; a < 3; ++a) {
-        const auto b = recover(local.basis[k][a]);
+        const auto b = from_enclosure(local.basis[k][a]);
         const auto& dual = state.dual[a];
         state.value[a] = state.value[a] + mu * b;
         const auto signed_basis = b * sign;
         column.gradient = column.gradient + dual * signed_basis;
         const auto geometry_dual = inner(dual, mu);
         const auto& row = local.jacobian[k][a];
-        const auto dr = recover(row[12]);
+        const auto dr = from_enclosure(row[12]);
         auto db = dr * state.radius_direction;
         state.radius_gradient = state.radius_gradient + geometry_dual * dr;
         for (std::size_t j = 0; j < 12; ++j) {
             auto& v = *variables[j / 3];
-            const auto derivative = recover(row[j]);
+            const auto derivative = from_enclosure(row[j]);
             db = db + derivative * v.direction[j % 3];
             v.gradient[j % 3] = v.gradient[j % 3] + geometry_dual * derivative;
         }
@@ -322,6 +344,115 @@ numeric::Result<P1Cost> plan_scatter_induction(const ScatterInput& input,
 }
 numeric::Result<ScatterResult> scatter_p1(const ScatterInput& input, ScatterAccuracy accuracy,
                                           std::stop_token stop) noexcept {
+    return FixedScatterTerms::Cursor{}.scatter(input, accuracy, stop);
+}
+void FixedScatterTerms::prepare(P1Cost cost, std::size_t facets, std::size_t vertices,
+                                std::size_t midpoints, std::size_t stations,
+                                std::optional<std::uint64_t> owner_bytes) noexcept {
+    stations_ = false;
+    rows_.reset();
+    size_ = used_ = tail_ = 0;
+    if (!facets || cost.result_bytes <= sizeof(P1Result))
+        return;
+    // The implicit fixed operator and the explicit comparison columns
+    // can coexist. Each has an independent owner allowance and may take
+    // at most half the result space left by the current local evaluation.
+    const auto available = cost.result_bytes - sizeof(P1Result);
+    const auto capacity = std::min<std::uint64_t>({owner_bytes ? available / 2 : available,
+                                                   owner_bytes.value_or(cost.workspace_bytes),
+                                                   std::numeric_limits<std::size_t>::max()});
+    const auto slots = static_cast<std::size_t>(capacity / sizeof(Entry));
+    const auto queries = slots / facets;
+    auto count = slots;
+    if (vertices <= queries) {
+        auto kept = vertices;
+        if (midpoints <= queries - kept) {
+            kept += midpoints;
+            if (stations && stations <= queries - kept) {
+                kept += stations;
+                stations_ = true;
+            }
+        }
+        count = kept * facets;
+    } else {
+        stations_ = stations != 0;
+    }
+    allocate(count);
+}
+void FixedScatterTerms::prepare_static(P1Cost cost, std::uint64_t owner_bytes) noexcept {
+    stations_ = true;
+    rows_.reset();
+    size_ = used_ = tail_ = 0;
+    if (cost.result_bytes <= sizeof(P1Result))
+        return;
+    const auto bytes = std::min<std::uint64_t>({owner_bytes, cost.result_bytes - sizeof(P1Result),
+                                                std::numeric_limits<std::size_t>::max()});
+    allocate(static_cast<std::size_t>(bytes / sizeof(Entry)));
+}
+void FixedScatterTerms::allocate(std::size_t count) noexcept {
+    if (!count)
+        return;
+    try {
+        rows_ = std::make_unique<Entry[]>(count);
+        size_ = count;
+    } catch (const std::bad_alloc&) {
+        // Retention is optional; use the original sequential kernel.
+    }
+}
+const P1Result* FixedScatterTerms::Cursor::find(const P1Query& q, const P1Accuracy& a,
+                                                std::array<bool, 3> mask, bool constant,
+                                                const QueryCounts* station) {
+    if (!read_)
+        return nullptr;
+    // The two runs are ordered by the original stream position. A gap
+    // means the term was never saved or was evicted by a later Gauss pair.
+    const Entry* saved{};
+    if (index_ < read_->used_ && read_->rows_[index_].ordinal == ordinal_)
+        saved = &read_->rows_[index_++];
+    else if (near_ < read_->tail_ && read_->rows_[read_->size_ - 1 - near_].ordinal == ordinal_)
+        saved = &read_->rows_[read_->size_ - 1 - near_++];
+    if (!saved)
+        return nullptr;
+    const auto& row = *saved;
+    const auto& r = row.result;
+    const auto& src = r.source;
+    const auto& old = r.request;
+    if (row.constant != constant || row.mask != mask || src.snapshot != q.snapshot ||
+        src.id != q.id || src.target != q.target || src.source.index() != q.source.index() ||
+        src.radius.hi != q.radius.hi || src.radius.lo != q.radius.lo ||
+        old.precision != a.precision || old.basis_width != a.basis_width ||
+        old.derivative_width != a.derivative_width)
+        return nullptr;
+    if (const auto* v = std::get_if<SourceVertex>(&q.source)) {
+        if (std::get<SourceVertex>(src.source).id != v->id)
+            return nullptr;
+    } else if (const auto* x = std::get_if<FreePoint>(&q.source)) {
+        if (!station)
+            return nullptr;
+        const auto& prior = std::get<FreePoint>(src.source).coordinates;
+        for (std::size_t i = 0; i < 3; ++i) {
+            if (prior[i].hi != x->coordinates[i].hi || prior[i].lo != x->coordinates[i].lo)
+                return nullptr;
+        }
+        if (constant) {
+            const auto hit =
+                std::ranges::find(station->interior_hits, q.target) != station->interior_hits.end();
+            if (hit != (r.incidence == Incidence::Verified))
+                return nullptr;
+        }
+    } else {
+        // plan() has already verified the midpoint, physical load edge,
+        // orientation and exclusion at this query.
+        const auto& a0 = std::get<SourceEdge>(src.source);
+        const auto& b0 = std::get<SourceEdge>(q.source);
+        if (a0.id != b0.id || a0.t.hi != b0.t.hi || a0.t.lo != b0.t.lo)
+            return nullptr;
+    }
+    return &r;
+}
+numeric::Result<ScatterResult> FixedScatterTerms::Cursor::scatter(const ScatterInput& input,
+                                                                  ScatterAccuracy accuracy,
+                                                                  std::stop_token stop) noexcept {
     try {
         check(stop);
         const auto reservation = plan_scatter_induction(input, stop);
@@ -362,21 +493,55 @@ numeric::Result<ScatterResult> scatter_p1(const ScatterInput& input, ScatterAccu
             for (std::size_t j = 0; j < 3; ++j)
                 mask[j] = mask[j] || piece.midpoint[j] ||
                           (piece.constant && piece.edge_columns[j].empty());
-            auto local =
-                evaluate_terms(query(input, id), accuracy.local, mask, piece.constant, stop,
-                               nullptr, (piece.constant && qualified) ? &*qualified : nullptr);
+            const auto q = query(input, id);
+            const bool eligible =
+                input.station ? ((read_ && read_->stations_) || (write_ && write_->stations_))
+                              : (std::holds_alternative<SourceVertex>(q.source) ||
+                                 input.load_midpoint.has_value());
+            auto apply = [&](const P1Result& local) {
+                for (std::size_t j = 0; j < 3; ++j) {
+                    if (piece.constant) {
+                        for (auto c : piece.edge_columns[j])
+                            accumulate(state, facets[i], c, j, local);
+                    } else
+                        accumulate(state, facets[i], piece.trace[j], j, local);
+                }
+                result.facets.push_back(
+                    {id, local.branch, piece.exclude, piece.midpoint, local.difference});
+            };
+            // Saturation disables retention; a wrapped ordinal must never
+            // address a term belonging to an earlier query.
+            const bool tracked = eligible && ordinal_ < std::numeric_limits<std::uint32_t>::max();
+            if (tracked) {
+                ++ordinal_;
+                if (const auto* saved = find(q, accuracy.local, mask, piece.constant,
+                                             qualified ? &*qualified : nullptr)) {
+                    apply(*saved);
+                    continue;
+                }
+            }
+            auto local = evaluate_terms(q, accuracy.local, mask, piece.constant, stop, nullptr,
+                                        (piece.constant && qualified) ? &*qualified : nullptr);
             if (!local)
                 return std::unexpected(local.error());
             combine(result.usage, local->usage);
-            for (std::size_t j = 0; j < 3; ++j) {
-                if (piece.constant) {
-                    for (auto c : piece.edge_columns[j])
-                        accumulate(state, facets[i], c, j, *local);
-                } else
-                    accumulate(state, facets[i], piece.trace[j], j, *local);
+            apply(*local);
+            if (tracked && write_ && write_->used_ < write_->size_) {
+                // Grow from opposite ends. Each new Gauss entry may
+                // replace only the most recently retained non-Gauss entry.
+                const bool far = local->branch == P1Branch::Gauss12;
+                if (write_->tail_ == write_->size_ - write_->used_) {
+                    if (!far)
+                        continue;
+                    --write_->tail_;
+                }
+                const auto slot = far ? write_->used_++ : write_->size_ - ++write_->tail_;
+                auto& target = write_->rows_[slot];
+                target.ordinal = ordinal_;
+                target.result = std::move(*local);
+                target.mask = mask;
+                target.constant = piece.constant;
             }
-            result.facets.push_back(
-                {id, local->branch, piece.exclude, piece.midpoint, local->difference});
         }
         connect_query(state, map, true);
         project(result, state, accuracy, input.free_direction.has_value());

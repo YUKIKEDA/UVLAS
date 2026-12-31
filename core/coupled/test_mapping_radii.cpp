@@ -141,7 +141,13 @@ TEST_CASE("PG changes at a single station only affect its normal equation", "[J1
     reject(Code::GeometryInvalid);
     data.points[0].value = {0, 0, 0};
     s.position.value[0] = 10;
+    REQUIRE(propagate(x, cap));
+    // At x=7.47 the projection onto x=3 is 4.47 away, within
+    // 10g of sqrt(20). Distances to the vertices exceed sqrt(20).
+    s.position.value[0] = Q(747, 100);
+    s.position.gap = Q(3, 10000);
     reject(Code::PrecisionUnresolved);
+    s.position.gap = 0;
     s.position.value[0] = Q(1, 2);
     s.span.value[1] = Q(1, 2) - low;
     reject(Code::PrecisionUnresolved);
@@ -155,6 +161,127 @@ TEST_CASE("PG changes at a single station only affect its normal equation", "[J1
     reject(Code::InvalidInput);
     data.facets[0].ids[0] = 8;
     reject(Code::InvalidInput);
+}
+TEST_CASE("Four age rows certify proximity per triangle without a diameter shortcut",
+          "[J1-D05][N4-07]") {
+    // Bound chord 1, released spacing 3/4, span 1/2. The diameter exceeds
+    // 4 times a wake edge, but every target has a vertex within sqrt(13)
+    // of every wake triangle, including both farthest outside corners.
+    std::array<Field, 12> points{};
+    std::array<Field, 4> velocity{};
+    std::array<Station, 1> stations{};
+    std::array<Facet, 10> facets{};
+    const std::array<std::array<std::size_t, 2>, 3> edges{{{0, 1}, {1, 3}, {0, 2}}};
+    for (std::size_t j = 0; j < 6; ++j) {
+        const auto i = 2 * j;
+        const Q x = j ? 1 + Q(3 * (j - 1), 4) : Q{};
+        points[i].value = {x, 0, 0};
+        points[i + 1].value = {x, Q(1, 2), 0};
+        if (j < 5) {
+            facets[i] = {!j, {i, i + 3, i + 1}};
+            facets[i + 1] = {!j, {i, i + 2, i + 3}};
+        }
+    }
+    auto& s = stations.front();
+    s.position.value = {Q(1, 2), Q(1, 4), 0};
+    s.chord.value = {1, 0, 0};
+    s.span.value = {0, 1, 0};
+    const Q tiny(1, Z(1) << 100);
+    points[0].gap = tiny;
+    Input in{1, 1, {1, 0, 0}, 1, 1, 0, points, velocity, stations, facets, edges, false, true};
+    const auto widths = propagate(in, cap);
+    REQUIRE(widths);
+    REQUIRE(widths->material_speed.size() == 8);
+    REQUIRE(widths->trailing_speed.size() == 2);
+    for (const auto& w : widths->material_speed)
+        REQUIRE(w > 0);
+    in.stationary = false;
+    REQUIRE(propagate(in, cap));
+    in.trailing_only = true;
+    const auto birth = propagate(in, cap);
+    REQUIRE(birth);
+    REQUIRE(birth->trailing_speed == widths->trailing_speed);
+    in.trailing_only = false;
+    // Last face starts at 13/4. A target at -1/2 is outside the cutoff.
+    s.position.value[0] = Q(-1, 2);
+    const auto far = propagate(in, cap);
+    REQUIRE(far);
+    REQUIRE(propagate(in, {cap.panels, cap.input_bits, far->actions}));
+    const auto exhausted = propagate(in, {cap.panels, cap.input_bits, far->actions - 1});
+    REQUIRE_FALSE(exhausted);
+    REQUIRE(exhausted.error().code == Code::ResourceExceeded);
+    s.position.value[0] = Q(1, 2);
+    points[0].gap = Q(1, 20);
+    REQUIRE_FALSE(propagate(in, cap));
+    points[0].gap = tiny;
+    in.facets = in.facets.first(8);
+    REQUIRE_FALSE(propagate(in, cap));
+}
+TEST_CASE("Complete wake rows share the static contour bound without changing the dynamic cutoff",
+          "[J1-D04][J1-D05][N4-07]") {
+    for (std::size_t rows : {1U, 3U, 8U}) {
+        CAPTURE(rows);
+        Strip data(1);
+        auto& x = data.input;
+        data.points.resize(2 * (rows + 2));
+        data.facets.resize(2 * (rows + 1));
+        x.points = data.points;
+        x.facets = data.facets;
+        for (std::size_t j = 0; j < rows + 2; ++j) {
+            const auto i = 2 * j;
+            const Q offset = j ? 1 + Q(3 * (j - 1), 8) : Q{};
+            data.points[i].value = {offset, 0, 0};
+            data.points[i + 1].value = {offset, Q(1, 2), 0};
+            if (j <= rows) {
+                data.facets[i] = {j == 0, {i, i + 3, i + 1}};
+                data.facets[i + 1] = {j == 0, {i, i + 2, i + 3}};
+            }
+        }
+        data.edges[0] = {0, 1};
+        data.edges[1] = {1, 3};
+        data.edges[2] = {0, 2};
+        auto& station = data.stations.front();
+        station.position.value = {Q(1, 2), Q(1, 4), 0};
+        station.chord.value = {1, 0, 0};
+        station.span.value = {0, 1, 0};
+        data.points[0].gap = Q(1, Z(1) << 100);
+        x.direction_strength = 1;
+        x.stationary = true;
+        const auto stat = propagate(x, cap);
+        REQUIRE(stat);
+        REQUIRE(stat->material_speed.size() == 2 * rows);
+        REQUIRE(stat->trailing_speed.size() == 2);
+        for (const auto& gap : stat->material_speed)
+            REQUIRE(gap > 0);
+        x.stationary = false;
+        if (rows == 8) {
+            // The leading-edge midpoint is exactly 5/2 from the
+            // vertical edge at x=5/2. Both endpoints are separated.
+            data.points[0].value[0] = Q(-1, 100);
+            data.points[1].value[0] = Q(1, 100);
+            const auto dynamic = propagate(x, cap);
+            REQUIRE_FALSE(dynamic);
+            REQUIRE(dynamic.error().code == Code::PrecisionUnresolved);
+            REQUIRE(std::string(dynamic.error().operation.data()) == "mapping.far");
+            data.points[0].value[0] = Q(1, 100);
+            REQUIRE(propagate(x, cap));
+            station.position.value = {Q(9, 8), Q(1, 4), Q(5, 2)};
+            REQUIRE_FALSE(propagate(x, cap));
+            station.position.value[2] += Q(1, 1000);
+            REQUIRE(propagate(x, cap));
+            station.position.value[2] -= Q(2, 1000);
+            REQUIRE(propagate(x, cap));
+        } else
+            REQUIRE(propagate(x, cap));
+        x.stationary = true;
+        x.points = x.points.first(data.points.size() - 1);
+        const auto partial = propagate(x, cap);
+        REQUIRE_FALSE(partial);
+        REQUIRE(partial.error().code == Code::InvalidInput);
+        x.points = data.points;
+        x.facets = x.facets.first(data.facets.size() - 1);
+        REQUIRE_FALSE(propagate(x, cap));
+    }
 }
 TEST_CASE("All PG mapping contributions reproduce the independently rounded physical rows",
           "[.mapping-replay][J1-D05][N4-07]") {

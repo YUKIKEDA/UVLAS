@@ -40,7 +40,12 @@ age_action(const aero::detail::WingSolution&, const Conditions&, const TangentLi
            std::span<const aero::detail::PointVariation>,
            std::span<const aero::detail::WingRowVariation>, const std::stop_token&,
            const aero::Position& delta_wind = {}) noexcept;
-}
+[[nodiscard]] numeric::Result<AgeBalance>
+age_action(const aero::detail::WingSolution&, const Conditions&, const TangentLimits&,
+           std::span<const aero::detail::PointVariation>,
+           std::span<const aero::detail::WingRowVariation>, const std::stop_token&,
+           const aero::Position& delta_wind, aero::detail::StaticReplay) noexcept;
+} // namespace detail
 // J1 steady free-transport block for a structured closed wing trial.
 // Use the bound solution on that trial, including its actual wake geometry.
 // The resulting imbalance is not a certificate of coupled convergence.

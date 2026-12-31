@@ -63,7 +63,7 @@ def dimensions(case):
         add(layer + "/" + path, dim, n)
     add(layer + "/viscosity", (-1, 1, -1, 0), 6, 6)
     surface = "/model/aero_surfaces/0"
-    add(surface + "/chord", D, 2)
+    add(surface + "/chord", D, len(case["model"]["aero_surfaces"][0]["chord"]))
     add(surface + "/span", D, 3)
     if "material_map" in case["model"]["aero_surfaces"][0]["attachment"]:
         for i in range(3):
@@ -403,20 +403,73 @@ def make(output, label):
                 "distance": 1,
                 "error_budget": 0.01,
             }
+        if label == "solve-flutter-anchor-free-plus":
+            case["resources"]["checkpoint_temporary_bytes"] = 4 << 20
         if label == "solve-flutter-short":
             case["numerics"]["wake_rows"]["maximum_rows"] = 1
         eigen = case["numerics"]["eigen"] = flutter["numerics"]["eigen"]
         eigen["limits"]["maximum_order"] = 1000
-        if label in ("solve-flutter-scales-free-zero", "solve-flutter-restricted-free-zero"):
+        archive_case = label in (
+            "solve-flutter-archive-free-zero",
+            "solve-flutter-archive-base-free-zero",
+            "solve-flutter-archive-count-free-zero",
+            "solve-flutter-archive-space-free-zero",
+            "solve-flutter-visit-group-free-zero",
+            "solve-flutter-archive-long-free-zero",
+            "solve-flutter-archive-double-free-zero",
+            "solve-flutter-archive-two-free-zero",
+            "solve-flutter-archive-four-free-zero",
+            "solve-flutter-archive-eight-free-zero",
+            "solve-flutter-archive-offset-free-zero",
+            "solve-flutter-archive-terminal-free-zero",
+        )
+        if archive_case or label in (
+            "solve-flutter-scales-free-zero",
+            "solve-flutter-restricted-free-zero",
+        ):
             velocity_y = 0.1 if label == "solve-flutter-restricted-free-zero" else 6
             scales = [[2, 3, 4], [5, velocity_y, 7], [8], [9, 10, 11], [12]]
             branch = analysis["branches"][0]["continuation"]["arclength"]["state_scales"]
             for i, values in enumerate(scales):
                 branch[i]["values"] = case["numerics"]["scales"][i]["values"] = values
-        if label == "solve-flutter-limited":
+        if label in (
+            "solve-flutter-archive-base-free-zero",
+            "solve-flutter-archive-count-free-zero",
+            "solve-flutter-archive-space-free-zero",
+        ):
+            eigen.update(ncv=16 if "space" in label else 8, nev=4 if "count" in label else 1)
+        if label == "solve-flutter-archive-offset-free-zero":
+            case["flow"]["reference"]["moment_origin"] = [1, -2, 0.5]
+            eigen["requirements"]["backward"] = {
+                "kind": "required",
+                "budget": 1e-13,
+                "observation": "1",
+            }
+        if label == "solve-flutter-archive-terminal-free-zero":
+            analysis["intervals"][0]["upper"] = 7
+        if archive_case:
+            case["resources"]["checkpoint_temporary_bytes"] = 16 << 20
+            case["output"]["checkpoint"] = {
+                "kind": "on",
+                "every_steps": 2,
+                "directory": "history",
+                "retain": 3,
+            }
+        if label == "solve-flutter-visit-group-free-zero":
+            analysis["intervals"] = [{"lower": 6, "upper": 7}]
+            analysis["branches"][1]["continuation"] = copy.deepcopy(
+                analysis["branches"][0]["continuation"]
+            )
+            case["output"]["checkpoint"].update(every_steps=1, retain=4)
+        elif archive_case or label == "solve-flutter-limited":
             eigen["limits"]["maximum_forward"] = 1
-        if label in ("solve-flutter-extract", "solve-flutter-wide-search"):
-            refined = label == "solve-flutter-wide-search"
+        if label == "solve-flutter-refined-wide-search":
+            analysis["step"] = 0.125
+        if label == "solve-flutter-quarter-wide-search":
+            analysis["step"] = 0.0625
+            eigen["limits"]["maximum_order"] = 1028
+        if label == "solve-flutter-extract" or label.endswith("-wide-search"):
+            refined = label.endswith("-wide-search")
             eigen.update(ncv=16 if refined else 8, backend_tolerance=1e-14 if refined else 1e-10)
             eigen["limits"]["maximum_backend_iterations"] = 8
         if label.startswith("solve-flutter-metric"):
@@ -470,8 +523,79 @@ def make(output, label):
             eigen["requirements"]["residual"] = -1
         if label == "solve-flutter-tolerance":
             eigen["backend_tolerance"] = 0
-    raw = json.dumps(case, separators=(",", ":")).encode()
+    if label == "solve-flutter-storage-free-plus":
+        case["resources"].update(
+            maximum_wall_seconds=7200,
+            maximum_total_iterations=2000,
+            checkpoint_temporary_bytes=4 << 20,
+        )
+        case["output"]["directory"] = "other"
+        case["model"]["materials"][0]["provenance"]["description"] = "other"
+        case["numerics"]["eigen"]["limits"]["backend_memory"]["maximum_bytes"] *= 2
+        case["analysis"]["intervals"][0]["lower"] = 6.0
+    if label in ("solve-flutter-refined-free-plus", "solve-flutter-duration-free-plus"):
+        analysis["step"] = 0.125
+    if label in ("solve-flutter-long-free-plus", "solve-flutter-archive-long-free-zero"):
+        analysis["wake"]["retention"]["duration"] = 0.75
+    trend_steps = {
+        "solve-flutter-two-free-plus": 0.25,
+        "solve-flutter-archive-two-free-zero": 0.25,
+        "solve-flutter-four-free-plus": 0.125,
+        "solve-flutter-archive-four-free-zero": 0.125,
+        "solve-flutter-eight-free-plus": 0.0625,
+        "solve-flutter-archive-eight-free-zero": 0.0625,
+    }
+    if label in trend_steps and label.endswith("-free-zero"):
+        # At 6 m/s the flat eight-row wake hits the P1 switch exactly.
+        # Keep the mapping_radii rejection test and compare away from the switch.
+        analysis["intervals"] = [{"lower": 7, "upper": 9}]
+    if label in trend_steps:
+        analysis["step"] = trend_steps[label]
+        case["numerics"]["eigen"]["limits"]["maximum_order"] = 1028
+    if label in ("solve-flutter-double-free-plus", "solve-flutter-archive-double-free-zero"):
+        analysis["wake"]["retention"]["duration"] = 1
+    if label == "solve-flutter-duration-free-plus":
+        analysis["wake"]["retention"]["duration"] = 0.375
+    if label == "solve-flutter-chord-free-plus":
+        surface["chord"] = [0, 0.5, 1]
+        piece["chord_cells"] = [0, 2]
+    if label == "solve-flutter-support-free-plus":
+        support["id"] = "92"
+        for observation in case["observations"]:
+            if "support" in observation:
+                observation["support"] = "92"
+    if label in ("solve-flutter-mac-free-plus", "solve-flutter-mac-refined-free-plus"):
+        analysis["search"]["mode_association"]["mac_minimum"] = 1
+    if label == "solve-flutter-mac-refined-free-plus":
+        analysis["step"] = 0.125
+    if label == "solve-flutter-wind-free-plus":
+        case["flow"]["uniform"]["value"][2] *= -1
+    if label == "solve-flutter-axis-free-plus":
+        model["shells"][0]["layers"][0]["axis"]["direction"]["value"] = [0, 1, 0]
+    if label == "solve-flutter-origin-free-plus":
+        pg["frame"]["origin"][0] = 1
+    if label == "solve-flutter-law-free-plus":
+        case["model"]["materials"][0]["young"] *= 2
+    if label == "solve-flutter-search-free-plus":
+        case["analysis"]["search"]["maximum_points"] += 1
+    if label.startswith("solve-flutter-krylov-"):
+        case["numerics"]["eigen"]["ncv"] = 16 if "large" in label else 8
+        if "count" in label:
+            case["numerics"]["eigen"]["nev"] = 4
+        if "changed" in label:
+            case["numerics"]["eigen"]["backend_tolerance"] = 1e-10
+    if label == "solve-flutter-seed-free-plus":
+        case["numerics"]["eigen"]["seed"]["value"]["real"] = -1
+    if label == "solve-flutter-window-free-plus":
+        case["analysis"]["wake"]["retention"]["distance"] = 2
+    if label == "solve-flutter-angle-free-plus":
+        case["units"]["angle"] = "deg"
+    raw = json.dumps(case, separators=(",", ":"), sort_keys="storage" in label).encode()
     rows = dimensions(case)
+    if label == "solve-flutter-storage-free-plus":
+        rows.reverse()
+    if label == "solve-flutter-si-free-plus":
+        next(r for r in rows if r["path"] == "/analysis/step")["absolute"] = "1e-25"
     if label == "core-tolerance":
         row = next(r for r in rows if r["path"] == "/analysis/wake/core_radius")
         row.update(absolute="0", relative="0")
@@ -501,10 +625,39 @@ for name in [
     "solve-start-free-zero",
     "solve-start-free-plus",
     "solve-flutter-free-plus",
+    "solve-flutter-refined-free-plus",
+    "solve-flutter-support-free-plus",
+    "solve-flutter-mac-free-plus",
+    "solve-flutter-mac-refined-free-plus",
+    "solve-flutter-duration-free-plus",
+    "solve-flutter-long-free-plus",
+    "solve-flutter-double-free-plus",
+    "solve-flutter-two-free-plus",
+    "solve-flutter-four-free-plus",
+    "solve-flutter-eight-free-plus",
+    "solve-flutter-chord-free-plus",
+    "solve-flutter-anchor-free-plus",
+    "solve-flutter-storage-free-plus",
+    "solve-flutter-wind-free-plus",
+    "solve-flutter-law-free-plus",
+    "solve-flutter-axis-free-plus",
+    "solve-flutter-origin-free-plus",
+    "solve-flutter-search-free-plus",
+    "solve-flutter-krylov-free-plus",
+    "solve-flutter-krylov-large-free-plus",
+    "solve-flutter-krylov-count-free-plus",
+    "solve-flutter-krylov-count-changed-free-plus",
+    "solve-flutter-seed-free-plus",
+    "solve-flutter-window-free-plus",
+    "solve-flutter-angle-free-plus",
+    "solve-flutter-si-free-plus",
     "solve-flutter-extract",
     "solve-flutter-wide-search",
+    "solve-flutter-refined-wide-search",
+    "solve-flutter-quarter-wide-search",
     "solve-flutter-limited",
     "solve-flutter-visit-free-zero",
+    "solve-flutter-visit-group-free-zero",
     "solve-flutter-visit-global-free-zero",
     "solve-flutter-visit-local-free-zero",
     "solve-flutter-all",
@@ -515,6 +668,17 @@ for name in [
     "solve-flutter-metric-mismatch-free-zero",
     "solve-flutter-metric-eliminated-free-zero",
     "solve-flutter-scales-free-zero",
+    "solve-flutter-archive-free-zero",
+    "solve-flutter-archive-base-free-zero",
+    "solve-flutter-archive-count-free-zero",
+    "solve-flutter-archive-space-free-zero",
+    "solve-flutter-archive-long-free-zero",
+    "solve-flutter-archive-double-free-zero",
+    "solve-flutter-archive-two-free-zero",
+    "solve-flutter-archive-four-free-zero",
+    "solve-flutter-archive-eight-free-zero",
+    "solve-flutter-archive-offset-free-zero",
+    "solve-flutter-archive-terminal-free-zero",
     "solve-flutter-restricted-free-zero",
     "solve-flutter-zero-seed",
     "solve-flutter-complex",
