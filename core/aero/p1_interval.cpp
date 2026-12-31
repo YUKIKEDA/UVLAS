@@ -1,3 +1,4 @@
+#include "aero/p1_exponent.hpp"
 #include "aero/p1_gauss.hpp"
 #include "aero/p1_meter.hpp"
 
@@ -8,8 +9,8 @@
 namespace uvlas::aero::detail::p1 {
 namespace {
 using numeric::Code;
-constexpr int bits = 256;
-constexpr int limit = 1000000;
+constexpr int bits = mantissa_bits;
+constexpr int limit = exponent_limit;
 int exponent(int e) {
     if (e < -limit || e > limit)
         throw Code::PrecisionUnresolved;

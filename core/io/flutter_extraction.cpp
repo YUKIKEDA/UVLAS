@@ -1,6 +1,7 @@
 #include "io/flutter_extraction.hpp"
 
 #include "io/external_detail.hpp"
+#include "io/flutter_accuracy_detail.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -157,19 +158,7 @@ FlutterExtraction::check_right(const numeric::ArnoldiCandidates& batch, std::siz
     Release release{busy_};
     if (auto clock = point_->execution(stop); !clock)
         return std::unexpected(clock.error());
-    const auto convert = [scope](const FlutterTolerance& t) {
-        // Round towards zero so the binary budget never exceeds the exact Case budget.
-        auto b = t.budget.convert_to<double>();
-        if (!std::isfinite(b) || t.budget < 0)
-            throw Code::PrecisionUnresolved;
-        if (Rational(b) > t.budget)
-            b = std::nextafter(b, 0.);
-        return numeric::EigenTolerance{b, t.observation, scope};
-    };
-    const auto& req = policy_.checks;
-    numeric::PairAccuracy accuracy{convert(req.residual), convert(req.normalization), {}};
-    if (req.backward)
-        accuracy.backward = convert(*req.backward);
+    const auto accuracy = flutter_detail::accuracy_for(policy_.checks, scope);
     if (batch.diagnostics.bytes > policy_.limits.bytes)
         throw Code::ResourceExceeded;
     // Restore the Ritz vector, then keep the physical input and both
