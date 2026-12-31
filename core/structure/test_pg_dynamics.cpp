@@ -1,5 +1,6 @@
 #include "structure/pg_dynamics.hpp"
 #include "structure/pg_history.hpp"
+#include "structure/pg_stiffness.hpp"
 #include "structure/pg_test_cantilever.hpp"
 
 #include <boost/hash2/sha2.hpp>
@@ -303,6 +304,55 @@ TEST_CASE(
     compare(seed.derivative, retry.derivative);
     REQUIRE(retry.derivative_width == seed.derivative_width);
 }
+TEST_CASE("Projected BDF2 applies every original column on a single exact reference grid",
+          "[pg][J1-D01][J1-D02][J1-D05][J1-D08]") {
+    const auto& p = specimen();
+    const DynamicPlate model{p.trial(), rho, dt};
+    const auto id = p.chart.data().id;
+    const auto r = position(p, Q(1, 8));
+    const PgValues zero(r.size()), blank(p.reference.size());
+    const PlateEndpoint state{{id, r}, {id, zero}, {id, blank}};
+    const PlateHistory parent{id, dt, r, blank, PlateOrigin::Physical};
+    const PlateHistory earlier{id, 0, r, blank, PlateOrigin::Physical};
+    PgValues v(r.size());
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        v[i] = {Q(i + 1, 128), -Q(i + 2, 7), Q((i * 11) % 13, 17)};
+    }
+    const PlateEndpoint dx{{id, v}, {id, zero}, {id, blank}};
+    const auto result =
+        take(plate_bdf2(model, 2 * dt, state, dx, {parent, earlier}, {}, plan, {}, cap));
+    const auto full = take(PlateStiffness::original(model.trial, 256, plan));
+    const auto base = take(p.chart.position({id, r}, cap));
+    const auto matrix = take(full.assemble({p.chart.equations().data().id, base}, cap));
+    const auto lifted = take(p.chart.tangent({id, v}, cap));
+    REQUIRE(lifted == result.derivative.position);
+    REQUIRE(lifted.size() * 3 == matrix.order);
+    // Uniform integer grid over all Cartesian coordinates, independent
+    // of the free/pivot partition and order used by the dynamic action.
+    PlateInteger den = 1;
+    Q magnitude = 0;
+    for (const auto& row : lifted)
+        for (const auto& x : row) {
+            den = boost::multiprecision::lcm(den, denominator(x));
+            magnitude += abs(x);
+        }
+    REQUIRE(den > 128 * 7 * 17);
+    REQUIRE(result.derivative_width == magnitude * matrix.tangent_error);
+    std::vector<PlateInteger> scaled;
+    for (const auto& row : lifted)
+        for (const auto& x : row)
+            scaled.push_back(numerator(x) * (den / denominator(x)));
+    const auto& force = result.derivative.balance.original;
+    for (std::size_t i = 0; i < scaled.size(); ++i) {
+        PlateInteger sum = 0;
+        for (std::size_t j = 0; j < scaled.size(); ++j) {
+            const auto h = std::max(i, j);
+            sum += matrix.tangent.at(h * (h + 1) / 2 + std::min(i, j)) * scaled[j];
+        }
+        REQUIRE(force.at(i / 3)[i % 3] == Q(sum, den) * matrix.scale);
+    }
+}
+
 TEST_CASE("Rejected PG stencils leave physical history available for a deterministic retry",
           "[pg][J1-D08][N4-08]") {
     const auto& p = specimen();
