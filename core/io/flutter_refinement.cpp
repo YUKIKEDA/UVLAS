@@ -203,33 +203,119 @@ numeric::Result<StepComparison> compare_steps(RefinementPoint coarse, Refinement
         return out;
     });
 }
+namespace {
+using Work = structure::trace_detail::Work;
+const RelativePhase& checked_pair(const StepComparison& steps, const TrackedSpectrum& coarse,
+                                  const TrackedSpectrum& fine, std::size_t index, Work& work) {
+    if (index >= steps.pairs.size())
+        throw Code::InvalidInput;
+    const auto& edge = steps.pairs[index];
+    if (edge.group >= steps.displacement.groups.size())
+        throw Code::StaleGeneration;
+    const auto& g = steps.displacement.groups[edge.group];
+    auto matches = [&](const TrackedSpectrum& point, const StepComparison::Source& saved,
+                       std::size_t j, const auto& indices) {
+        if (j >= point.roots.size() || point.trial != saved.trial ||
+            point.roots[j].pair.stamp != saved.stamp)
+            return false;
+        for (auto k : indices) {
+            work.charge();
+            if (k == j)
+                return true;
+        }
+        return false;
+    };
+    if (!matches(coarse, steps.coarse_source, edge.coarse, g.reference) ||
+        !matches(fine, steps.fine_source, edge.fine, g.observed))
+        throw Code::StaleGeneration;
+
+    return edge;
+}
+ModeGroupEvidence evidence(const auto& groups, const auto& angles, std::size_t index) {
+    if (groups.size() != angles.size() || index >= groups.size())
+        throw Code::StaleGeneration;
+    const auto& group = groups[index];
+    return {index, group.reference.size(), group.observed.size(), angles[index]};
+}
+std::optional<ModeGroupEvidence> speed_group(const TrackedSpectrum& from, std::size_t i,
+                                             const TrackedSpectrum& to, std::size_t j, Work& work) {
+    const auto& a = from.trial;
+    const auto& b = to.trial;
+    if (a.source != b.source || a.requirements != b.requirements || a.step != b.step ||
+        a.branch != b.branch || b.parent != a.attempt || b.from != a.speed || a.speed >= b.speed ||
+        a.attempt >= b.attempt)
+        throw Code::StaleGeneration;
+    std::optional<std::size_t> left, right;
+    auto locate = [&](const auto& ids, std::size_t target, auto& hit, std::size_t k) {
+        for (auto id : ids) {
+            work.charge();
+            if (id != target)
+                continue;
+            if (hit)
+                throw Code::StaleGeneration;
+            hit = k;
+        }
+    };
+    for (std::size_t k = 0; k < to.from_parent.size(); ++k) {
+        work.charge();
+        const auto& g = to.from_parent[k];
+        locate(g.reference, i, left, k);
+        locate(g.observed, j, right, k);
+    }
+    if (!left || !right || to.from_parent.size() != to.angles.size())
+        throw Code::StaleGeneration;
+    if (left != right)
+        return std::nullopt;
+    return evidence(to.from_parent, to.angles, *left);
+}
+} // namespace
+
+numeric::Result<RefinementEdge> compare_speed_edge(StepChoice parent, AcceptedPair from,
+                                                   StepChoice child, AcceptedPair to,
+                                                   structure::PgTraceLimits cap,
+                                                   const std::stop_token& stop) noexcept {
+    return structure::trace_detail::attempt([&] {
+        Work work{cap, stop};
+        work.reserve<RefinementEdge>(1);
+        auto check = [&](StepChoice choice, AcceptedPair p) -> const RelativePhase& {
+            const auto& a = p.coarse.trial;
+            const auto& b = p.fine.trial;
+            if (a.branch != b.branch || a.speed != b.speed || a.attempt != b.attempt ||
+                a.parent != b.parent || a.from != b.from || a.step != 2 * b.step)
+                throw Code::StaleGeneration;
+            return checked_pair(choice.comparison, p.coarse, p.fine, choice.pair, work);
+        };
+        const auto& x = check(parent, from);
+        const auto& y = check(child, to);
+        const auto& u = parent.comparison.displacement;
+        const auto& v = child.comparison.displacement;
+        RefinementEdge result{
+            evidence(u.groups, u.angles, x.group), evidence(v.groups, v.angles, y.group), {}, {}};
+        const auto a = speed_group(from.coarse, x.coarse, to.coarse, y.coarse, work);
+        const auto b = speed_group(from.fine, x.fine, to.fine, y.fine, work);
+        // Both load results survive the call. Bound the combined workspace.
+        const auto count = unsigned(a.has_value()) + unsigned(b.has_value());
+        if (count) {
+            cap.bytes = (cap.bytes - work.bytes) / count;
+            cap.actions = (cap.actions - work.actions) / count;
+            if (a)
+                result.coarse.emplace(*a,
+                                      take(compare_endpoint_loads(from.coarse, x.coarse, to.coarse,
+                                                                  y.coarse, cap, stop)));
+            if (b)
+                result.fine.emplace(*b, take(compare_endpoint_loads(from.fine, x.fine, to.fine,
+                                                                    y.fine, cap, stop)));
+        }
+        return result;
+    });
+}
 numeric::Result<LoadComparison>
 StepComparison::loads(const TrackedSpectrum& coarse, const TrackedSpectrum& fine, std::size_t index,
                       structure::PgTraceLimits cap, const std::stop_token& stop) const noexcept {
     return structure::trace_detail::attempt([&] {
         structure::trace_detail::Work work{cap, stop};
         work.charge();
-        if (index >= pairs.size())
-            throw Code::InvalidInput;
-        const auto& edge = pairs[index];
-        if (edge.group >= displacement.groups.size())
-            throw Code::StaleGeneration;
-        const auto& g = displacement.groups[edge.group];
-        auto matches = [&](const TrackedSpectrum& point, const Source& saved, std::size_t j,
-                           const auto& indices) {
-            if (j >= point.roots.size() || point.trial != saved.trial ||
-                point.roots[j].pair.stamp != saved.stamp)
-                return false;
-            for (auto k : indices) {
-                work.charge();
-                if (k == j)
-                    return true;
-            }
-            return false;
-        };
-        if (!matches(coarse, coarse_source, edge.coarse, g.reference) ||
-            !matches(fine, fine_source, edge.fine, g.observed))
-            throw Code::StaleGeneration;
+        const auto& edge = checked_pair(*this, coarse, fine, index, work);
         cap.actions -= work.actions;
         return take(compare_endpoint_loads(coarse, edge.coarse, fine, edge.fine, cap, stop));
     });

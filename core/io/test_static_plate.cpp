@@ -2710,7 +2710,8 @@ TEST_CASE("Read checked modes without solving the previous equilibrium",
     REQUIRE(mode_disk::commit(root, 5, mode_ids(), std::span{&*encoded, 1}, mode_plan));
 }
 namespace {
-void save_two_point_session(const std::filesystem::path& root, const std::string& label) {
+void save_two_point_session(const std::filesystem::path& root, const std::string& label,
+                            std::vector<TrackedSpectrum>* synthetic = nullptr) {
     namespace app = uvlas::app;
     namespace fs = std::filesystem;
     namespace num = uvlas::numeric;
@@ -2770,6 +2771,15 @@ void save_two_point_session(const std::filesystem::path& root, const std::string
         REQUIRE(n);
         const CaseHistory::Regularity proof{
             {num::BranchKind::Regular, {*n, *n}, {*n, *n}, Rational(17, 31)}, 4096, 321};
+        if (synthetic) {
+            TrackedSpectrum point{trial, manufactured_modes(binding, h.order()), {}, {}, {}, proof};
+            for (const auto& root_mode : point.roots) {
+                auto field = FlutterMode::prepare(h, root_mode.pair, binding.stamp, trace);
+                REQUIRE(field);
+                point.modes.push_back(std::move(*field));
+            }
+            synthetic->push_back(std::move(point));
+        }
         REQUIRE(track.append(
             archive.search, trial, h, binding.stamp, roots.size(),
             [&](std::size_t i) -> num::Result<CheckedMode> { return std::move(roots.at(i)); }, {},
@@ -2824,7 +2834,8 @@ TEST_CASE("Restored sessions compare only the same accepted trial in both window
     const auto sa = left / "source.si", sb = right / "source.si";
     const auto checkpoint = fs::path("history") / "checkpoint-2";
     const auto ca = left / checkpoint, cb = right / checkpoint;
-    save_two_point_session(left, coarse);
+    std::vector<TrackedSpectrum> c, f;
+    save_two_point_session(left, coarse, &c);
     auto x = app::prepare_flutter_session(*a, sa, &ca, Clock::now());
     REQUIRE(x);
     REQUIRE_FALSE(app::prepare_flutter_session(*b, sb, &cb, Clock::now()));
@@ -2834,7 +2845,7 @@ TEST_CASE("Restored sessions compare only the same accepted trial in both window
     auto rejected = app::compare_restored_trials(u, {*b, sb, *missing}, 1);
     REQUIRE_FALSE(rejected);
     REQUIRE(rejected.error().code == num::Code::CheckpointIncompatible);
-    save_two_point_session(right, fine);
+    save_two_point_session(right, fine, &f);
     auto y = app::prepare_flutter_session(*b, sb, &cb, Clock::now());
     if (!y)
         FAIL(y.error().operation.data());
@@ -2843,6 +2854,7 @@ TEST_CASE("Restored sessions compare only the same accepted trial in both window
     const app::FlutterComparisonInput v{*b, sb, *y};
     std::stop_source stop;
     stop.request_stop();
+    std::optional<StepComparison> first;
     for (unsigned attempt : {1U, 2U}) {
         auto steps = app::compare_restored_trials(u, v, attempt);
         if (!steps)
@@ -2878,6 +2890,86 @@ TEST_CASE("Restored sessions compare only the same accepted trial in both window
         REQUIRE_FALSE(limited);
         REQUIRE(limited.error().code == num::Code::ResourceExceeded);
         session.storage_bytes = original_storage;
+        if (attempt == 1) {
+            first.emplace(std::move(*steps));
+            continue;
+        }
+        REQUIRE(first);
+        const StepChoice start{*first, 0}, end{*steps, 0};
+        REQUIRE_FALSE(app::compare_restored_edge(end, start, *x, *y));
+        REQUIRE_FALSE(app::compare_restored_edge(start, start, *x, *y));
+        REQUIRE_FALSE(app::compare_restored_edge(start, end, *y, *x));
+        REQUIRE_FALSE(app::compare_restored_edge(start, end, *x, *missing));
+        REQUIRE_FALSE(app::compare_restored_edge({*first, 4}, end, *x, *y));
+        REQUIRE_FALSE(app::compare_restored_edge(start, {*steps, 4}, *x, *y));
+        REQUIRE_FALSE(app::compare_restored_edge(start, end, *x, *y, stop.get_token()));
+        auto stale = *first;
+        ++stale.fine_source.stamp.generation;
+        REQUIRE_FALSE(app::compare_restored_edge({stale, 0}, end, *x, *y));
+        stale = *first;
+        stale.displacement.angles.clear();
+        REQUIRE_FALSE(app::compare_restored_edge({stale, 0}, end, *x, *y));
+        session.storage_bytes = 1;
+        auto exhausted = app::compare_restored_edge(start, end, *x, *y);
+        REQUIRE_FALSE(exhausted);
+        REQUIRE(exhausted.error().code == num::Code::ResourceExceeded);
+        session.storage_bytes = original_storage;
+        for (std::size_t i = 0; i < 4; ++i)
+            for (std::size_t j = 0; j < 4; ++j) {
+                const auto edge = app::compare_restored_edge({*first, i}, {*steps, j}, *x, *y);
+                REQUIRE(edge);
+                REQUIRE(edge->coarse);
+                REQUIRE(edge->fine);
+                for (const auto* group : {&edge->parent, &edge->child, &edge->coarse->displacement,
+                                          &edge->fine->displacement}) {
+                    REQUIRE(group->reference_count == 2);
+                    REQUIRE(group->observed_count == 2);
+                    REQUIRE(group->angle == num::AngleDecision::Within);
+                }
+                for (const auto* link : {&*edge->coarse, &*edge->fine})
+                    for (const auto* channel : {&link->loads.force, &link->loads.moment}) {
+                        REQUIRE(channel->mac);
+                        REQUIRE(channel->mac->lower > 0);
+                        REQUIRE(channel->mac->upper == 1);
+                    }
+            }
+        // Separate the two indices artificially. The fine ordering is
+        // reversed to expose any implicit association by position.
+        auto& left_child = c.back();
+        auto& right_child = f.back();
+        left_child.from_parent = {{{0}, {0}}, {{1}, {1}}};
+        right_child.from_parent = {{{0}, {1}}, {{1}, {0}}};
+        left_child.angles = {num::AngleDecision::Exceeds, num::AngleDecision::Within};
+        right_child.angles = {num::AngleDecision::Unresolved, num::AngleDecision::RankDeficient};
+        const auto compare = [&](std::size_t j, std::size_t i = 0) {
+            return compare_speed_edge({*first, i}, {c.front(), f.front()}, {*steps, j},
+                                      {left_child, right_child}, trace);
+        };
+        for (std::size_t i = 0; i < first->pairs.size(); ++i)
+            for (std::size_t j = 0; j < steps->pairs.size(); ++j) {
+                const auto edge = compare(j, i);
+                REQUIRE(edge);
+                const auto& before = first->pairs[i];
+                const auto& after = steps->pairs[j];
+                REQUIRE(edge->coarse.has_value() == (before.coarse == after.coarse));
+                REQUIRE(edge->fine.has_value() == (before.fine != after.fine));
+                if (edge->coarse)
+                    REQUIRE(edge->coarse->displacement.angle ==
+                            left_child.angles.at(before.coarse));
+                if (edge->fine)
+                    REQUIRE(edge->fine->displacement.angle == right_child.angles.at(before.fine));
+            }
+        auto changed = *first;
+        f.front().trial.from = 5;
+        changed.fine_source.trial = f.front().trial;
+        REQUIRE_FALSE(compare_speed_edge({changed, 0}, {c.front(), f.front()}, end,
+                                         {left_child, right_child}, trace));
+        f.front().trial.from.reset();
+        right_child.from_parent[1].reference.push_back(0);
+        REQUIRE_FALSE(compare(0));
+        right_child.from_parent[1].reference.pop_back();
+        right_child.angles.clear();
+        REQUIRE_FALSE(compare(0));
     }
     REQUIRE_FALSE(app::compare_restored_trials(u, v, 3));
     REQUIRE_FALSE(app::compare_restored_trials(v, u, 1));

@@ -943,6 +943,18 @@ numeric::Result<io::LoadComparison> compare_restored_loads(const io::StepCompari
                                                  return steps.loads(a, b, pair, cap, stop);
                                              });
 }
+numeric::Result<io::RefinementEdge>
+compare_restored_edge(io::StepChoice parent, io::StepChoice child, const FlutterSession& coarse,
+                      const FlutterSession& fine, const std::stop_token& stop) noexcept {
+    return compare_saved<io::RefinementEdge>(
+        coarse, fine, child.comparison.coarse_source.trial.attempt, stop,
+        [&](const auto& a, const auto& b, const auto& cap) {
+            const auto id = parent.comparison.coarse_source.trial.attempt;
+            const io::AcceptedPair from{restored_point(coarse, id, stop),
+                                        restored_point(fine, id, stop)};
+            return io::compare_speed_edge(parent, from, child, {a, b}, cap, stop);
+        });
+}
 numeric::Result<io::FlutterTrack>
 track_flutter(const io::CheckedCase& checked, const std::filesystem::path& si,
               const std::stop_token& stop, FlutterStatus* status,

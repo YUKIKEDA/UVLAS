@@ -50,6 +50,33 @@ struct StepComparison {
     loads(const TrackedSpectrum& coarse, const TrackedSpectrum& fine, std::size_t pair_index,
           structure::PgTraceLimits, const std::stop_token& = {}) const noexcept;
 };
+// Even when all four angles pass, sharing a group does not imply that
+// this particular pair meets the individual MAC threshold.
+// Borrow the unmodified output of compare_steps and the same accepted
+// spectra. Group membership is diagnostic only, including for singletons.
+struct StepChoice {
+    const StepComparison& comparison;
+    std::size_t pair;
+};
+struct ModeGroupEvidence {
+    std::size_t group, reference_count, observed_count;
+    numeric::AngleDecision angle;
+};
+struct SpeedLink {
+    ModeGroupEvidence displacement;
+    LoadComparison loads;
+};
+struct RefinementEdge {
+    ModeGroupEvidence parent, child;
+    std::optional<SpeedLink> coarse, fine;
+};
+struct AcceptedPair {
+    const TrackedSpectrum& coarse;
+    const TrackedSpectrum& fine;
+};
+[[nodiscard]] numeric::Result<RefinementEdge>
+compare_speed_edge(StepChoice parent, AcceptedPair from, StepChoice child, AcceptedPair to,
+                   structure::PgTraceLimits, const std::stop_token& = {}) noexcept;
 [[nodiscard]] numeric::Result<StepComparison>
 compare_steps(RefinementPoint coarse, RefinementPoint fine, structure::PgTraceLimits,
               checkpoint_detail::RequirementLimits, numeric::SubspaceLimits,

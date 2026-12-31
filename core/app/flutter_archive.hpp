@@ -54,4 +54,7 @@ compare_restored_trials(FlutterComparisonInput coarse, FlutterComparisonInput fi
 compare_restored_loads(const io::StepComparison&, const FlutterSession& coarse,
                        const FlutterSession& fine, std::size_t pair,
                        const std::stop_token& = {}) noexcept;
+[[nodiscard]] numeric::Result<io::RefinementEdge>
+compare_restored_edge(io::StepChoice parent, io::StepChoice child, const FlutterSession& coarse,
+                      const FlutterSession& fine, const std::stop_token& = {}) noexcept;
 } // namespace uvlas::app
