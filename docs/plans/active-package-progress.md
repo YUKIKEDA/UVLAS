@@ -30,7 +30,7 @@
 **次の判定**
 
 - G4は4行後流で6〜8 m/sの3点すべてをCLIとPythonで照合した。8行後流では6 m/sの単点試験に約69分かかった。残り2点を平均約55分で解けるか、抽出の費用を調べる。保持時間を変えた試験では6、7 m/sの両方で成長率の変化が逆転した。8 m/sを計算中。
-- G5は全機98,937成分で線形応答を5通り求めた。有限変形の式では両翼とも力が釣り合わない。尾翼は最初の荷重を1/32にすると、残差と外力の比が4.07×10⁻⁵に下がった。元の式を拡張精度で積分し、釣合いの目標10⁻¹⁰に届くか確認する。
+- G5は全機98,937成分で線形応答を5通り求めた。有限変形の式では両翼とも力が釣り合わない。尾翼は最初の荷重を1/32にして拡張精度で補正した。残差と外力の比は1.07×10⁻⁹で、目標10⁻¹⁰に未達。変位の保存と力の計算の両方で精度を保って補正する。
 
 **見通しを更新する条件**　現時点で製品完了日の根拠は不足している。1.11の両入口の比較試験は112.61秒。5.2の構造準備、5.3の全履歴での再計測、6.2aの再試験時間が揃ったら、残りの実装日数と計算待ちを別々に見積もる。各行は半日以内に最初の結果を記録し、予定を超えたら未解決点と次に判定できる作業へ分ける。完了率を残り日数へ比例換算しない。
 
@@ -172,7 +172,13 @@ G2では梁の独立検証を終えた。G4では既知の全根と照合し、[
 | ⑨ フラッタ専用Caseの指定を使えるか | [8 m/sの平衡と一作用](https://github.com/YUKIKEDA/UVLAS/pull/985)を過渡Caseと照合。[抽出条件](https://github.com/YUKIKEDA/UVLAS/pull/989)と[11種類の物理尺度](https://github.com/YUKIKEDA/UVLAS/pull/991)を全908成分に展開。作用上限と再試行の19項目、未認定の成分がある場合の停止など11項目に合格。[専用Caseの8 m/s](https://github.com/YUKIKEDA/UVLAS/pull/999)で7反復32作用、1候補と共役を取得（1,368.095秒） | 全成分の誤差を含めた物理残差を確認 |
 | ⑩ 刻みを半分にしても同じモードを追えるか | [6 m/sで保持時間0.5秒を固定](https://github.com/YUKIKEDA/UVLAS/blob/0a063435ac8241f2a08a25ae31deaea94bccea35/docs/verification/G4/refinement/README.md)。刻み0.25秒と0.125秒で各2候補を保存。主値の周波数の絶対値は0.35837→0.38309 Hz、成長率差は+0.05746毎秒。製品の復元処理と取り出し後の比較が一致。荷重48端点と周波数など16区間を独立計算で照合 | [通常刻みの6→7 m/s](https://github.com/YUKIKEDA/UVLAS/blob/af9ec45379c9ab3131647306f9cadf12ca247602/docs/verification/G4/refinement/README.md)でも荷重48端点を照合。粗密間でも速度間でも4組とも変位MACの下限を満たし、対応は未確定。[位相の折り返し](https://github.com/YUKIKEDA/UVLAS/blob/f930de25945b541f732a653004908995f7a04e64/docs/verification/G4/multiplier-rates.md)を4,096通りと格子外の2例で検査。[7 m/sの2行と4行](https://github.com/YUKIKEDA/UVLAS/blob/8b9dc5817278ebd0aaa1669dbf1da0ac7dd893eb/docs/verification/G4/refinement/README.md)でも復元と別々の取り出しが一致。候補0どうしで周波数差0.02475 Hz、成長率差+0.05695毎秒。[8 m/s](https://github.com/YUKIKEDA/UVLAS/blob/76917adc0cacaf8239dbdd4d3f7a535e80308c66/docs/verification/G4/refinement/README.md)でも差は0.02478 Hz、+0.05644毎秒。8行での収束と絶対周波数の判定が残る |
 | ⑪ 後流8行で計算できるか | 保持時間0.5秒を固定し、[6 m/sの静的な正則性](https://github.com/YUKIKEDA/UVLAS/blob/7bb18f0e341242f684c0b5bac4efc72f03a25cb7/docs/verification/G4/history-rank.md)は平衡と履歴の準備を含め、4行（0.125秒刻み）で304秒、8行（0.0625秒刻み）で706秒かけて確認した。各条件で1回測定した。8行の[全履歴1,028成分のうち1方向](https://github.com/YUKIKEDA/UVLAS/blob/807f6ba1ff7f51dd6c7102d4484d62022ed3fe3f/docs/verification/G4/mapping-radii.md)で元の方程式506行を確認した。[遠方の求積結果を優先して保持](https://github.com/YUKIKEDA/UVLAS/blob/0a063435ac8241f2a08a25ae31deaea94bccea35/docs/verification/G4/station-terms.md)し、同じ1方向で1,559行が一致。準備込み249秒から178秒（各1回） | [4行と8行の次数上限を1,028に統一](https://github.com/YUKIKEDA/UVLAS/blob/0a063435ac8241f2a08a25ae31deaea94bccea35/docs/verification/G4/refinement/inputs.py)して計算中。[全件保持の単点試験](https://github.com/YUKIKEDA/UVLAS/blob/f2a42b97b489ded8d9a6318a006bb47674530eb0/docs/verification/G4/quarter-history.md)では6 m/sの共役対の物理残差上界がともに5.23×10⁻¹⁵以下。4,166秒のうち候補抽出が2,666秒。3点を同じ時間で解くと上限10,800秒を1,698秒超える。製品経路での全3点と4行との照合が残る |
-| ⑫ 刻みと保持時間の影響を分けられるか | [6 m/sで0.25秒刻みを固定](https://github.com/YUKIKEDA/UVLAS/blob/4b7005c488587d964bef0556aaf191d0764928c4/docs/verification/G4/refinement/README.md)。保持時間0.5→0.75→1秒で周波数差は+3.50×10⁻⁶、+1.59×10⁻⁶ Hz。成長率差は毎秒−1.41×10⁻⁵、+5.35×10⁻⁸と逆転。3組とも独立計算で照合し、入力や出力を変えた81例を拒否 | 7、8 m/sでの照合とモードの対応。単調収束を仮定した外挿はしない |
+| ⑫ 刻みと保持時間の影響を分けられるか | [6 m/sで0.25秒刻みを固定](https://github.com/YUKIKEDA/UVLAS/blob/4b7005c488587d964bef0556aaf191d0764928c4/docs/verification/G4/refinement/README.md)。保持時間0.5→0.75→1秒で周波数差は+3.50×10⁻⁶、+1.59×10⁻⁶ Hz。成長率差は毎秒−1.41×10⁻⁵、+5.35×10⁻⁸と逆転。3組とも独立計算で照合し、入力や出力を変えた81例を拒否 | [7 m/sでも3組を照合](https://github.com/YUKIKEDA/UVLAS/blob/691c541f5d428fb4f794da78315ded4a8c0af3f6/docs/verification/G4/refinement/README.md)。6、7 m/sとも8通り全てで成長率差の符号が反転した。8 m/sとモードの対応が残る |
+
+[後流8行の6 m/s](https://github.com/YUKIKEDA/UVLAS/blob/691c541f5d428fb4f794da78315ded4a8c0af3f6/docs/verification/G4/quarter-history.md)は再利用表の部分保持で7,459秒、全件保持で4,166秒だった。
+さらに空力の輸送とPGの拘束式の積和を変更し、最初の4作用で4,112成分が変更前とバイト単位で一致した。残る69作用と製品での所要時間を確認する。
+
+[共役関係の検査](https://github.com/YUKIKEDA/UVLAS/blob/691c541f5d428fb4f794da78315ded4a8c0af3f6/docs/verification/G4/conjugates.md)では、2、3、4行の各6、7 m/sで乗数と全履歴の右固有ベクトルの方向が共役だった。
+各点の2候補を独立な2モードとしては数えない。2行では非貫通の検査を増やした後も8 m/sまで通算14反復で、全3世代の7指紋と数値記録が一致した。
 
 [2枝の群の再開](https://github.com/YUKIKEDA/UVLAS/blob/f2a42b97b489ded8d9a6318a006bb47674530eb0/docs/verification/G4/flutter-scan-chunk.md)では、全4世代のそれぞれから残り3、2、1、0点だけを計算した。群の臨界区間と追加した延べ6世代の数値記録が連続実行と一致した。固有対と適格性の根拠は試験用である。
 [CLIとPythonの停止時の出力](https://github.com/YUKIKEDA/UVLAS/blob/f2a42b97b489ded8d9a6318a006bb47674530eb0/docs/verification/G4/flutter-directory.md)で平衡枝の到達点と安定性の未解決理由を区別した。
@@ -337,6 +343,10 @@ G2では梁の独立検証を終えた。G4では既知の全根と照合し、[
 [最初の荷重を半減した試験](https://github.com/YUKIKEDA/UVLAS/blob/416fc22c2cb141536a3d5cdb88c35cc7278eb2df/docs/verification/G5/aircraft-five-jet-reduce-rd/README.md)では、1/8、1/16、1/32の各倍率で、最後の残差と外力の比は278、90.8、4.07×10⁻⁵だった。
 1/32の最後の補正では3次式と直接積分による残差の相対差が7.03%に増えた。以後の釣合いは元の式で判定する。
 [残差の尺度を変えても](https://github.com/YUKIKEDA/UVLAS/blob/b8a15410ff9c7731e13657f0ebec90032ec6d6be/docs/verification/G5/aircraft-five-jet-dual-rd/README.md)1/4での補正倍率は4回とも変わらなかった。尺度の調整はここで終えた。
+
+[1/32の荷重でさらに3回補正](https://github.com/YUKIKEDA/UVLAS/blob/1d85775ea7ae52aacce7dd0e6d3764e0e85d529b/docs/verification/G5/aircraft-five-jet-direct-rd/README.md)すると、仮数64ビットでは残差と外力の比が1.07×10⁻⁹まで下がった。
+変位だけを倍精度に丸めると2.09×10⁻⁷、力の計算も倍精度にすると1.83×10⁻⁶だった。
+[同じ変位で積和の順序だけを変えたとき](https://github.com/YUKIKEDA/UVLAS/blob/610cccb680ba72393a046a7613145bcecc330231/docs/verification/G5/aircraft-five-jet-dot-rd/README.md)も、残差の差は外力の7.00×10⁻¹⁰に達した。変位を保持する精度と力を計算する精度の両方が影響する。
 
 ## G6　配布と受入
 
