@@ -106,7 +106,7 @@
 | IO4-03 | [io-execution-adoption-specification.md:35](../specs/foundation/io-execution-adoption-specification.md) | 99 | 35 | 0 |
 | IO4-04 | [io-execution-adoption-specification.md:54](../specs/foundation/io-execution-adoption-specification.md) | 61 | 21 | 0 |
 | IO4-05 | [io-execution-adoption-specification.md:66](../specs/foundation/io-execution-adoption-specification.md) | 24 | 7 | 0 |
-| IO4-06 | [io-execution-adoption-specification.md:72](../specs/foundation/io-execution-adoption-specification.md) | 104 | 9 | 1 |
+| IO4-06 | [io-execution-adoption-specification.md:72](../specs/foundation/io-execution-adoption-specification.md) | 105 | 9 | 1 |
 | IO4-07 | [io-execution-adoption-specification.md:82](../specs/foundation/io-execution-adoption-specification.md) | 1 | 8 | 0 |
 | J1-D01 | [j1-discrete-equilibrium-and-chart-contract.md:5](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 71 | 4 | 1 |
 | J1-D02 | [j1-discrete-equilibrium-and-chart-contract.md:10](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 41 | 1 | 0 |
@@ -115,7 +115,7 @@
 | J1-D05 | [j1-discrete-equilibrium-and-chart-contract.md:13](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 37 | 0 | 0 |
 | J1-D06 | [j1-discrete-equilibrium-and-chart-contract.md:14](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 4 | 0 | 0 |
 | J1-D07 | [j1-discrete-equilibrium-and-chart-contract.md:15](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 20 | 0 | 0 |
-| J1-D08 | [j1-discrete-equilibrium-and-chart-contract.md:16](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 78 | 0 | 0 |
+| J1-D08 | [j1-discrete-equilibrium-and-chart-contract.md:16](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 79 | 0 | 0 |
 | J1-D09 | [j1-discrete-equilibrium-and-chart-contract.md:17](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 0 | 0 | 0 |
 | MAT-D01 | [material-initial-strain-contract.md:129](../specs/structure/material-initial-strain-contract.md) | 1 | 0 | 0 |
 | MAT-D02 | [material-initial-strain-contract.md:129](../specs/structure/material-initial-strain-contract.md) | 1 | 0 | 0 |
@@ -145,7 +145,7 @@
 | QA-03 | [quality-plan.md:31](../quality/quality-plan.md) | 0 | 0 | 0 |
 | QA-04 | [quality-plan.md:39](../quality/quality-plan.md) | 0 | 0 | 0 |
 | QA-05 | [quality-plan.md:51](../quality/quality-plan.md) | 0 | 7 | 0 |
-| QA-06 | [quality-plan.md:65](../quality/quality-plan.md) | 9 | 13 | 0 |
+| QA-06 | [quality-plan.md:65](../quality/quality-plan.md) | 10 | 13 | 0 |
 | QA-07 | [quality-plan.md:71](../quality/quality-plan.md) | 1 | 0 | 1 |
 | QA-08 | [quality-plan.md:82](../quality/quality-plan.md) | 0 | 0 | 0 |
 | QA-09 | [quality-plan.md:88](../quality/quality-plan.md) | 0 | 7 | 0 |

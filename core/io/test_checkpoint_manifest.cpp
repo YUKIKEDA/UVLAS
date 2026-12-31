@@ -1,5 +1,8 @@
 #include "io/checkpoint_directory.hpp"
 #include "io/checkpoint_manifest.hpp"
+#include "io/environment_chunk.hpp"
+#include "io/execution_chunk.hpp"
+#include "io/flutter_directory.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -294,5 +297,84 @@ TEST_CASE("Latest excludes incomplete, incompatible, linked and mixed directorie
     low = plan;
     low.transferred = 1;
     fails(disk::latest(tmp.root, ids, low), Code::ResourceExceeded);
+}
+TEST_CASE("Flutter directories bind the complete typed inventory before physical replay",
+          "[IO4-06][J1-D08][QA-06]") {
+    namespace num = uvlas::numeric;
+    using Clock = num::ExecutionBudget::Clock;
+    const auto ids = fingerprints();
+    Temp tmp;
+    auto limits = plan;
+    limits.manifest.chunk_bytes = 65536;
+    limits.manifest.total_bytes = 131072;
+    const auto& m = limits.manifest;
+    const num::ExecutionLimit current{60000000000ULL, 18};
+    const auto clock =
+        num::ExecutionBudget::start(Clock::now(), current, num::ExecutionRecord{current, {50, 7}});
+    REQUIRE(clock);
+    const auto env = environment_chunk(m.chunk_bytes);
+    REQUIRE(env);
+    // Synthetic payloads isolate inventory and budget checks. Semantic
+    // replay with a real regular spectrum belongs to the Case test.
+    auto block = [](std::string name) {
+        return CheckpointChunk{
+            std::move(name), ChunkType::U64, {1}, {0, 1, 2, 3, 4, 5, 6, 7}, counter_hash};
+    };
+    auto bind = [&](std::vector<CheckpointChunk> data) {
+        auto execution = flutter_execution_chunks(ids, data, m, *clock);
+        REQUIRE(execution);
+        data.push_back(std::move(execution->binding));
+        data.push_back(std::move(execution->budget));
+        return data;
+    };
+    std::vector<CheckpointChunk> state{block("flutter_regular_v1_9"), block("flutter_anchor_v1_3"),
+                                       block("flutter_queue_v1"),     block("flutter_regular_v1_2"),
+                                       block("flutter_anchor_v1_17"), *env};
+    const auto saved = bind(state);
+    REQUIRE(disk::commit(tmp.root, 9, ids, saved, limits));
+    const auto path = tmp.root / "checkpoint-9";
+    auto loaded = acquire_flutter(path, ids, limits, Clock::now(), {current.nanoseconds * 2, 99});
+    REQUIRE(loaded);
+    REQUIRE(loaded->spectra.size() == 2);
+    REQUIRE(loaded->parents.size() == 2);
+    REQUIRE(loaded->schedule.name == "flutter_queue_v1");
+    const auto budget = loaded->budget.window();
+    REQUIRE(budget.cumulative.spent.iterations == 7);
+    REQUIRE(budget.cumulative.limit.iterations == 18);
+    REQUIRE(budget.available_nanoseconds < current.nanoseconds);
+    fails(acquire_flutter(path, ids, limits, Clock::now(), {current.nanoseconds, 6}),
+          Code::ResourceExceeded);
+    std::stop_source stop;
+    stop.request_stop();
+    fails(acquire_flutter(path, ids, limits, Clock::now(), current, {}, stop.get_token()),
+          Code::Cancelled);
+    auto reject = [&](std::vector<CheckpointChunk> data) {
+        fails(unpack_flutter({{}, std::move(data)}, ids, m, Clock::now(), current));
+    };
+    for (auto name : {"unknown", "flutter_modes_v1_3", "flutter_anchor_v1_0",
+                      "flutter_anchor_v1_01", "flutter_regular_v1_", "flutter_regular_v1_2x",
+                      "flutter_regular_v1_18446744073709551616"}) {
+        CAPTURE(name);
+        auto extra = state;
+        extra.push_back(block(name));
+        reject(bind(std::move(extra)));
+    }
+    auto no_env = state;
+    no_env.pop_back();
+    reject(bind(std::move(no_env)));
+    auto mixed = saved;
+    mixed.front().name = "flutter_regular_v1_8";
+    // A newly computed outer manifest must not make an old binding valid.
+    REQUIRE(disk::commit(tmp.root, 10, ids, mixed, limits));
+    fails(acquire_flutter(tmp.root / "checkpoint-10", ids, limits, Clock::now(), current));
+    auto invalid = state;
+    invalid.back() = block("execution_environment_v1");
+    reject(bind(std::move(invalid)));
+    auto missing = saved;
+    missing.pop_back();
+    reject(std::move(missing));
+    auto duplicate = saved;
+    duplicate.push_back(saved.back());
+    reject(std::move(duplicate));
 }
 } // namespace
