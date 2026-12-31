@@ -67,7 +67,7 @@ numeric::Result<FlutterMode> FlutterMode::prepare(const Frame& point,
         const auto& id = chart.data().id;
         const auto n = chart.data().free_columns.size();
         if (!data.window || pair.side != numeric::PairSide::Right ||
-            pair.vector.size() != point.order || n > point.order / 3)
+            pair.vector.size() != point.order || n > point.order / 12)
             throw Code::InvalidInput;
         using namespace structure::chart_detail;
         Work work{cap, stop};
@@ -78,8 +78,11 @@ numeric::Result<FlutterMode> FlutterMode::prepare(const Frame& point,
         // The leading frame starts with current free positions, in SI.
         // The affine reference belongs to the equilibrium, not its variation.
         structure::PgValues free(n);
-        auto recover = [&](auto member, structure::PgValues& field, structure::PgValues& inertia) {
-            std::size_t index = 0;
+        // Position and velocity in both BDF frames use the same linear
+        // PG constraints. tangent() checks every original row, including
+        // dependent rows. Only the current displacement is retained.
+        auto lift = [&](auto member, std::size_t block) {
+            std::size_t index = block * 3 * n;
             for (auto& triple : free)
                 for (auto& x : triple) {
                     const auto word = pair.vector[index++].*member;
@@ -88,7 +91,14 @@ numeric::Result<FlutterMode> FlutterMode::prepare(const Frame& point,
                     x = Rational(word.hi) + Rational(word.lo);
                     work.check(x);
                 }
-            field = take(chart.tangent({id, free}, cap, stop));
+            return take(chart.tangent({id, free}, cap, stop));
+        };
+        auto recover = [&](auto member, structure::PgValues& field, structure::PgValues& inertia) {
+            for (std::size_t block = 1; block < 4; ++block) {
+                (void)take(point.budget.inspect(stop));
+                (void)lift(member, block);
+            }
+            field = lift(member, 0);
             inertia =
                 take(structure::shell::plate_mass(trial, data.density, {id, field}, cap, stop));
         };

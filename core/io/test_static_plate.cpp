@@ -1916,10 +1916,20 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
         auto exhausted = FlutterMode::prepare(**point, pair, stamp, narrow);
         REQUIRE_FALSE(exhausted);
         REQUIRE(exhausted.error().code == Code::ResourceExceeded);
-        pair.vector[0].imag.lo = std::numeric_limits<double>::infinity();
-        auto invalid = FlutterMode::prepare(**point, pair, stamp, trace);
-        REQUIRE_FALSE(invalid);
-        REQUIRE(invalid.error().code == Code::Nonfinite);
+        // An invalid low word in a previous frame or a velocity must
+        // not pass just because the current displacement is finite.
+        for (std::size_t block = 0; block < 4; ++block) {
+            const auto offset = (block + 1) * 3 * free.size() - 1;
+            for (auto component : {&num::Multiplier::real, &num::Multiplier::imag}) {
+                auto& word = pair.vector.at(offset).*component;
+                const auto saved = word;
+                word.lo = std::numeric_limits<double>::infinity();
+                const auto invalid = FlutterMode::prepare(**point, pair, stamp, trace);
+                REQUIRE_FALSE(invalid);
+                REQUIRE(invalid.error().code == Code::Nonfinite);
+                word = saved;
+            }
+        }
         return result;
     };
     auto left_bank = modes(6);
