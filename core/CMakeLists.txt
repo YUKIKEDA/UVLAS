@@ -407,6 +407,8 @@ add_test(NAME flutter_process COMMAND "${Python3_EXECUTABLE}" -B
 add_test(NAME endpoint_process COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/coupled/endpoint_process.py" $<TARGET_FILE:endpoint_history>
     $<TARGET_FILE:uvlas_cli> "${schema_inputs}/coupled_transient.json")
+add_test(NAME flutter_mode_process COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/io/flutter_mode_process.py" $<TARGET_FILE:static_plate>)
 add_test(NAME prescribed_process COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/io/prescribed_process.py" $<TARGET_FILE:static_plate>)
 add_test(NAME material_endpoint_process COMMAND "${Python3_EXECUTABLE}" -B
