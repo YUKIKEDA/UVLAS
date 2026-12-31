@@ -411,6 +411,8 @@ def make(output, label):
         eigen["limits"]["maximum_order"] = 1000
         archive_case = label in (
             "solve-flutter-archive-free-zero",
+            "solve-flutter-archive-base-free-zero",
+            "solve-flutter-archive-count-free-zero",
             "solve-flutter-visit-group-free-zero",
             "solve-flutter-archive-long-free-zero",
             "solve-flutter-archive-double-free-zero",
@@ -429,6 +431,11 @@ def make(output, label):
             branch = analysis["branches"][0]["continuation"]["arclength"]["state_scales"]
             for i, values in enumerate(scales):
                 branch[i]["values"] = case["numerics"]["scales"][i]["values"] = values
+        if label in (
+            "solve-flutter-archive-base-free-zero",
+            "solve-flutter-archive-count-free-zero",
+        ):
+            eigen.update(ncv=8, nev=4 if "count" in label else 1)
         if label == "solve-flutter-archive-offset-free-zero":
             case["flow"]["reference"]["moment_origin"] = [1, -2, 0.5]
             eigen["requirements"]["backward"] = {
@@ -569,6 +576,12 @@ def make(output, label):
         case["model"]["materials"][0]["young"] *= 2
     if label == "solve-flutter-search-free-plus":
         case["analysis"]["search"]["maximum_points"] += 1
+    if label.startswith("solve-flutter-krylov-"):
+        case["numerics"]["eigen"]["ncv"] = 16 if "large" in label else 8
+        if "count" in label:
+            case["numerics"]["eigen"]["nev"] = 4
+        if "changed" in label:
+            case["numerics"]["eigen"]["backend_tolerance"] = 1e-10
     if label == "solve-flutter-seed-free-plus":
         case["numerics"]["eigen"]["seed"]["value"]["real"] = -1
     if label == "solve-flutter-window-free-plus":
@@ -628,6 +641,10 @@ for name in [
     "solve-flutter-axis-free-plus",
     "solve-flutter-origin-free-plus",
     "solve-flutter-search-free-plus",
+    "solve-flutter-krylov-free-plus",
+    "solve-flutter-krylov-large-free-plus",
+    "solve-flutter-krylov-count-free-plus",
+    "solve-flutter-krylov-count-changed-free-plus",
     "solve-flutter-seed-free-plus",
     "solve-flutter-window-free-plus",
     "solve-flutter-angle-free-plus",
@@ -650,6 +667,8 @@ for name in [
     "solve-flutter-metric-eliminated-free-zero",
     "solve-flutter-scales-free-zero",
     "solve-flutter-archive-free-zero",
+    "solve-flutter-archive-base-free-zero",
+    "solve-flutter-archive-count-free-zero",
     "solve-flutter-archive-long-free-zero",
     "solve-flutter-archive-double-free-zero",
     "solve-flutter-archive-two-free-zero",

@@ -2464,7 +2464,7 @@ struct RotationProbe final : uvlas::numeric::PhysicalAction {
     }
 };
 std::vector<CheckedMode> manufactured_modes(const ModeBinding& binding, std::size_t order = 908,
-                                            bool decaying = false) {
+                                            bool decaying = false, bool alternate = false) {
     namespace num = uvlas::numeric;
     RotationProbe action;
     action.id = binding.stamp;
@@ -2483,8 +2483,9 @@ std::vector<CheckedMode> manufactured_modes(const ModeBinding& binding, std::siz
     for (double sign : {1., -1.}) {
         std::vector<num::Multiplier> vector(action.n);
         for (std::size_t j = 0; j < 2; ++j) {
-            vector[action.rows[j]].real.hi = diagonal.front() / 2;
-            vector[action.rows[j + 2]].imag.hi = sign * diagonal.front() / 2;
+            const auto value = (alternate && j == 1 ? -1. : 1.) * diagonal.front() / 2;
+            vector[action.rows[j]].real.hi = value;
+            vector[action.rows[j + 2]].imag.hi = sign * value;
         }
         // The low word changes the growth interval. The exact physical
         // residual is nonzero and below the Case tolerance.
@@ -2797,13 +2798,18 @@ TEST_CASE("Half-step comparison retains the common physical displacement space",
         const ModeBinding binding{trial, *policy,         {3, 8, 4, 1, 2, 3, 4, 5},
                                   *d,    {3, 4, 1, 5, 8}, {}};
         auto modes = manufactured_modes(binding, order);
+        if (policy->nev == 4) {
+            auto additional = manufactured_modes(binding, order, true, true);
+            modes.insert(modes.begin(), std::make_move_iterator(additional.begin()),
+                         std::make_move_iterator(additional.end()));
+        }
         if (reverse || stem == "mac-refined-")
             std::ranges::reverse(modes);
         const auto saved = mode_chunk(binding, modes, trace, mode_file_bytes);
         REQUIRE(saved);
-        auto roots = restore_mode_chunk(*saved, binding, 2, trace, mode_file_bytes);
+        auto roots = restore_mode_chunk(*saved, binding, modes.size(), trace, mode_file_bytes);
         REQUIRE(roots);
-        FlutterTrack track{trace, bounds.search};
+        FlutterTrack track{trace, {modes.size(), bounds.search.actions}};
         auto added = track.restore(*search, *input, binding, *budget, std::move(*roots));
         if (!added)
             FAIL(added.error().operation.data()
@@ -2827,6 +2833,53 @@ TEST_CASE("Half-step comparison retains the common physical displacement space",
         return Owner{std::move(*input), std::move(*search), std::move(track), std::move(cfg),
                      std::move(controls)};
     };
+    {
+        const auto baseline = restore("krylov-", 6, 908);
+        const auto more = restore("krylov-count-", 6, 908);
+        const auto larger = restore("krylov-large-", 6, 908);
+        const auto changed = restore("krylov-count-changed-", 6, 908);
+        constexpr auto count = RefinementAxis::RequestedRoots;
+        constexpr auto space = RefinementAxis::KrylovDimension;
+        const auto x = baseline.view(), y = more.view(), z = larger.view();
+        REQUIRE(x.point.roots.size() == 2);
+        REQUIRE(y.point.roots.size() == 4);
+        const num::RootGroup retained{{1, 0}, {3, 2}};
+        const auto paired = compare_steps(x, y, trace, rows, bounds, {}, count, &retained);
+        if (!paired)
+            FAIL(paired.error().operation.data() << " " << static_cast<int>(paired.error().code));
+        REQUIRE(paired->displacement.angles == std::vector{num::AngleDecision::Within});
+        REQUIRE(paired->pairs.size() == 4);
+        for (std::size_t k = 0; k < 4; ++k) {
+            const auto& pair = paired->pairs[k];
+            REQUIRE(pair.coarse == k / 2);
+            REQUIRE(pair.fine == 2 + k % 2);
+            REQUIRE(pair.growth_difference);
+            REQUIRE(pair.growth_difference->lower == 0);
+            REQUIRE(pair.growth_difference->upper == 0);
+            REQUIRE(paired->loads(x.point, y.point, k, trace));
+            REQUIRE_FALSE(paired->loads(x.point, z.point, k, trace));
+        }
+        REQUIRE(compare_steps(x, z, trace, rows, bounds, {}, space));
+        REQUIRE_FALSE(compare_steps(z, x, trace, rows, bounds, {}, space));
+        REQUIRE_FALSE(compare_steps(x, x, trace, rows, bounds, {}, space));
+        REQUIRE_FALSE(compare_steps(x, y, trace, rows, bounds, {}, count));
+        REQUIRE_FALSE(compare_steps(x, y, trace, rows, bounds, {}, space, &retained));
+        REQUIRE_FALSE(compare_steps(x, changed.view(), trace, rows, bounds, {}, count, &retained));
+        REQUIRE_FALSE(compare_steps(z, y, trace, rows, bounds, {}, count, &retained));
+        REQUIRE_FALSE(
+            compare_steps(x, y, trace, rows, bounds, {}, RefinementAxis::Duration, &retained));
+        for (const num::RootGroup& invalid :
+             {num::RootGroup{{0, 0}, {2, 3}}, num::RootGroup{{0, 1}, {2, 2}},
+              num::RootGroup{{0, 1}, {2, 4}}, num::RootGroup{{0}, {2, 3}}, num::RootGroup{}}) {
+            REQUIRE_FALSE(compare_steps(x, y, trace, rows, bounds, {}, count, &invalid));
+        }
+        std::stop_source cancelled;
+        cancelled.request_stop();
+        const auto stopped =
+            compare_steps(x, y, trace, rows, bounds, cancelled.get_token(), count, &retained);
+        REQUIRE_FALSE(stopped);
+        REQUIRE(stopped.error().code == num::Code::Cancelled);
+    }
     const auto coarse = restore("", 6, 908);
     auto fine = restore("refined-", 6, 948);
     const auto a = coarse.view(), b = fine.view();
@@ -3184,6 +3237,11 @@ void capture_test_point(const std::string& label, const FlutterTrial& trial,
     // Synthetic regularity and right pairs are confined to these tests.
     // Reverse the two conjugates on the growing side of a group crossing.
     auto roots = manufactured_modes(binding, h.order(), crossing && !trial.parent);
+    if (policy->nev == 4) {
+        auto extra = manufactured_modes(binding, h.order(), true, true);
+        roots.insert(roots.begin(), std::make_move_iterator(extra.begin()),
+                     std::make_move_iterator(extra.end()));
+    }
     if (crossing && trial.parent)
         std::ranges::reverse(roots);
     const auto n = regular_spectrum_order(h.input());
@@ -3221,7 +3279,7 @@ void save_two_point_session(const std::filesystem::path& root, const std::string
     auto& archive = *session->archive;
     auto queue = FlutterQueue::make(archive.search, archive.queue);
     REQUIRE(queue);
-    FlutterTrack track{trace, {2, 100000}};
+    FlutterTrack track{trace, {4, 100000}};
     CaseHistory::Parent parent;
     for (unsigned speed : {first, first + 1}) {
         auto next = queue->next();
@@ -3426,12 +3484,16 @@ TEST_CASE("Restored sessions compare only the same accepted trial in both window
         REQUIRE(fs::copy_file(fixture / (label + ".si"), dir / "source.si"));
         return dir;
     };
-    const auto axis = GENERATE(RefinementAxis::Step, RefinementAxis::Duration);
+    const auto axis =
+        GENERATE(RefinementAxis::Step, RefinementAxis::Duration, RefinementAxis::RequestedRoots);
+    const bool count = axis == RefinementAxis::RequestedRoots;
     const bool step = axis == RefinementAxis::Step;
-    const std::string coarse = step ? "solve-flutter-archive-two-free-zero"
-                                    : "solve-flutter-archive-free-zero",
-                      fine = step ? "solve-flutter-archive-four-free-zero"
-                                  : "solve-flutter-archive-long-free-zero",
+    const std::string coarse = count  ? "solve-flutter-archive-base-free-zero"
+                               : step ? "solve-flutter-archive-two-free-zero"
+                                      : "solve-flutter-archive-free-zero",
+                      fine = count  ? "solve-flutter-archive-count-free-zero"
+                             : step ? "solve-flutter-archive-four-free-zero"
+                                    : "solve-flutter-archive-long-free-zero",
                       last = step ? "solve-flutter-archive-eight-free-zero"
                                   : "solve-flutter-archive-double-free-zero";
     const auto left = make(coarse), right = make(fine);
@@ -3460,6 +3522,23 @@ TEST_CASE("Restored sessions compare only the same accepted trial in both window
     x->archive.reset();
     y->archive.reset();
     const app::FlutterComparisonInput v{*b, sb, *y};
+    if (count) {
+        REQUIRE_FALSE(app::prepare_flutter_session(*a, sa, &cb, Clock::now()));
+        REQUIRE_FALSE(app::prepare_flutter_session(*b, sb, &ca, Clock::now()));
+        const num::RootGroup subset{{0, 1}, {2, 3}};
+        for (auto attempt : {1U, 2U}) {
+            auto result = app::compare_restored_trials(u, v, attempt, {}, axis, &subset);
+            if (!result)
+                FAIL(result.error().operation.data()
+                     << " " << static_cast<int>(result.error().code));
+            REQUIRE(result->pairs.size() == 4);
+            for (std::size_t i = 0; i < 4; ++i)
+                REQUIRE(app::compare_restored_loads(*result, *x, *y, i));
+            result->axis = RefinementAxis::KrylovDimension;
+            REQUIRE_FALSE(app::compare_restored_loads(*result, *x, *y, 0));
+        }
+        return;
+    }
     const auto third = make(last);
     const auto third_si = third / "source.si", third_checkpoint = third / checkpoint;
     const auto source = app::load_case(third / "case.json");
@@ -3541,7 +3620,9 @@ TEST_CASE("Restored sessions compare only the same accepted trial in both window
                 REQUIRE(edge);
                 REQUIRE(edge->phase);
                 REQUIRE(edge->phase->mismatch == 0);
-                initial->axis = static_cast<RefinementAxis>(2);
+                initial->axis = RefinementAxis::RequestedRoots;
+                REQUIRE_FALSE(app::compare_restored_loads(*initial, *x, *y, 0));
+                initial->axis = static_cast<RefinementAxis>(255);
                 REQUIRE_FALSE(app::compare_restored_loads(*initial, *x, *y, 0));
                 initial->axis = RefinementAxis::Step;
                 REQUIRE_FALSE(app::compare_restored_edge({*initial, 0}, {*compared, 0}, *x, *y));

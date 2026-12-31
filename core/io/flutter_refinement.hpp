@@ -12,9 +12,11 @@ struct RefinementPoint {
     const StaticRunLimits& cfg;
     const coupled::j1::TransientControls& controls;
 };
-// The second input has either half the step or a longer retained wake.
-// Restart fingerprints always include both the step and the duration.
-enum class RefinementAxis { Step, Duration };
+// Change exactly one parameter. Restart fingerprints retain all four.
+enum class RefinementAxis { Step, Duration, RequestedRoots, KrylovDimension };
+[[nodiscard]] constexpr bool extraction_axis(RefinementAxis axis) noexcept {
+    return axis == RefinementAxis::RequestedRoots || axis == RefinementAxis::KrylovDimension;
+}
 namespace flutter_detail {
 [[nodiscard]] numeric::Result<void> same_refinement_problem(RefinementPoint, RefinementPoint,
                                                             structure::PgTraceLimits,
@@ -26,12 +28,14 @@ struct RefinementMatch {
     std::vector<numeric::RootGroup> groups; // reference = coarse, observed = fine
     std::vector<numeric::AngleDecision> angles;
 };
-// The two history layouts differ. Compare only their physical displacement
-// fields in the common PG basis. No restart compatibility or mode ID follows.
+// Use physical displacement in the common PG basis. Extraction studies
+// may supply equal-size subsets of unequal spectra. All returned indices
+// refer to the original spectra. Omitted roots remain unqualified.
 [[nodiscard]] numeric::Result<RefinementMatch>
 compare_displacements(RefinementPoint coarse, RefinementPoint fine, structure::PgTraceLimits,
                       checkpoint_detail::RequirementLimits, numeric::SubspaceLimits,
-                      const std::stop_token& = {}, RefinementAxis = RefinementAxis::Step) noexcept;
+                      const std::stop_token& = {}, RefinementAxis = RefinementAxis::Step,
+                      const numeric::RootGroup* selection = nullptr) noexcept;
 // All combinations inside each displacement group, including ambiguous
 // pairs. A missing phase means a zero multiplier or an equidistant alias.
 // No uniqueness or physical qualification follows from a relative turn.
@@ -115,5 +119,6 @@ compare_speed_edge(StepChoice parent, AcceptedPair from, StepChoice child, Accep
 [[nodiscard]] numeric::Result<StepComparison>
 compare_steps(RefinementPoint coarse, RefinementPoint fine, structure::PgTraceLimits,
               checkpoint_detail::RequirementLimits, numeric::SubspaceLimits,
-              const std::stop_token& = {}, RefinementAxis = RefinementAxis::Step) noexcept;
+              const std::stop_token& = {}, RefinementAxis = RefinementAxis::Step,
+              const numeric::RootGroup* selection = nullptr) noexcept;
 } // namespace uvlas::io

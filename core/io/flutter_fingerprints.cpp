@@ -14,7 +14,7 @@ using schema_detail::field;
 struct Policy {
     const PlateFields& plate;
     ExactLimits each;
-    void write(Fields& f, NodeView n, unsigned depth = 0) const {
+    void write(Fields& f, NodeView n, unsigned depth = 0, Text omit = {}) const {
         if (depth > 64)
             throw Code::ResourceExceeded;
         f.work.charge();
@@ -70,6 +70,8 @@ struct Policy {
             for (auto item = n.first(); item; item = item->next()) {
                 f.work.charge();
                 const auto key = *item->key();
+                if (!depth && !omit.empty() && key == omit)
+                    continue;
                 if (key != "reason" && key != "provenance" && key != "description" &&
                     key != "maximum_bytes")
                     fields.push_back(*item);
@@ -88,7 +90,7 @@ struct Policy {
     }
 };
 // Comparison-only digests cannot be passed to the restart interface.
-enum class Purpose { Restart, Refinement, Duration };
+enum class Purpose { Restart, Refinement, Duration, RequestedRoots, KrylovDimension };
 numeric::Result<Fingerprints>
 identify(Purpose purpose, const StaticInput& input, const StaticRunLimits& cfg,
          const j1::TransientControls& controls, const std::optional<BranchCorrection>& arc,
@@ -167,9 +169,14 @@ identify(Purpose purpose, const StaticInput& input, const StaticRunLimits& cfg,
         });
         const bool refine = purpose == Purpose::Refinement;
         const bool duration = purpose == Purpose::Duration;
-        const Text tag = duration ? "flutter-duration-v1"
-                         : refine ? "flutter-refinement-v1"
-                                  : "flutter-fixed-algorithm-v2";
+        const Text omit = purpose == Purpose::RequestedRoots    ? "nev"
+                          : purpose == Purpose::KrylovDimension ? "ncv"
+                                                                : "";
+        const Text tag = purpose == Purpose::RequestedRoots    ? "flutter-nev-v1"
+                         : purpose == Purpose::KrylovDimension ? "flutter-ncv-v1"
+                         : duration                            ? "flutter-duration-v1"
+                         : refine                              ? "flutter-refinement-v1"
+                                                               : "flutter-fixed-algorithm-v2";
         ids[4] = group(work, Group::Algorithm, tag, [&](Fields& f) {
             for (auto name : {"kind", "physics", "intervals", "step", "search", "branches"})
                 if (!refine || Text(name) != "step")
@@ -185,8 +192,8 @@ identify(Purpose purpose, const StaticInput& input, const StaticRunLimits& cfg,
                 policy.write(f, retention);
             }
             for (auto name : {"patch", "quadrature", "linear", "newton", "eigen", "wake_rows"})
-                policy.write(f, field(numerics, name));
-            if (purpose == Purpose::Restart)
+                policy.write(f, field(numerics, name), 0, Text(name) == "eigen" ? omit : Text{});
+            if (purpose == Purpose::Restart || !omit.empty())
                 f.word(cfg.wake_intervals);
             f.word(cfg.flutter_rank ? 1 : 0);
             f.word(arc.has_value());
@@ -273,8 +280,11 @@ numeric::Result<void> flutter_detail::same_refinement_problem(RefinementPoint a,
                                                               const std::stop_token& stop,
                                                               RefinementAxis axis) noexcept {
     const auto id = [&](const RefinementPoint& p) {
-        return identify(axis == RefinementAxis::Duration ? Purpose::Duration : Purpose::Refinement,
-                        p.input, p.cfg, p.controls, std::nullopt, limits, cap, stop);
+        const auto purpose = axis == RefinementAxis::RequestedRoots    ? Purpose::RequestedRoots
+                             : axis == RefinementAxis::KrylovDimension ? Purpose::KrylovDimension
+                             : axis == RefinementAxis::Duration        ? Purpose::Duration
+                                                                       : Purpose::Refinement;
+        return identify(purpose, p.input, p.cfg, p.controls, std::nullopt, limits, cap, stop);
     };
     const auto left = id(a);
     if (!left)

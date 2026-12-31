@@ -11,9 +11,11 @@ namespace uvlas::io {
 namespace {
 using numeric::Code;
 using Fields = std::vector<numeric::MassField>;
-SourceDigest identity(const numeric::PairCheck& pair, structure::trace_detail::Work& work) {
+SourceDigest identity(const numeric::PairCheck& pair, RefinementAxis axis,
+                      structure::trace_detail::Work& work) {
     fingerprint_detail::Fields f{work};
-    f.frame("flutter-refinement-mode-v1");
+    f.frame("flutter-refinement-mode-v2");
+    f.word(static_cast<std::uint64_t>(axis));
     f.word(static_cast<std::uint64_t>(pair.side));
     f.pair(pair.eigenvalue.real);
     f.pair(pair.eigenvalue.imag);
@@ -103,12 +105,15 @@ struct RefinementAccess {
 numeric::Result<RefinementMatch>
 compare_displacements(RefinementPoint coarse, RefinementPoint fine, structure::PgTraceLimits cap,
                       checkpoint_detail::RequirementLimits rows, numeric::SubspaceLimits limits,
-                      const std::stop_token& stop, RefinementAxis axis) noexcept {
+                      const std::stop_token& stop, RefinementAxis axis,
+                      const numeric::RootGroup* selection) noexcept {
     return structure::trace_detail::attempt([&] {
         structure::trace_detail::Work work{cap, stop};
         work.charge();
-        const auto n = coarse.point.modes.size();
-        if (!n || n != fine.point.modes.size())
+        if (selection && !extraction_axis(axis))
+            throw Code::InvalidInput;
+        const auto n = selection ? selection->reference.size() : coarse.point.modes.size();
+        if (!n || n != (selection ? selection->observed.size() : fine.point.modes.size()))
             throw Code::EigenCoverageUnresolved;
         if (n > limits.search.roots || n > limits.search.actions / n)
             throw Code::ResourceExceeded;
@@ -122,7 +127,25 @@ compare_displacements(RefinementPoint coarse, RefinementPoint fine, structure::P
         const auto right = RefinementAccess::fields(fine, work);
         const auto& l = *coarse.input.plate().input().data().window;
         const auto& r = *fine.input.plate().input().data().window;
-        if (axis == RefinementAxis::Duration) {
+        if (extraction_axis(axis)) {
+            using namespace schema_detail;
+            const auto settings = [&](const RefinementPoint& p) {
+                const auto root = ExternalAccess::root(p.input.catalog());
+                const auto eigen = field(field(root, "numerics"), "eigen");
+                const auto requested = integer(field(eigen, "nev"));
+                const auto space = integer(field(eigen, "ncv"));
+                const auto size = p.point.roots.size();
+                if (requested <= 0 || !std::in_range<std::size_t>(requested) ||
+                    size < static_cast<std::size_t>(requested) ||
+                    size - static_cast<std::size_t>(requested) > 1)
+                    throw Code::StaleGeneration;
+                return axis == RefinementAxis::RequestedRoots ? requested : space;
+            };
+            if (a.step != b.step || l.duration != r.duration || l.intervals != r.intervals ||
+                a.attempt != b.attempt || a.parent != b.parent || a.from != b.from ||
+                settings(coarse) >= settings(fine))
+                throw Code::StaleGeneration;
+        } else if (axis == RefinementAxis::Duration) {
             if (a.step != b.step || l.duration >= r.duration || l.intervals >= r.intervals)
                 throw Code::StaleGeneration;
         } else if (axis != RefinementAxis::Step || a.step != 2 * b.step ||
@@ -138,34 +161,61 @@ compare_displacements(RefinementPoint coarse, RefinementPoint fine, structure::P
         work.reserve<numeric::AngleDecision>(n);
         work.reserve<std::array<std::size_t, 2>>(n);
         RefinementMatch result;
-        result.groups = take(numeric::mass_mac_groups(left, right, threshold.minimum, limits.search,
-                                                      limits.bits, stop));
+        const auto match = [&](const Fields& x, const Fields& y) {
+            return take(numeric::mass_mac_groups(x, y, threshold.minimum, limits.search,
+                                                 limits.bits, stop));
+        };
+        const auto subset = [&](const Fields& all, const auto& indices, bool validate) {
+            Fields selected;
+            selected.reserve(indices.size());
+            for (std::size_t i = 0; i < indices.size(); ++i) {
+                work.charge();
+                if (indices[i] >= all.size())
+                    throw Code::InvalidInput;
+                if (validate)
+                    for (std::size_t j = 0; j < i; ++j) {
+                        work.charge();
+                        if (indices[i] == indices[j])
+                            throw Code::InvalidInput;
+                    }
+                selected.push_back(all[indices[i]]);
+            }
+            return selected;
+        };
+        work.reserve<numeric::MassField>(n);
+        work.reserve<numeric::MassField>(n);
+        if (selection) {
+            const auto x = subset(left, selection->reference, true);
+            const auto y = subset(right, selection->observed, true);
+            result.groups = match(x, y);
+            for (auto& group : result.groups) {
+                for (auto& i : group.reference)
+                    i = selection->reference.at(i);
+                for (auto& j : group.observed)
+                    j = selection->observed.at(j);
+                std::ranges::sort(group.reference);
+                std::ranges::sort(group.observed);
+            }
+        } else
+            result.groups = match(left, right);
         result.angles.reserve(result.groups.size());
-        work.reserve<numeric::MassField>(n);
-        work.reserve<numeric::MassField>(n);
         for (const auto& g : result.groups) {
-            auto select = [&](const Fields& fields, const auto& indices) {
-                Fields subset;
-                subset.reserve(indices.size());
-                for (auto i : indices) {
-                    work.charge();
-                    subset.push_back(fields.at(i));
-                }
-                return subset;
-            };
-            result.angles.push_back(
-                take(numeric::subspace_angle(select(left, g.reference), select(right, g.observed),
-                                             threshold.angle, limits, stop)));
+            result.angles.push_back(take(numeric::subspace_angle(subset(left, g.reference, false),
+                                                                 subset(right, g.observed, false),
+                                                                 threshold.angle, limits, stop)));
         }
         return result;
     });
 }
-numeric::Result<StepComparison>
-compare_steps(RefinementPoint coarse, RefinementPoint fine, structure::PgTraceLimits cap,
-              checkpoint_detail::RequirementLimits rows, numeric::SubspaceLimits limits,
-              const std::stop_token& stop, RefinementAxis axis) noexcept {
+numeric::Result<StepComparison> compare_steps(RefinementPoint coarse, RefinementPoint fine,
+                                              structure::PgTraceLimits cap,
+                                              checkpoint_detail::RequirementLimits rows,
+                                              numeric::SubspaceLimits limits,
+                                              const std::stop_token& stop, RefinementAxis axis,
+                                              const numeric::RootGroup* selection) noexcept {
     return structure::trace_detail::attempt([&] {
-        auto match = take(compare_displacements(coarse, fine, cap, rows, limits, stop, axis));
+        auto match =
+            take(compare_displacements(coarse, fine, cap, rows, limits, stop, axis, selection));
         structure::trace_detail::Work work{cap, stop};
         work.reserve<StepComparison::Source>(2);
         auto check = [&](const Rational& value) {
@@ -185,7 +235,7 @@ compare_steps(RefinementPoint coarse, RefinementPoint fine, structure::PgTraceLi
             StepComparison::Source key{p.trial, p.roots.front().pair.stamp, {}};
             key.identities.reserve(p.roots.size());
             for (const auto& root : p.roots)
-                key.identities.push_back(identity(root.pair, work));
+                key.identities.push_back(identity(root.pair, axis, work));
             return key;
         };
         StepComparison out{std::move(match), {}, source(coarse.point), source(fine.point), axis};
@@ -256,7 +306,7 @@ const RelativePhase& checked_pair(const StepComparison& steps, const TrackedSpec
         if (j >= point.roots.size() || point.trial != saved.trial ||
             point.roots[j].pair.stamp != saved.stamp ||
             saved.identities.size() != point.roots.size() ||
-            saved.identities[j] != identity(point.roots[j].pair, work))
+            saved.identities[j] != identity(point.roots[j].pair, steps.axis, work))
             return false;
         for (auto k : indices) {
             work.charge();

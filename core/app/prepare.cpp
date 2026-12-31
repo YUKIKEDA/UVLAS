@@ -900,7 +900,8 @@ numeric::Result<T> compare_saved(const FlutterSession& coarse, const FlutterSess
                                  io::RefinementAxis axis, const F& evaluate) noexcept try {
     if (stop.stop_requested())
         throw Code::Cancelled;
-    if (axis != io::RefinementAxis::Step && axis != io::RefinementAxis::Duration)
+    if (axis != io::RefinementAxis::Step && axis != io::RefinementAxis::Duration &&
+        !io::extraction_axis(axis))
         throw Code::StaleGeneration;
     const auto& a = restored_point(coarse, attempt, stop);
     const auto& b = restored_point(fine, attempt, stop);
@@ -924,11 +925,10 @@ numeric::Result<T> compare_saved(const FlutterSession& coarse, const FlutterSess
     return std::unexpected(Failure(Code::InvalidInput, "flutter.comparison"));
 }
 } // namespace
-numeric::Result<io::StepComparison> compare_restored_trials(FlutterComparisonInput coarse,
-                                                            FlutterComparisonInput fine,
-                                                            std::uint64_t attempt,
-                                                            const std::stop_token& stop,
-                                                            io::RefinementAxis axis) noexcept {
+numeric::Result<io::StepComparison>
+compare_restored_trials(FlutterComparisonInput coarse, FlutterComparisonInput fine,
+                        std::uint64_t attempt, const std::stop_token& stop, io::RefinementAxis axis,
+                        const numeric::RootGroup* selection) noexcept {
     return compare_saved<io::StepComparison>(
         coarse.session, fine.session, attempt, stop, axis,
         [&](const auto& a, const auto& b, const auto& cap) {
@@ -962,7 +962,7 @@ numeric::Result<io::StepComparison> compare_restored_trials(FlutterComparisonInp
             return io::compare_steps(left.point(a), right.point(b), cap,
                                      {10000, 1ULL << 24, 10000000, sweep_admission.each},
                                      {{cap.rows, cap.actions}, cap.integer_bits, cap.bytes}, stop,
-                                     axis);
+                                     axis, selection);
         });
 }
 numeric::Result<io::LoadComparison> compare_restored_loads(const io::StepComparison& steps,
