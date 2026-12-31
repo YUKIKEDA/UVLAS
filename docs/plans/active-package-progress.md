@@ -27,7 +27,7 @@
 
 残りは「CI未合格」「実装・検証中」「未着手」の合計。GitHubの `ci` は手動で無効になっている。CI未合格には未実行・実行待ち・実行中・時間切れも含む。Linuxの局所試験は継続する。先行行がCI未合格でも、依存する機能の局所試験が通れば後続を着手できる。各行は独立参照、負対照、対象CIと証拠へのリンクが揃ってから完了にする。試験条件と許容差は[採用仕様](../engineering/uvlas-review-profile.md)と[受入精度](../requirements/acceptance-criteria.md)に従う。半日で最初の判定が出ない行は、その時点で入力・観測・不足情報を記録し、次の判定単位へ分ける。調査行は成果が出た日に後続を具体化する。親子は二重計上せず、件数の増減と理由をこのページに残す。
 
-**次の判定**　G4は後流の保持時間を0.5秒に固定し、4行と8行で固有対と物理残差を照合する。共役な2候補は同じ群に残っている。G5はリブの内力差を検証しながら、全機の平衡計算に向けて外板の局所作用を繰り返し適用し、必要な時間と容量を測る。
+**次の判定**　G4は後流の保持時間を0.5秒に固定し、4行と8行で固有対と物理残差を照合する。共役な2候補は同じ群に残っている。G5は尾翼の変位差が荷重の作り方でどの程度変わるかを確認した。主翼外板と前桁の行列を組み立て、区間ごとに内部成分を消去できるかを調べる。
 
 **見通しを更新する条件**　現時点で製品完了日の根拠は不足している。1.11の両入口の比較試験は112.61秒。5.2の構造準備、5.3の全履歴での再計測、6.2aの再試験時間が揃ったら、残りの実装日数と計算待ちを別々に見積もる。各行は半日以内に最初の結果を記録し、予定を超えたら未解決点と次に判定できる作業へ分ける。完了率を残り日数へ比例換算しない。
 
@@ -147,9 +147,9 @@ G2では梁の独立検証を終えた。G4では既知の全根と照合し、[
 | ID | 先行 | 状態 | 完了の証拠 |
 |---|---|---|---|
 | 4.1 | — | [完了 #739](https://github.com/YUKIKEDA/UVLAS/actions/runs/50853397885) | 既知スペクトルで近接モード、静的分岐、探索漏れを検出。[既知の全根との比較](../../core/numeric/test_known_spectrum.cpp)で96根中24根しか返さない例を拒否 |
-| 4.2 | 3.3d、3.3f | 作業中 | [固定年齢窓の全履歴と固有対](#固定年齢窓の全履歴と固有対)で、非ゼロ揚力の一歩を中央差分と照合。固有対と物理モードの認定が残る |
+| 4.2 | 3.3d、3.3f | 作業中 | [固定年齢窓の全履歴と固有対](#固定年齢窓の全履歴と固有対)で、非ゼロ揚力の一歩を中央差分と照合。[現在と前時刻の位置・速度](https://github.com/YUKIKEDA/UVLAS/blob/32ac61dc3b30f2f65e8cd4737bb6dc2d0cc66dfc/docs/verification/G4/mass-mac.md)で元のPG拘束式を照合。両時刻の非貫通条件、寄生根の除外、物理モードの認定が残る |
 | 4.3 | 3.3、4.1、4.2 | 作業中 | [探索順序](https://github.com/YUKIKEDA/UVLAS/pull/998)と[接線予測](https://github.com/YUKIKEDA/UVLAS/pull/1003)を[専用Caseで統合](https://github.com/YUKIKEDA/UVLAS/pull/1006)。迎角0度で上端8 m/s、1度で6→7 m/sの平衡を確認。[弧長方程式を加えた試験](https://github.com/YUKIKEDA/UVLAS/pull/1009)では迎角1度で4反復、7.000001469 m/sに補正。[指定風速で再補正](https://github.com/YUKIKEDA/UVLAS/pull/1012)し、迎角1度でも6→7→8 m/sの平衡と履歴を通算16反復で確認。[揚力がある1面の平衡](https://github.com/YUKIKEDA/UVLAS/pull/1015)は状態微分の229行が独立。限界点の自動検出は未確認。[質量内積による対応](https://github.com/YUKIKEDA/UVLAS/pull/1000)は複素2モードで検査。[平衡の正則性、モード対応と部分空間角を探索に組み込んだ](https://github.com/YUKIKEDA/UVLAS/pull/1017)。2面・後流2年齢の6 m/sで状態微分の行ランク236を確認。[端点荷重と符号が確定した区間を保持](https://github.com/YUKIKEDA/UVLAS/pull/1022)。既知の2モードで9〜12、12〜15 m/sの両区間を確認。実翼のモード対応と成長率の不確かさは未認定 |
-| 4.4 | 3.5、4.3 | 作業中 | [キュー](https://github.com/YUKIKEDA/UVLAS/pull/1022)は全中断位置から、[既知の2モード](https://github.com/YUKIKEDA/UVLAS/pull/1023)は14か所から再開。迎角+1度の平衡は通算16反復で連続実行と全バイト一致。[実際の固有対で3点を保存](https://github.com/YUKIKEDA/UVLAS/blob/bb0e368f2a6f69f36a4b1161cf92b6af9e076b5e/docs/verification/G4/flutter-directory.md)。6 m/sからのPython再開、7 m/sからのCLI再開、CLIの連続実行で8 m/sまでの出力が一致。全域が未解決で、臨界区間を含む再開の検証が残る |
+| 4.4 | 3.5、4.3 | 作業中 | [キュー](https://github.com/YUKIKEDA/UVLAS/pull/1022)は全中断位置から、[既知の2モード](https://github.com/YUKIKEDA/UVLAS/pull/1023)は14か所から再開。迎角+1度の平衡は通算16反復で連続実行と全バイト一致。[実際の固有対で3点を保存](https://github.com/YUKIKEDA/UVLAS/blob/bb0e368f2a6f69f36a4b1161cf92b6af9e076b5e/docs/verification/G4/flutter-directory.md)。6 m/sからのPython再開、7 m/sからのCLI再開、CLIの連続実行で8 m/sまでの出力が一致。[既知の共役対を群として追う試験](https://github.com/YUKIKEDA/UVLAS/blob/6247ec704d5955b15ea7b1bff4adde71759def3e/docs/verification/G4/critical-intervals.md)は連続実行と3通りの復元で6〜7 m/sの区間が一致。実翼は全域が未解決で、臨界区間を含む再開の検証が残る |
 | 4.5 | 3.6、4.4 | 待ち | 臨界速度、周波数、成長率を過渡で照合し、精度認定条件を固定 |
 
 ### 固定年齢窓の全履歴と固有対
@@ -249,6 +249,10 @@ G2では梁の独立検証を終えた。G4では既知の全根と照合し、[
 | [外板のセル境界で積分領域を分割](https://github.com/YUKIKEDA/UVLAS/blob/bc5f5a64858081eae97ec6f20c8f339152cafd66/docs/verification/G5/aircraft-five-jet-partition-rd/README.md) | 2.95% | 0.291% | リブ単独の内力差は6.60%。[分割後の5項目の経過時間の合計](https://github.com/YUKIKEDA/UVLAS/blob/bc5f5a64858081eae97ec6f20c8f339152cafd66/docs/verification/G5/aircraft-five-jet-partition-rd/cost.md)の約74%をウェブとリブが占めた |
 | [縦材44区画の積分を分離し、区分を見直した](https://github.com/YUKIKEDA/UVLAS/blob/2e16a093f03b5fd4c88f7105f20a4fd2694f10e6/docs/verification/G5/aircraft-five-jet-moment-rd/README.md) | 2.27×10⁻⁷ | 4.75×10⁻⁹ | 両方とも未達。縦材の各過程の経過時間の合計は前回1,899秒（勾配の照合を含む）、今回599秒。全機の平衡計算は未測定 |
 | [ウェブの翼根で固定条件が変わる位置とリブ内部の区切りを反映](https://github.com/YUKIKEDA/UVLAS/blob/d894bcc0c5b2bd7c9fa523bc6c96beb71f57cb25/docs/verification/G5/aircraft-five-jet-span-rd/README.md) | 8.06×10⁻¹² | 3.39×10⁻¹³ | エネルギーは基準内。リブの内力と仕事は未達。[平衡計算の準備](https://github.com/YUKIKEDA/UVLAS/blob/d894bcc0c5b2bd7c9fa523bc6c96beb71f57cb25/docs/verification/G5/aircraft-five-jet-span-rd/equilibrium.md)へ進む |
+
+[外板の線形作用の再利用](https://github.com/YUKIKEDA/UVLAS/blob/d6ea76bd2c84f10cfe972be1ce1c2f00b11ca345/docs/verification/G5/aircraft-five-jet-reuse-rd/README.md)では、両翼553,984点の保持量は計1.24 GiB。区間ごとに処理した。
+尾翼14,886成分の分解に2.58秒、荷重2本の求解に0.092秒を要した。既知変位の復元誤差は補正後、組立行列から作った荷重で1.01×10⁻¹⁰、
+求積点から集めた荷重で9.56×10⁻⁸と1.15×10⁻⁷だった。後者は試作の目標1×10⁻⁸に届いていない。
 
 ## G6　配布と受入
 
