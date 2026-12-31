@@ -7,6 +7,7 @@
 #include "io/branch_corrector.hpp"
 #include "io/branch_plane.hpp"
 #include "io/case_history.hpp"
+#include "io/checkpoint_directory.hpp"
 #include "io/flutter_accuracy_detail.hpp"
 #include "io/flutter_arnoldi.hpp"
 #include "io/flutter_extraction.hpp"
@@ -1447,6 +1448,15 @@ TEST_CASE("Flutter continuation uses the previous equilibrium after releasing it
         solve("solve-flutter-free-plus", false);
     }
 }
+double fixture_scale(std::size_t i) {
+    if (i < 864)
+        return (i / 216 % 2 == 0 ? 2. : 5.) + static_cast<double>(i % 3);
+    if (i < 868)
+        return 8.;
+    if (i < 904)
+        return 9. + static_cast<double>((i - 868) % 3);
+    return 12.;
+}
 TEST_CASE("History diagonal follows both PG frames and each material ID in physical SI order",
           "[CS-02][J1-D05][FD-10][N4-07]") {
     const auto load_history = [](const std::string& label) {
@@ -1484,15 +1494,7 @@ TEST_CASE("History diagonal follows both PG frames and each material ID in physi
         point.reset();
         for (std::size_t i = 0; i < d->size(); ++i) {
             CAPTURE(i);
-            const double axis = static_cast<double>(i % 3);
-            if (i < 864)
-                REQUIRE(d->at(i) == (i / 216 % 2 == 0 ? 2. : 5.) + axis);
-            else if (i < 868)
-                REQUIRE(d->at(i) == 8.);
-            else if (i < 904)
-                REQUIRE(d->at(i) == 9. + static_cast<double>((i - 868) % 3));
-            else
-                REQUIRE(d->at(i) == 12.);
+            REQUIRE(d->at(i) == fixture_scale(i));
         }
     }
     SECTION("a two-word velocity can still exceed its binary64 SI allowance") {
@@ -1910,29 +1912,13 @@ struct RotationProbe final : uvlas::numeric::PhysicalAction {
         return {};
     }
 };
-TEST_CASE("Flutter checked modes preserve a conjugate pair and reject a mismatched trial",
-          "[CS-02][J1-D05][J1-D07][N4-07]") {
+std::vector<CheckedMode> manufactured_modes(const ModeBinding& binding) {
     namespace num = uvlas::numeric;
     RotationProbe action;
-    auto point = native_point("solve-flutter-scales-free-zero", &action.id, 6);
-    const auto& data = point->history().input().plate().input().data();
-    FlutterTrial trial{data.source.digest,
-                       data.requirements.digest,
-                       data.window->step,
-                       data.branch,
-                       action.id.generation,
-                       0,
-                       {},
-                       data.speed};
-    const auto policy = point->policy();
-    std::vector<double> diagonal(point->diagonal().begin(), point->diagonal().end());
-    const ModeBinding binding{trial,
-                              policy,
-                              action.id,
-                              diagonal,
-                              point->history().endpoint_key(),
-                              point->history().endpoint().origin};
-    point.reset();
+    action.id = binding.stamp;
+    const auto& trial = binding.trial;
+    const auto& policy = binding.policy;
+    const auto diagonal = binding.diagonal;
     action.n = diagonal.size();
     REQUIRE(action.n == 908);
     std::size_t filled = 0;
@@ -1976,6 +1962,31 @@ TEST_CASE("Flutter checked modes preserve a conjugate pair and reject a mismatch
         roots.push_back({std::move(result->pair), std::move(result->rates), loads});
     }
     REQUIRE(quota.used == 4);
+    return roots;
+}
+TEST_CASE("Flutter checked modes preserve a conjugate pair and reject a mismatched trial",
+          "[CS-02][J1-D05][J1-D07][N4-07]") {
+    uvlas::numeric::EigenStamp stamp{};
+    auto point = native_point("solve-flutter-scales-free-zero", &stamp, 6);
+    const auto& data = point->history().input().plate().input().data();
+    FlutterTrial trial{data.source.digest,
+                       data.requirements.digest,
+                       data.window->step,
+                       data.branch,
+                       stamp.generation,
+                       0,
+                       {},
+                       data.speed};
+    const auto policy = point->policy();
+    std::vector<double> diagonal(point->diagonal().begin(), point->diagonal().end());
+    const ModeBinding binding{trial,
+                              policy,
+                              stamp,
+                              diagonal,
+                              point->history().endpoint_key(),
+                              point->history().endpoint().origin};
+    point.reset();
+    auto roots = manufactured_modes(binding);
     const auto block = mode_chunk(binding, roots, trace, trace.bytes);
     REQUIRE(block);
     REQUIRE(block->name == "flutter_modes_v1_4");
@@ -2031,7 +2042,7 @@ TEST_CASE("Flutter checked modes preserve a conjugate pair and reject a mismatch
     REQUIRE_FALSE(restore_mode_chunk(damaged, binding, 2, trace, bytes));
     auto altered = policy;
     altered.checks.normalization.observation++;
-    const ModeBinding other{trial, altered, action.id, diagonal, binding.key, binding.origin};
+    const ModeBinding other{trial, altered, stamp, diagonal, binding.key, binding.origin};
     REQUIRE_FALSE(restore_mode_chunk(*block, other, 2, trace, bytes));
     auto shifted = binding;
     shifted.origin[0].lo = 0x1p-60;
@@ -2055,7 +2066,7 @@ TEST_CASE("Flutter checked modes preserve a conjugate pair and reject a mismatch
     bad[0].endpoint_loads.real.key.trial++;
     REQUIRE_FALSE(mode_chunk(binding, bad, trace, bytes));
     tight = trace;
-    tight.nonzeros = 2 * action.n - 1;
+    tight.nonzeros = 2 * diagonal.size() - 1;
     REQUIRE_FALSE(restore_mode_chunk(*block, binding, 2, tight, bytes));
     tight = trace;
     tight.actions = bytes;
@@ -2071,6 +2082,83 @@ TEST_CASE("Flutter checked modes preserve a conjugate pair and reject a mismatch
     roots[0].rates.at_static_boundary = false;
     roots[0].endpoint_loads.real.solve[1] = -1;
     REQUIRE_FALSE(mode_chunk(binding, roots, trace, bytes));
+}
+// Fixed test fingerprints isolate the container and mode payload from the
+// separate product policy for fingerprint generation and compatibility.
+constexpr auto mode_file_bytes = 1ULL << 20;
+constexpr ManifestLimits mode_manifest{
+    uvlas::app::acquisition.input, 32ULL << 20, 2, 1, mode_file_bytes, mode_file_bytes};
+namespace mode_disk = uvlas::io::checkpoint_detail;
+constexpr mode_disk::DirectoryLimits mode_plan{mode_manifest, 32, 32, 1ULL << 26, 1ULL << 26};
+Fingerprints mode_ids() {
+    Fingerprints ids{};
+    for (std::size_t j = 0; j < ids.size(); ++j)
+        ids[j].fill(static_cast<unsigned char>(j + 1));
+    return ids;
+}
+FlutterTrial mode_trial(const PlateFields& data) {
+    REQUIRE(data.window);
+    return {data.source.digest, data.requirements.digest, data.window->step, data.branch, 4, 0, {},
+            data.speed};
+}
+TEST_CASE("Write checked modes to a committed directory", "[.mode-write][IO4-06][J1-D07]") {
+    uvlas::numeric::EigenStamp stamp{};
+    auto point = native_point("solve-flutter-scales-free-zero", &stamp, 6);
+    const auto& h = point->history();
+    const auto trial = mode_trial(h.input().plate().input().data());
+    const ModeBinding binding{
+        trial, point->policy(), stamp, point->diagonal(), h.endpoint_key(), h.endpoint().origin};
+    const auto roots = manufactured_modes(binding);
+    const auto chunk = mode_chunk(binding, roots, trace, mode_file_bytes);
+    REQUIRE(chunk);
+    REQUIRE(mode_disk::commit(std::filesystem::current_path(), 4, mode_ids(), std::span{&*chunk, 1},
+                              mode_plan));
+}
+TEST_CASE("Read checked modes without solving the previous equilibrium",
+          "[.mode-read][IO4-06][J1-D07]") {
+    const auto root = std::filesystem::current_path();
+    const auto input = flutter_point("solve-flutter-scales-free-zero", 1, 6);
+    REQUIRE(input);
+    const auto& data = input->plate().input().data();
+    const auto trial = mode_trial(data);
+    const auto policy = read_flutter_arnoldi(*input, 908, admission);
+    REQUIRE(policy);
+    // Independent expected layout, stamp and origin of this fixture. Do not
+    // consult the previous solver, a reconstructed history or saved scales.
+    std::array<double, 908> d{};
+    for (std::size_t i = 0; i < d.size(); ++i)
+        d[i] = fixture_scale(i);
+    for (const auto& q : data.moment_origin)
+        REQUIRE(q == 0);
+    // The operating trial starts at 6. material_model and CaseHistory
+    // each advance its trial ID once, independently of attempt number 4.
+    const ModeBinding binding{trial, *policy, {3, 8, 4, 1, 2, 3, 4, 5}, d, {3, 4, 1, 5, 8}, {}};
+    auto saved = mode_disk::acquire_selected(root / "checkpoint-4", mode_ids(), mode_plan);
+    REQUIRE(saved);
+    REQUIRE(saved->saved.number == 4);
+    REQUIRE(saved->chunks.size() == 1);
+    auto operating = binding;
+    operating.key.trial = operating.stamp.trial = 6;
+    const auto wrong =
+        restore_mode_chunk(saved->chunks.front(), operating, 2, trace, mode_file_bytes);
+    REQUIRE_FALSE(wrong);
+    REQUIRE(wrong.error().code == Code::CheckpointIncompatible);
+    auto restored = restore_mode_chunk(saved->chunks.front(), binding, 2, trace, mode_file_bytes);
+    REQUIRE(restored);
+    REQUIRE(restored->size() == 2);
+    for (std::size_t i = 0; i < 2; ++i) {
+        const auto& x = restored->at(i);
+        const auto sign = i == 0 ? 1. : -1.;
+        REQUIRE(x.pair.eigenvalue.imag.lo == sign * 0x1p-70);
+        REQUIRE(x.rates.principal);
+        REQUIRE(x.rates.principal->growth.lower > 0);
+        REQUIRE(x.endpoint_loads.imag.local.back().center.hi == -sign);
+        REQUIRE(x.endpoint_loads.real.mapping.front() == 0x1p-80);
+    }
+    auto encoded = mode_chunk(binding, *restored, trace, mode_file_bytes);
+    REQUIRE(encoded);
+    REQUIRE(*encoded == saved->chunks.front());
+    REQUIRE(mode_disk::commit(root, 5, mode_ids(), std::span{&*encoded, 1}, mode_plan));
 }
 TEST_CASE("Retired history zero root retains both endpoint loads without another action",
           "[.endpoint-load][CS-02][J1-D05][J1-D07][N4-07]") {
