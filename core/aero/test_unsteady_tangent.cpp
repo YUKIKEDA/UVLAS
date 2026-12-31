@@ -570,6 +570,35 @@ TEST_CASE("An implicit fixed window reuses only its own checked circulation fact
     REQUIRE(Samples(*next).data == Samples(*fresh).data);
     REQUIRE(Samples(next->value, 0).data == Samples(fresh->value, 0).data);
     REQUIRE(Samples(*next).data != Samples(*first).data);
+    // A changed grant invalidates the previous operator. A replacement
+    // cannot overlap the old table under one owner reservation.
+    {
+        FixedTangentPoint limited = point;
+        auto granted = [&](UnsteadyLimits grant) {
+            return linearize_unsteady(x, d, grant, 10., {}, &limited);
+        };
+        auto limits = cap;
+        limits.fixed_replay_bytes = 0;
+        const auto reset = granted(limits);
+        REQUIRE(reset);
+        REQUIRE(reset->value.candidate != value.candidate);
+        const auto disabled = granted(limits);
+        REQUIRE(disabled);
+        REQUIRE(disabled->value.usage.steps > 0);
+        REQUIRE(Samples(*disabled).data == Samples(*fresh).data);
+        limits.fixed_replay_bytes = value.usage.reservation.result_bytes;
+        REQUIRE(granted(limits));
+        const auto changed_owner = granted(limits);
+        REQUIRE(changed_owner);
+        REQUIRE(changed_owner->value.usage.steps > 0);
+        REQUIRE(Samples(*changed_owner).data == Samples(*fresh).data);
+        FixedTangentPoint clean;
+        REQUIRE(linearize_unsteady(x, d, limits, 10., {}, &clean));
+        const auto replay = linearize_unsteady(x, d, limits, 10., {}, &clean);
+        REQUIRE(replay);
+        REQUIRE(replay->value.usage.steps == 0);
+        REQUIRE(Samples(*replay).data == Samples(*fresh).data);
+    }
     auto low = cap;
     low.growth.scatter.local.budget = P1Limits{value.usage.reservation, Admission::Estimate};
     --low.growth.scatter.local.budget->capacity.steps;
@@ -623,6 +652,7 @@ TEST_CASE("An implicit fixed window reuses only its own checked circulation fact
     REQUIRE(retry);
     REQUIRE(retry->value.candidate == remapped->value.candidate);
 }
+
 TEST_CASE("Explicit fixed-window columns share only a matching primal reservation",
           "[aero][UW-D08][J1-D04][J1-D05]") {
     Problem p(0., 2, Transport::Free, true);

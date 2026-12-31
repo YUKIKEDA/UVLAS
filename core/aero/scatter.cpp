@@ -327,15 +327,20 @@ numeric::Result<ScatterResult> scatter_p1(const ScatterInput& input, ScatterAccu
     return FixedScatterTerms::Cursor{}.scatter(input, accuracy, stop);
 }
 void FixedScatterTerms::prepare(P1Cost cost, std::size_t facets, std::size_t vertices,
-                                std::size_t midpoints, std::size_t stations) noexcept {
+                                std::size_t midpoints, std::size_t stations,
+                                std::optional<std::uint64_t> owner_bytes) noexcept {
     stations_ = false;
     rows_.reset();
     size_ = used_ = tail_ = 0;
     if (!facets || cost.result_bytes <= sizeof(P1Result))
         return;
-    const auto capacity =
-        std::min<std::uint64_t>({cost.result_bytes - sizeof(P1Result), cost.workspace_bytes,
-                                 std::numeric_limits<std::size_t>::max()});
+    // The implicit fixed operator and the explicit comparison columns
+    // can coexist. Each has an independent owner allowance and may take
+    // at most half the result space left by the current local evaluation.
+    const auto available = cost.result_bytes - sizeof(P1Result);
+    const auto capacity = std::min<std::uint64_t>({owner_bytes ? available / 2 : available,
+                                                   owner_bytes.value_or(cost.workspace_bytes),
+                                                   std::numeric_limits<std::size_t>::max()});
     const auto slots = static_cast<std::size_t>(capacity / sizeof(Entry));
     const auto queries = slots / facets;
     auto count = slots;

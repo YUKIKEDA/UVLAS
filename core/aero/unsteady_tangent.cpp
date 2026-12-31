@@ -537,11 +537,11 @@ bool same_limits(const UnsteadyLimits& x, const UnsteadyLimits& y) {
         const auto& g = a.growth;
         const auto& s = g.scatter;
         return std::tie(a.max_panels, a.probe_steps, a.matrix_absolute, a.velocity_scale,
-                        a.output_width, g.material_points, g.geometry.node_pairs,
-                        g.geometry.facet_pairs, g.velocity_width, g.birth_width, g.history_width,
-                        g.birth_tolerance, g.history_tolerance, s.velocity, s.jvp, s.point_dual,
-                        s.strength_dual, s.radius_dual, s.local.precision, s.local.basis_width,
-                        s.local.derivative_width);
+                        a.output_width, a.fixed_replay_bytes, g.material_points,
+                        g.geometry.node_pairs, g.geometry.facet_pairs, g.velocity_width,
+                        g.birth_width, g.history_width, g.birth_tolerance, g.history_tolerance,
+                        s.velocity, s.jvp, s.point_dual, s.strength_dual, s.radius_dual,
+                        s.local.precision, s.local.basis_width, s.local.derivative_width);
     };
     const auto& a = x.growth.scatter.local.budget;
     const auto& b = y.growth.scatter.local.budget;
@@ -723,7 +723,9 @@ linearize_unsteady(const UnsteadyInput& input, const UnsteadyDirection& d, Unste
     Action action(input, d, limits, stop, result, result.value, result.value.usage);
     action.history();
     action.geometry();
-    if (pending && input.parent->model().transport == Transport::Free) {
+    // Never overlap two arrays under one owner allowance on a cache miss.
+    if (pending && input.parent->model().transport == Transport::Free &&
+        !(limits.fixed_replay_bytes && point->state_)) {
         const auto& wake = *result.value.candidate;
         const auto facets = wake.geometry()->topology().facets().size();
         if (facets == input.parent->geometry()->topology().facets().size()) {
@@ -734,7 +736,8 @@ linearize_unsteady(const UnsteadyInput& input, const UnsteadyDirection& d, Unste
                     n = p1::checked_add(n, 1);
             }
             pending->scatter_terms.prepare(result.value.usage.reservation, facets, n,
-                                           result.value.edges.size(), result.value.rows.size());
+                                           result.value.edges.size(), result.value.rows.size(),
+                                           limits.fixed_replay_bytes);
             action.terms = FixedScatterTerms::Cursor(pending->scatter_terms);
         }
     } else if (cached) {

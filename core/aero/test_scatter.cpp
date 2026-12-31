@@ -290,6 +290,24 @@ TEST_CASE("Fixed vertex terms retain local P1 results and replay each new direct
     const Patch replacement;
     input.snapshot = replacement.owner;
     REQUIRE(compare(accuracy) == complete->usage.steps);
+    input.snapshot = patch.owner;
+    // The two owners may coexist and the current local result is live.
+    const auto grant = 3 * FixedScatterTerms::entry_bytes();
+    auto cap = *reserved;
+    cap.workspace_bytes = 1;
+    cap.result_bytes = 2 * grant + sizeof(P1Result);
+    auto replay_steps = [&](std::uint64_t bytes) {
+        table.prepare(cap, 3, 1, 0, 0, bytes);
+        REQUIRE(record());
+        const auto trial = replay();
+        REQUIRE(trial);
+        return trial->usage.steps;
+    };
+    REQUIRE(replay_steps(grant) == 0);
+    REQUIRE(replay_steps(grant - 1) > 0);
+    REQUIRE(replay_steps(0) == complete->usage.steps);
+    --cap.result_bytes;
+    REQUIRE(replay_steps(grant) > 0);
     // An incomplete table must still charge any missing terms.
     table.prepare(*cost, 3, 1);
     REQUIRE(record());

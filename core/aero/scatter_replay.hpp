@@ -21,12 +21,15 @@ public:
     FixedScatterTerms() = default;
     FixedScatterTerms(const FixedScatterTerms&) = delete;
     FixedScatterTerms& operator=(const FixedScatterTerms&) = delete;
+    [[nodiscard]] static constexpr std::size_t entry_bytes() noexcept {
+        return sizeof(Entry);
+    }
     // Give the complete transport pass priority over edge loads and then stations. The optional
     // storage fits within the existing result allowance even with the current local result live,
-    // and never grows beyond one kernel workspace. If even the vertices
+    // bounded by its owner or by one kernel workspace. If even the vertices
     // do not fit, keep as many terms as possible, preferring Gauss pairs.
     void prepare(P1Cost, std::size_t facets, std::size_t vertices, std::size_t midpoints = 0,
-                 std::size_t stations = 0) noexcept;
+                 std::size_t stations = 0, std::optional<std::uint64_t> owner_bytes = {}) noexcept;
     class Cursor {
         const FixedScatterTerms* read_{};
         FixedScatterTerms* write_{};

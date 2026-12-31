@@ -76,6 +76,7 @@ private:
     static Regularity verify_point(const StaticInput&, const coupled::j1::FreeEquilibrium&,
                                    const coupled::j1::NewtonLimits&, numeric::ComparisonLimits,
                                    const std::stop_token&, const numeric::ExecutionBudget&);
+    friend class FlutterExtraction;
     Parent anchor_;
     std::unique_ptr<const StaticInput> source_;
     coupled::j1::TransientModel model_;

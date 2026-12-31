@@ -5,6 +5,13 @@
 #include "numeric/multiplier_rates.hpp"
 
 namespace uvlas::io {
+namespace flutter_detail {
+// Per-table payload; two live arrays must fit after candidate and comparison storage.
+[[nodiscard]] std::uint64_t replay_allowance(std::size_t history, std::size_t order,
+                                             std::size_t panels, std::size_t material,
+                                             std::size_t facets,
+                                             const numeric::ArnoldiLimits&) noexcept;
+} // namespace flutter_detail
 // Fixed for the lifetime of one prepared equilibrium. The caller supplies
 // revision IDs and arithmetic work limits, never replacement Case settings.
 struct ExtractionWork {

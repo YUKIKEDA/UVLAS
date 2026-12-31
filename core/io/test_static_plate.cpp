@@ -1,3 +1,4 @@
+#include "aero/scatter_replay.hpp"
 #include "app/catalog.hpp"
 #include "app/flutter.hpp"
 #include "app/flutter_archive.hpp"
@@ -1404,6 +1405,11 @@ TEST_CASE("Flutter fingerprints separate restart policy from the fixed-window pr
         return *ids;
     };
     const auto base = get("", 6);
+    controls.endpoint.flow.fixed_replay_bytes = 0;
+    CHECK(get("", 6) == base);
+    controls.endpoint.flow.fixed_replay_bytes = 6201792;
+    CHECK(get("", 6) == base);
+    controls.endpoint.flow.fixed_replay_bytes.reset();
     CHECK(get("anchor-", 7) == base);
     CHECK(get("storage-", 8) == base);
     auto change = [&](const std::string& stem, std::size_t group) {
@@ -2074,6 +2080,38 @@ FlutterExtraction::Owner native_point(const std::string& label,
         FAIL(result.error().operation.data() << " code " << static_cast<int>(result.error().code));
     return std::move(*result);
 }
+TEST_CASE("Flutter extraction reserves two replay tables without consuming comparison storage",
+          "[CS-02][J1-D05][J1-D07][N4-07]") {
+    namespace num = uvlas::numeric;
+    using flutter_detail::replay_allowance;
+    constexpr auto entry = uvlas::aero::detail::FixedScatterTerms::entry_bytes();
+    constexpr auto bytes = entry * 36 * 37;
+    num::ArnoldiLimits budget{1028, 100, 100, 8, 64ULL << 20, 1ULL << 20};
+    auto grant = [&] { return replay_allowance(1028, 290, 2, 24, 36, budget); };
+    REQUIRE(grant() == bytes);
+    const auto matrix = num::comparison_plan(290);
+    REQUIRE(matrix);
+    constexpr auto stride = 2 * sizeof(num::Multiplier) + sizeof(double) + sizeof(num::WordPair) +
+                            2 * sizeof(num::BoundedWord);
+    const auto needed = 2 * budget.backend_estimate_bytes + 1028 * stride +
+                        290 * 6 * sizeof(double) +
+                        std::max(matrix->preparation_bytes, matrix->bound_bytes);
+    budget.bytes = needed + 2 * bytes;
+    REQUIRE(grant() == bytes);
+    --budget.bytes;
+    REQUIRE(grant() == bytes - entry);
+    budget.bytes = needed;
+    REQUIRE(grant() == 0);
+    --budget.bytes;
+    REQUIRE(grant() == 0);
+    constexpr auto maximum = std::numeric_limits<std::size_t>::max();
+    budget.bytes = 64ULL << 20;
+    REQUIRE(replay_allowance(1028, 290, maximum, 24, 36, budget) == 0);
+    REQUIRE(replay_allowance(1028, 290, 2, maximum, 36, budget) == 0);
+    REQUIRE(replay_allowance(1028, 290, 2, 24, 0, budget) == 0);
+    budget.backend_estimate_bytes = std::numeric_limits<std::uint64_t>::max();
+    REQUIRE(grant() == 0);
+}
 // Timing only. Every equilibrium up to the target is visited by the native
 // continuation. Skipped spectral checks do not constitute accepted spectra.
 TEST_CASE("Time one loaded target after continuous equilibrium correction",
@@ -2123,6 +2161,9 @@ TEST_CASE("Time one loaded target after continuous equilibrium correction",
             if (!owner)
                 return std::unexpected(owner.error());
             auto& point = **owner;
+            std::cout << "replay_bytes="
+                      << point.history().limits().flow.fixed_replay_bytes.value_or(0)
+                      << " remaining=" << point.policy().limits.bytes << std::endl;
             lap("prepare");
             const auto batch = point.extract(stop);
             lap("extract", point.forward().used);
@@ -2406,6 +2447,21 @@ TEST_CASE("Flutter checked modes preserve a conjugate pair and reject a mismatch
                               diagonal,
                               point->history().endpoint_key(),
                               point->history().endpoint().origin};
+    // A restart rereads the policy without allocating a workspace.
+    const auto raw = read_flutter_arnoldi(point->history().input(), diagonal.size(), admission);
+    REQUIRE(raw);
+    const auto grant = point->history().limits().flow.fixed_replay_bytes;
+    REQUIRE(grant);
+    REQUIRE(*grant > 0);
+    REQUIRE(raw->limits.bytes ==
+            policy.limits.bytes + 2 * (*grant) + diagonal.size() * sizeof(double));
+    REQUIRE(policy.limits.bytes == policy.limits.combined_bytes);
+    const ModeBinding restored_binding{trial,
+                                       *raw,
+                                       stamp,
+                                       diagonal,
+                                       point->history().endpoint_key(),
+                                       point->history().endpoint().origin};
     point.reset();
     auto roots = manufactured_modes(binding);
     { // Synthetic regularity metadata accompanies the manufactured pair.
@@ -2449,14 +2505,14 @@ TEST_CASE("Flutter checked modes preserve a conjugate pair and reject a mismatch
         REQUIRE_FALSE(restore_mode_chunk(*saved, binding, 2, trace, capacity));
         REQUIRE_FALSE(restore_regular_spectrum(*saved, binding, 2, n - 1, trace, capacity));
         REQUIRE_FALSE(restore_regular_spectrum(*saved, binding, 2, n, trace, capacity - 1));
-        auto loaded = restore_regular_spectrum(*saved, binding, 2, n, trace, capacity);
+        auto loaded = restore_regular_spectrum(*saved, restored_binding, 2, n, trace, capacity);
         REQUIRE(loaded);
         REQUIRE(loaded->roots.size() == 2);
         REQUIRE(loaded->proof.rank.contraction == ratio);
         REQUIRE(loaded->proof.comparison_bytes == 4096);
         REQUIRE(loaded->proof.comparison_actions == 321);
-        auto again =
-            regular_spectrum_chunk(binding, loaded->roots, loaded->proof, n, trace, capacity);
+        auto again = regular_spectrum_chunk(restored_binding, loaded->roots, loaded->proof, n,
+                                            trace, capacity);
         REQUIRE(again);
         REQUIRE(again->bytes == saved->bytes);
         proof.rank.state.lower = n - 1;
